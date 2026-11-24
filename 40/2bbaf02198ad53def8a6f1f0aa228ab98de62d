@@ -1,0 +1,46 @@
+.github/PULL_REQUEST_TEMPLATE.md
+  s_643bfacbd7a768::t_6e38ae8fffbea2 17-21
+.github/workflows/changelog.yml
+  s_643bfacbd7a768::t_6e38ae8fffbea2 5-7,10,19,25-26,31-35
+CLAUDE.md
+  s_643bfacbd7a768::t_f425981c5f6c9f 79
+CONTRIBUTING.md
+  s_643bfacbd7a768::t_f425981c5f6c9f 152-155
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "402bbaf02198ad53def8a6f1f0aa228ab98de62d",
+  "prompts": {},
+  "sessions": {
+    "s_643bfacbd7a768": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "e359b1f1-a107-4727-bb28-22d8b6eaad99",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "stats": {
+        "total_additions": 0,
+        "total_deletions": 0,
+        "accepted_lines": 10,
+        "overriden_lines": 0,
+        "files": {
+          "README.md": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 10,
+            "overriden_lines": 0
+          },
+          "sdks/typescript/README.md": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"402bbaf02198ad53def8a6f1f0aa228ab98de62d","tree":"8c43d38e99375bda8bf0c50e9c5054cc9bb81482","files":{".github/PULL_REQUEST_TEMPLATE.md":"dac2b119f97f0b9c2c18a4170f387faba59cfff2",".github/workflows/changelog.yml":"e042cbdb60be17fa2303e41b3430af0391a077a1","CLAUDE.md":"7f5813d885c90d3584f6d149042c196d98d812a0","CONTRIBUTING.md":"dbe95801bb6d406a4b4b2a7bff9b07850c58410b"},"digest":"c617991cce19d27330e48b44104e3bbca90b8c80e9b77c6c0bb8ac78391c6b11"}
+}
