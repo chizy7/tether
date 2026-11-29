@@ -1,0 +1,98 @@
+CHANGELOG.md
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 7-12
+CLAUDE.md
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 86-93
+Cargo.toml
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 16
+README.md
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 262
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 61,67
+sdks/python/pyproject.toml
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 3
+sdks/typescript/package.json
+  s_f6fc03da4a1f5e::t_27d5a5e5728698 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "e41a9d808d8de3599fa667ae34d5b6e4d95b2685",
+  "branch": "release/v0.6.0",
+  "prompts": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:303fc0621d4b76f413be20d8cd627f47701f795500bfe0b25bd2234c4ecbdd96",
+      "total_additions": 20,
+      "total_deletions": 51,
+      "accepted_lines": 20,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:303fc0621d4b76f413be20d8cd627f47701f795500bfe0b25bd2234c4ecbdd96",
+      "stats": {
+        "total_additions": 20,
+        "total_deletions": 51,
+        "accepted_lines": 20,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 6,
+            "total_deletions": 0,
+            "accepted_lines": 6,
+            "overriden_lines": 0
+          },
+          "CLAUDE.md": {
+            "total_additions": 8,
+            "total_deletions": 8,
+            "accepted_lines": 8,
+            "overriden_lines": 0
+          },
+          "Cargo.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 1,
+            "total_deletions": 7,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 2,
+            "total_deletions": 33,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "sdks/python/pyproject.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "sdks/typescript/package.json": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"e41a9d808d8de3599fa667ae34d5b6e4d95b2685","tree":"fef09be485fbb73da474a75c75fe58b202bc4af1","files":{"CHANGELOG.md":"5c7f424527109c549b7c9572fbd1c36776e8b3f3","CLAUDE.md":"2037b029f04413a5a7623e5efb9dbb971c063d23","Cargo.toml":"55debda08b1885353441d0c4076b86a84caeddd6","README.md":"2a3d3b74299255615b9bff7aec8237ba4df7f92c","docs/PLAN.md":"0ea784af8f1d74f28b38a3a51c5fe64dd3282e34","sdks/python/pyproject.toml":"ee7a1c32ef6c6e2a9f929330588383faf300bbd5","sdks/typescript/package.json":"9e3b151ce50e449805e700de8dfbd9a72e978077"},"digest":"d7d66d30c4ce61a36a2c7202d4f11ee1f036ef6d0908feb34dc39b28b7e8e82d"}
+}
