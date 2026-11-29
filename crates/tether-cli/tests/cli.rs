@@ -1524,3 +1524,253 @@ fn inspect_shows_control_characters_and_does_not_obey_them() {
     let shown = String::from_utf8_lossy(&out.stdout);
     assert!(shown.contains("\\u{1b}[2k\\rforged line"), "{shown}");
 }
+
+/// `tether policy test` on the one trace in `dir`, with extra arguments.
+#[cfg(unix)]
+fn policy_test(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
+    let trace = trace_in(dir);
+    let mut all = vec!["policy", "test", trace.as_str()];
+    all.extend(args);
+    let out = tether(&all);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    (out.status.code(), said)
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_test_sets_each_recorded_decision_beside_the_one_a_policy_makes() {
+    // The recorded run: a write the policy allowed, and an `rm` it asked
+    // about and a person said yes to.
+    let (dir, out) = tether_run("cli_policy_test", POLICY, "y\n");
+    assert!(out.status.success(), "{out:?}");
+    let before = fs::read(trace_in(&dir)).expect("read trace");
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::write(&path, text).expect("write policy");
+        path.to_str().expect("utf-8 path").to_owned()
+    };
+
+    // Against the policy it was recorded under, nothing changes.
+    let (code, said) = policy_test(&dir, &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("under the policy recorded in it"), "{said}");
+    let rows: Vec<Vec<&str>> = said
+        .lines()
+        .skip(2)
+        .take(3)
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    assert_eq!(
+        rows[0],
+        ["step", "seq", "tool", "recorded", "rule", "new", "rule"]
+    );
+    assert_eq!(
+        rows[1],
+        [
+            "1",
+            "6",
+            "sandbox.write_file",
+            "allow",
+            "writes",
+            "allow",
+            "writes"
+        ]
+    );
+    assert_eq!(
+        rows[2],
+        [
+            "2",
+            "15",
+            "sandbox.exec",
+            "ask:",
+            "yes",
+            "(cli)",
+            "no-rm",
+            "ask",
+            "no-rm"
+        ]
+    );
+    assert!(
+        said.contains("no decision changes, in 2 tool calls"),
+        "{said}"
+    );
+
+    // A policy that denies `rm` outright: one decision flips, the row says
+    // which call and why, and the exit status is 1.
+    let deny_rm = write(
+        "deny-rm.toml",
+        &POLICY.replace(
+            "action = \"ask\"",
+            "action = \"deny\"\nreason = \"deleting is off limits\"",
+        ),
+    );
+    let (code, said) = policy_test(&dir, &["--policy", &deny_rm]);
+    assert_eq!(code, Some(1), "{said}");
+    let changed: Vec<&str> = said
+        .lines()
+        .filter(|line| line.ends_with("  changed"))
+        .collect();
+    assert_eq!(changed.len(), 1, "{said}");
+    assert!(changed[0].contains("sandbox.exec"), "{said}");
+    assert!(said.contains(r#"{"argv":["rm","notes.txt"]}"#), "{said}");
+    assert!(said.contains("deny: deleting is off limits"), "{said}");
+    assert!(said.contains("1 of 2 decisions changed"), "{said}");
+
+    // The same rules under other names decide the same: not a change.
+    let renamed = write("renamed.toml", &POLICY.replace("no-rm", "ask-about-rm"));
+    let (code, said) = policy_test(&dir, &["--policy", &renamed]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("ask-about-rm"), "{said}");
+
+    // No rules at all: every call asks, so the allowed write changes and
+    // the `rm`, which was asked about before, does not.
+    let empty = write("empty.toml", "");
+    let (code, said) = policy_test(&dir, &["--policy", &empty, "--json"]);
+    assert_eq!(code, Some(1), "{said}");
+    let report: serde_json::Value = serde_json::from_str(&said).expect("one JSON report");
+    assert_eq!(report["report_version"], 1);
+    assert_eq!(report["policy"], empty.as_str());
+    assert_eq!(report["totals"], json!({"calls": 2, "changed": 1}));
+    let calls = report["calls"].as_array().expect("calls");
+    assert_eq!(calls[0]["seq"], 6);
+    assert_eq!(calls[0]["tool"], "sandbox.write_file");
+    assert_eq!(calls[0]["arguments"]["path"], "notes.txt");
+    assert_eq!(
+        calls[0]["recorded"],
+        json!({"outcome": "allow", "rule": "writes", "detail": null})
+    );
+    assert_eq!(calls[0]["new"]["outcome"], "ask");
+    assert_eq!(calls[0]["new"]["rule"], json!(null));
+    assert_eq!(calls[0]["changed"], true);
+    assert_eq!(calls[1]["recorded"]["outcome"], "ask");
+    assert_eq!(
+        calls[1]["answer"],
+        json!({"allow": true, "answered_by": "cli"})
+    );
+    assert_eq!(calls[1]["changed"], false);
+
+    // A packed trace is read the same way.
+    let trace = trace_in(&dir);
+    assert!(tether(&["pack", &trace]).status.success());
+    let tar = trace.replace(".jsonl", ".tar");
+    let out = tether(&["policy", "test", &tar, "--policy", &deny_rm]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+
+    // Nothing ran and nothing was written: the trace is as it was, and no
+    // new trace or workspace appeared beside it.
+    assert_eq!(fs::read(&trace).expect("read trace"), before);
+    let traces = fs::read_dir(dir.join("out"))
+        .expect("read out dir")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .count();
+    assert_eq!(traces, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_test_of_what_it_cannot_read_exits_2() {
+    let (dir, _) = tether_run("cli_policy_test_bad", POLICY, "y\n");
+    let bad = dir.join("bad.toml");
+    fs::write(&bad, "[[rule]]\naction = \"maybe\"\n").expect("write policy");
+    let (code, _) = policy_test(&dir, &["--policy", bad.to_str().expect("utf-8 path")]);
+    assert_eq!(code, Some(2));
+    let (code, _) = policy_test(&dir, &["--policy", "no-such.toml"]);
+    assert_eq!(code, Some(2));
+
+    let out = tether(&["policy", "test", "no-such-run.jsonl"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+
+    // A trace that has been edited is not one to draw conclusions from.
+    let trace = trace_in(&dir);
+    let text = fs::read_to_string(&trace).expect("read trace");
+    fs::write(&trace, text.replace("notes.txt", "other.txt")).expect("tamper");
+    let (code, said) = policy_test(&dir, &[]);
+    assert_eq!(code, Some(2), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_test_reads_the_agents_own_tools_and_says_when_there_are_none() {
+    // The run from the endpoint test: an allowed `agent.Read` and a denied
+    // `agent.Bash`, reported by the agent's tool hook.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).expect("write");
+        path
+    };
+    let script = write(
+        "script.json",
+        r#"{"replies": [[{"type": "text", "text": "Hello."}]]}"#,
+    );
+    let agent = r#"curl -sS -o /dev/null -H "x-api-key: $ANTHROPIC_API_KEY" -H 'content-type: application/json' \
+  -d '{"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "Hi."}]}' \
+  "$ANTHROPIC_BASE_URL/v1/messages" || exit 4
+hook() { curl -sS -o /dev/null -H "x-tether-run: $TETHER_RUN_TOKEN" -H 'content-type: application/json' -d "$2" "$TETHER_ENDPOINT$1"; }
+hook /v1/tool_calls '{"id": "t1", "name": "Read", "arguments": {"file_path": "notes.txt"}}' || exit 5
+hook /v1/tool_results '{"id": "t1", "content": "hello"}' || exit 6
+hook /v1/tool_calls '{"id": "t2", "name": "Bash", "arguments": {"command": "rm -rf ."}}' || exit 7"#;
+    let policy = write(
+        "tether.toml",
+        "[[rule]]\nname = \"reads\"\nmatch = { tool = \"agent.Read\" }\naction = \"allow\"\n\n\
+         [[rule]]\nname = \"no-shell\"\nmatch = { server = \"agent\" }\naction = \"deny\"\n",
+    );
+    let run = |hook: &[&str], out_dir: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+            .args(["run", "--endpoint"])
+            .args(hook)
+            .arg("--policy")
+            .arg(&policy)
+            .arg("--script")
+            .arg(&script)
+            .arg("--dir")
+            .arg(dir.path().join(out_dir))
+            .args(["--", "sh", "-c", agent])
+            .env("TETHER_IDLE_SECS", "1")
+            .output()
+            .expect("run tether");
+        assert!(out.status.success(), "{out:?}");
+    };
+
+    run(&["--tool-hook"], "out");
+    let allow_shell = write(
+        "allow.toml",
+        "[[rule]]\nname = \"anything\"\nmatch = { server = \"agent\" }\naction = \"allow\"\n",
+    );
+    let (code, said) = policy_test(
+        dir.path(),
+        &["--policy", allow_shell.to_str().expect("utf-8 path")],
+    );
+    assert_eq!(code, Some(1), "{said}");
+    let changed: Vec<&str> = said
+        .lines()
+        .filter(|line| line.ends_with("  changed"))
+        .collect();
+    assert_eq!(changed.len(), 1, "{said}");
+    let cells: Vec<&str> = changed[0].split_whitespace().collect();
+    assert_eq!(
+        cells[2..],
+        [
+            "agent.Bash",
+            "deny",
+            "no-shell",
+            "allow",
+            "anything",
+            "changed"
+        ]
+    );
+    assert!(said.contains("agent.Read"), "{said}");
+
+    // Without a hook the run is model-only, and the answer says so
+    // instead of reporting a clean result over nothing.
+    let quiet = dir.path().join("quiet");
+    fs::create_dir_all(&quiet).expect("create dir");
+    run(&[], "quiet/out");
+    let (code, said) = policy_test(&quiet, &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        said.contains("no tool calls in this trace: a model-only run"),
+        "{said}"
+    );
+}

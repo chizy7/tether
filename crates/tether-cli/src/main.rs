@@ -9,6 +9,7 @@ mod diff;
 mod eval;
 mod export;
 mod pack;
+mod policy_test;
 mod replay;
 mod resume;
 mod run;
@@ -47,6 +48,25 @@ enum ExportCmd {
         /// line, and send nothing.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PolicyCmd {
+    /// Try a policy against a recorded run without running anything: one
+    /// row per tool call, with the decision that was recorded and its rule
+    /// beside the decision this policy makes and its rule. Exits 0 if no
+    /// decision changes, 1 if any does and 2 if the trace or the policy
+    /// cannot be read.
+    Test {
+        /// Path of a `<run>.jsonl` or a packed `<run>.tar`.
+        run: String,
+        /// The policy to try. Without one, the policy recorded in the trace.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Print one JSON report in place of the table, for CI.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -216,6 +236,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Work with a policy file.
+    Policy {
+        #[command(subcommand)]
+        cmd: PolicyCmd,
+    },
     /// Print a trace in readable form. Takes the path of a `<run>.jsonl`.
     Inspect { run: String },
     /// Continue a halted or crashed run from its last checkpoint, appending
@@ -313,6 +338,17 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Inspect { run } => pack::open(&run).and_then(|trace| inspect(trace.path())),
         Cmd::Verify { run } => pack::open(&run).and_then(|trace| verify_trace(trace.path())),
         Cmd::Diff { a, b } => match diff_either(&a, &b) {
+            Ok(true) => Ok(()),
+            Ok(false) => std::process::exit(1),
+            Err(e) if is_broken_pipe(&e) => Ok(()),
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                std::process::exit(2)
+            }
+        },
+        Cmd::Policy {
+            cmd: PolicyCmd::Test { run, policy, json },
+        } => match policy_test::test(&policy_test::Options { run, policy, json }) {
             Ok(true) => Ok(()),
             Ok(false) => std::process::exit(1),
             Err(e) if is_broken_pipe(&e) => Ok(()),
