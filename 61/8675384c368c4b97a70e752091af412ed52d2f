@@ -1,0 +1,98 @@
+CHANGELOG.md
+  s_f6fc03da4a1f5e::t_582ad1a5c922fd 9
+  s_f6fc03da4a1f5e::t_9da51cd9f150da 10-11
+  s_f6fc03da4a1f5e::t_c4341e6b068811 12-13
+  s_f6fc03da4a1f5e::t_750714f3bb2a8b 14-15
+crates/tether-cli/src/main.rs
+  s_f6fc03da4a1f5e::t_cfc5e2b127f7d1 12,54-72,253-261,263-271,364,367-369,373,377-379
+  s_f6fc03da4a1f5e::t_084acf3b32a18e 82-87,90-93,101-115,121-135,147-149,313-314,316-347,349-363,365-366,370-372,375-376,380-383,385-399
+  s_f6fc03da4a1f5e::t_0fea6b986ddec0 170-180,479,481,485,487
+  s_f6fc03da4a1f5e::t_bc5486e77a970e 232-235,424,430
+  s_f6fc03da4a1f5e::t_1af3ee3cabf0ab 348,374,384
+crates/tether-cli/src/ui.rs
+  s_f6fc03da4a1f5e::t_bc5486e77a970e 7-10,17,29-30,45-46,69-70,136-240,298-307,312-333,383-395,433,493-501,531,539-540
+crates/tether-cli/tests/ui.rs
+  s_f6fc03da4a1f5e::t_d53b1d8bc4eaa0 96-100,104,322-458
+docs/ARCHITECTURE.md
+  s_f6fc03da4a1f5e::t_9da51cd9f150da 572-603
+  s_f6fc03da4a1f5e::t_c4341e6b068811 604-679
+  s_f6fc03da4a1f5e::t_582ad1a5c922fd 792,804-806,817-838
+  s_f6fc03da4a1f5e::t_750714f3bb2a8b 894-896,900,919-921,925-928,932,938-940,944,951-953,957,963-965,969-972,976,981-1125
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_750714f3bb2a8b 83
+  s_f6fc03da4a1f5e::t_c4341e6b068811 84
+  s_f6fc03da4a1f5e::t_9da51cd9f150da 85
+  s_f6fc03da4a1f5e::t_582ad1a5c922fd 86
+ui/index.html
+  s_f6fc03da4a1f5e::t_3a50b1d7044a70 59-60,110-115,135-136,155-158,202-210,219-255,330-343,372,415-416,432-549,554,556,558-623,662-671,705,708,732,734,740-742,744,746-750
+  s_f6fc03da4a1f5e::t_d53b1d8bc4eaa0 137,325-329,344,557,729
+  s_f6fc03da4a1f5e::t_bba2845fff3978 550-553,555
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "618675384c368c4b97a70e752091af412ed52d2f",
+  "prompts": {},
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:c311159b0ba3a3c8cc161be771e59b66afc4ae559c7b71c6e977be4dc0d4ddd7",
+      "stats": {
+        "total_additions": 664,
+        "total_deletions": 23,
+        "accepted_lines": 651,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/main.rs": {
+            "total_additions": 6,
+            "total_deletions": 0,
+            "accepted_lines": 6,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/ui.rs": {
+            "total_additions": 174,
+            "total_deletions": 5,
+            "accepted_lines": 174,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/tests/ui.rs": {
+            "total_additions": 144,
+            "total_deletions": 0,
+            "accepted_lines": 143,
+            "overriden_lines": 0
+          },
+          "docs/ARCHITECTURE.md": {
+            "total_additions": 27,
+            "total_deletions": 2,
+            "accepted_lines": 26,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "ui/index.html": {
+            "total_additions": 311,
+            "total_deletions": 15,
+            "accepted_lines": 300,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"618675384c368c4b97a70e752091af412ed52d2f","tree":"e5adfef522427339133db7d8ff14f985973d98ea","files":{"CHANGELOG.md":"2c456c26a3db83e54c04295c9572fa1562670670","crates/tether-cli/src/main.rs":"34907f12d5d048980721aaaa904ac477e05483b0","crates/tether-cli/src/ui.rs":"46e1961fecdebdd4d1488cff160b91cad50b0a63","crates/tether-cli/tests/ui.rs":"1dc69b9d47932389e81b102a822076d84675bb36","docs/ARCHITECTURE.md":"32203eb7ccff61b9335030e70f283b3f235222a3","docs/PLAN.md":"462ac1f6593eeb71f971b9dec71f2d4c5771dfd3","ui/index.html":"66d3eddeecc01c12b29f2977e6dfe4fa3f4a300e"},"digest":"f038d6ac5a91c41618981966133fe677fdb855fa4380bbcddef84c483cb373c1"}
+}
