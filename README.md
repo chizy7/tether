@@ -10,12 +10,52 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/chizy7/tether" alt="License: Apache-2.0"></a>
 </p>
 
-Tether wraps an agent you already have. Every model call and tool call the
-agent makes goes through it, so each one is checked against your rules,
-counted against your budget, run in a sandbox, and written to a trace. The
-trace is complete enough to run the agent again from it, which is what the
-rest is built on: replay, diff and evals.
+Tether records an agent run, replays it, and shows where two runs differ.
+
+- **Record.** Every model call, tool call and policy decision an agent makes
+  is written to one trace, whatever the decision was.
+- **Replay.** The run is played again from that trace, with no API key, no
+  network and no cost, and comes out the same event for event. Change one
+  thing, the policy or the prompt, and replay shows what that one thing
+  changes.
+- **Diff.** Two runs are lined up step by step, down to the message that
+  differs and the rule that decided.
+
+The agent does not have to be written for Tether. This is an agent built on
+the Claude Agent SDK, started with one command and no change to its model
+calls:
+
+```
+$ tether run --endpoint --tool-hook --policy tether.toml -- python agent.py
+tether: recording to /home/you/agent/.tether/run_1795962899446_0.jsonl
+I'll write the note first.
+I wrote notes.txt. I was not allowed to run rm, so the directory is as it was.
+
+$ tether replay .tether/run_1795962899446_0.jsonl
+replayed .tether/run_1795962899446_0.jsonl to .tether/run_1795962899446_0.replay.jsonl
+every request was answered from the recording
+
+$ tether policy test .tether/run_1795962899446_0.jsonl --policy looser.toml
+.tether/run_1795962899446_0.jsonl under looser.toml
+
+step  seq  tool         recorded  rule      new    rule
+   1    6  agent.Write  allow     write     allow  anything
+   2   15  agent.Bash   deny      no-shell  allow  anything  changed
+           {"command":"rm -rf ./*","description":"Clear out the directory"}
+
+1 of 2 decisions changed
+```
+
+The first command recorded the run and held it to a policy, which refused
+the `rm`. The second played it back with nothing live. The third asked what
+another policy would have decided about the same calls, and named the rule
+on each side. `tether diff a b --decisions` answers the same question for
+two runs that happened, and `tether ui <run> --at 15` opens the trace on
+that call, with the rule's text beside it. This is the
+[Claude Agent SDK example](examples/claude-agent-sdk), and
 [How replay works](docs/REPLAY.md) is the long version.
+
+Replay is also what the rest is built on. An eval is a replay of many runs:
 
 ![tether eval replays twenty recorded tasks, then asks them again under a changed prompt and reports which fail and why](docs/media/evals.gif)
 
@@ -24,11 +64,37 @@ recordings against assertions at no cost, then asks the same tasks again under
 a changed prompt. One now fails: the agent tried `rm`, policy refused it, and
 the table names the rule. This is the [evals example](examples/evals).
 
-## Integration is two call sites
+## Two ways to put an agent under Tether
 
 Tether does not care how your agent is written. It needs the two places where
 the agent touches the world: where it asks the model, and where it runs a
-tool.
+tool. There are two ways to give it those.
+
+### Point the agent at Tether
+
+For an agent you cannot or would rather not change: a framework with its own
+loop, such as the Claude Agent SDK, or a program such as Pi.
+
+```sh
+tether run --endpoint --tool-hook --policy tether.toml -- python agent.py
+```
+
+The program is started with Tether as its model provider's base URL and a
+per-run token as its API key. Every model call is recorded on its way to the
+real provider, and the real key stays with Tether. `--tool-hook` is for an
+agent that can call out before and after a tool: it asks Tether before each
+one, and its tools are then held to the policy and recorded. Without a hook
+the trace holds the model calls alone, and says so.
+
+The glue is small: [under forty lines](examples/claude-agent-sdk) for the
+Claude Agent SDK and for [Pi](examples/pi). The agent's tools still run in
+the agent's own process. Tether decides and records; the agent's hook
+carries a refusal out.
+
+### Give Tether the two call sites
+
+For a loop you own. Here Tether runs the tools itself, in its sandbox, so a
+refusal is enforced and not just reported.
 
 ```python
 import tether
@@ -45,7 +111,14 @@ with tether.Run(policy="tether.toml") as run:
     run.finish(reply.text)
 ```
 
-The loop is yours. The rules are in `tether.toml`:
+The same loop is in the repo as a runnable example in
+[Python](examples/raw-loop-py), [TypeScript](examples/raw-loop-ts) and
+[Rust](examples/raw-loop), and wrapped around a framework in the
+[OpenAI Agents SDK example](examples/openai-agents-sdk).
+
+### The rules
+
+Either way, the rules are in `tether.toml`:
 
 ```toml
 [budget]
@@ -65,26 +138,8 @@ reason = "deleting files is off limits in this run"
 ```
 
 A rule allows, denies, or asks a person. Anything no rule matches asks. A
-budget that runs out halts the run, and a halted run can be resumed.
-
-The same loop is in the repo as a runnable example in
-[Python](examples/raw-loop-py), [TypeScript](examples/raw-loop-ts) and
-[Rust](examples/raw-loop), and wrapped around a framework in the
-[OpenAI Agents SDK example](examples/openai-agents-sdk).
-
-An agent that cannot be changed that far needs no SDK at all. Tether sits
-beside the Claude Agent SDK, Pi, or any program that makes its own model
-calls, by standing where the model provider stands:
-
-```sh
-tether run --endpoint --tool-hook --policy tether.toml -- python agent.py
-```
-
-The program is started with Tether as its provider's base URL and a per-run
-token as its API key. Every model call is recorded on its way through, and
-the real key stays with Tether. With a tool hook, the agent's own tools are
-held to the policy too. The [Claude Agent SDK example](examples/claude-agent-sdk)
-and the [Pi example](examples/pi) are each under forty lines of glue.
+budget that runs out halts the run, and a halted run can be resumed, under a
+raised budget if that is what stopped it.
 
 ## Install
 
@@ -178,10 +233,11 @@ And what a trace then lets you do:
 | `tether inspect` | Print a trace in readable form |
 | `tether verify` | Check a trace's hash chain and that every stored payload is present |
 | `tether replay` | Run a trace again from the recording: no network, no cost. Under a changed policy, it shows what that policy would have decided |
-| `tether diff` | Show where two runs diverge |
+| `tether diff` | Show where two runs diverge. With `--decisions`, every policy decision that differs, with the rule on each side |
+| `tether policy test` | Put a policy file to every tool call in a recording, without running anything, and show which decisions it changes |
 | `tether eval` | Replay a suite of recorded tasks under a new prompt or model and check each against assertions |
-| `tether ui` | Look at a trace in the browser, with refusals, asks and halts marked |
-| `tether resume` | Carry a halted or crashed run on from its last checkpoint |
+| `tether ui` | Look at a trace in the browser: refusals, asks and halts marked, every decision with the rule behind it. `--export` writes it as one file to share |
+| `tether resume` | Carry a halted or crashed run on from its last checkpoint, under another policy if given one |
 | `tether pack` | Put a trace and its blobs in one file to share |
 | `tether export otlp` | Send a trace to an OpenTelemetry collector as spans |
 | `tether tools` | List the tools an agent would see under a policy, by server, without a run |
@@ -199,6 +255,12 @@ Not in scope, ever: prompt templates, RAG, memory, agent-builder UIs.
 ## Status
 
 Pre-alpha. The latest release is 0.5.0.
+
+This page describes the `master` branch. The model endpoint
+(`tether run --endpoint`), `tether policy test`, `tether diff --decisions`,
+the decisions tab and `--export` in `tether ui`, and `tether resume --policy`
+are not in 0.5.0. They ship in 0.6.0; until then, build from source to use
+them.
 
 The trace format is frozen at v0: a trace written today will be readable by
 later versions. The command line and the SDKs may still change between minor

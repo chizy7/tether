@@ -162,6 +162,28 @@ A message blob is `{"role", "content": [block, ...]}`. A block is `text`,
 where `block` is the provider's own JSON for a block Tether does not model,
 kept unchanged.
 
+## Runs through the model endpoint
+
+An agent that makes its own model calls can be pointed at the daemon as its
+provider. Such a run is written in the same events, and nothing about it is
+in the envelope: what marks it is inside `data`.
+
+- **`run.created.data.model_only`** is `true` when the agent ran its own
+  tools and reported none of them. The trace then has `model.*`, `policy.*`,
+  `budget.tick`, `checkpoint` and `run.*` events and no `tool.*` events.
+  The field is absent from every other run, including one made through the
+  endpoint whose agent does report its tools. A reader from before 0.6
+  ignores it.
+- **`run.created.data.tools`** lists the tools Tether offers, as always.
+  The agent's own tools are not in it.
+- **`model.request.data.tools`** is empty for a request made through the
+  endpoint, and the agent's tool definitions are in `params.tools` as the
+  agent sent them. Its system prompt is the first message, as for any
+  request.
+- **`tool.call.data.server`** is `agent`, with `external: true`, for a tool
+  the agent ran itself and reported. "Ordering guarantees" above says how
+  such a call's result may sit apart from it.
+
 ## Resumed runs
 
 A resumed run appends to its own trace. The resume is marked by a `run.state`
