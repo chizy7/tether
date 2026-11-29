@@ -1,0 +1,91 @@
+CHANGELOG.md
+  s_f6fc03da4a1f5e::t_c4341e6b068811 9
+crates/tether-cli/src/main.rs
+  s_f6fc03da4a1f5e::t_cfc5e2b127f7d1 12,54-72,239-243,349-351
+crates/tether-cli/src/policy_test.rs
+  s_f6fc03da4a1f5e::t_0d8dee6aa6cb79 1-320
+crates/tether-cli/tests/cli.rs
+  s_f6fc03da4a1f5e::t_5860dad96c568e 1527-1610,1612-1747,1749-1776
+  s_f6fc03da4a1f5e::t_c4341e6b068811 1611,1748
+docs/ARCHITECTURE.md
+  s_f6fc03da4a1f5e::t_c4341e6b068811 572-615
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_c4341e6b068811 84
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "7b7a81f9ca767b9f32ab7842da3869fb6c48df06",
+  "branch": "feat/policy-test",
+  "prompts": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:1e49279deb5b7251e12e3cdb66e3949786d2a445a307d664a9782f7a4e59a5e9",
+      "total_additions": 654,
+      "total_deletions": 3,
+      "accepted_lines": 644,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:1e49279deb5b7251e12e3cdb66e3949786d2a445a307d664a9782f7a4e59a5e9",
+      "stats": {
+        "total_additions": 654,
+        "total_deletions": 3,
+        "accepted_lines": 644,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/main.rs": {
+            "total_additions": 36,
+            "total_deletions": 0,
+            "accepted_lines": 28,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/policy_test.rs": {
+            "total_additions": 320,
+            "total_deletions": 0,
+            "accepted_lines": 320,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/tests/cli.rs": {
+            "total_additions": 252,
+            "total_deletions": 2,
+            "accepted_lines": 250,
+            "overriden_lines": 0
+          },
+          "docs/ARCHITECTURE.md": {
+            "total_additions": 44,
+            "total_deletions": 0,
+            "accepted_lines": 44,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"7b7a81f9ca767b9f32ab7842da3869fb6c48df06","tree":"df6d8555ecde2915595d147f10e6ded26b0dde6f","files":{"CHANGELOG.md":"d6a53d2a627a41fa11d041ffb6537879cb8dd33b","crates/tether-cli/src/main.rs":"38e45674cdce66fe120a77af70f3eb8b784bf9ce","crates/tether-cli/src/policy_test.rs":"5fbeaea392aec6cc49fec7b8a0915e35ed0f0125","crates/tether-cli/tests/cli.rs":"40182ab72b912c74b48d5ab06aa8d2b1fbc7eb50","docs/ARCHITECTURE.md":"91c877238c92452d930a4d596db16b7bd1ed1c8d","docs/PLAN.md":"c1eee27d21420d8cad98684f52c46efa82630665"},"digest":"1f32496526d2e9491de4192a483d6083163e12e65968fa3acd435a49a598848a"}
+}
