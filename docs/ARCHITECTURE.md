@@ -569,6 +569,38 @@ Alignment within a step is by position, so one extra tool call shifts
 everything after it in that step. The first divergence is the one to read;
 after it the runs are doing different things.
 
+`tether diff <a> <b> --decisions` reads the same comparison for one thing:
+every policy decision that differs, not only the first divergence, with the
+rule on each side.
+
+```
+1 decision differs, 3 the same, 1 in one run only
+
+step 2  exec {"argv":["rm","notes.txt"]}
+  a (seq 16): ask, answered yes by cli, rule no-rm
+  b (seq 16): deny, rule nothing: locked down
+
+in one run only, with nothing to set beside it:
+  step 3, a (seq 21): allow, no rule  model request to fake-1
+```
+
+Each entry names the call the decision is about, then each side's outcome,
+how an ask was answered and by whom, the rule that matched and the reason
+of a deny. The pairing is the diff's own, so "differs" means what it means
+there: another outcome, or an ask answered the other way. A decision one
+run made where the other has nothing, because it stopped earlier or went
+another way, is listed apart and not counted as differing. When the runs
+also differ in what they did, a last line says from which step, since
+decisions lined up by position after that point may not be about the same
+call. The exit status is the diff's: 0 only when the traces agree in
+everything compared.
+
+It is the two-trace counterpart of `tether policy test`. That command asks
+what a policy file would decide about one recording and runs nothing; this
+one compares two runs that happened, a recording and its replay under
+another policy for instance, and so also shows asks answered differently
+and where the second run stopped.
+
 ### Policy test
 
 `tether policy test <run> [--policy <tether.toml>] [--json]` answers "which

@@ -167,7 +167,17 @@ enum Cmd {
     /// Align two traces by step and report where they diverge. Takes the
     /// paths of two `<run>.jsonl`. Exits 0 if they agree, 1 if they diverge
     /// and 2 if either cannot be read.
-    Diff { a: String, b: String },
+    ///
+    /// With `--decisions`, lists every policy decision that differs between
+    /// the two, with the rule on each side, in place of the first
+    /// divergence. The exit status is the same.
+    Diff {
+        a: String,
+        b: String,
+        /// List every decision that differs, not only the first divergence.
+        #[arg(long)]
+        decisions: bool,
+    },
     /// Replay every recorded task in a suite and check each against the
     /// assertions in the suite's `eval.toml`. With `--system` or `--model`
     /// each task is asked again under the change, live from the first
@@ -337,7 +347,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Tools { policy, json } => run::tools(policy.as_deref(), json).await,
         Cmd::Inspect { run } => pack::open(&run).and_then(|trace| inspect(trace.path())),
         Cmd::Verify { run } => pack::open(&run).and_then(|trace| verify_trace(trace.path())),
-        Cmd::Diff { a, b } => match diff_either(&a, &b) {
+        Cmd::Diff { a, b, decisions } => match diff_either(&a, &b, decisions) {
             Ok(true) => Ok(()),
             Ok(false) => std::process::exit(1),
             Err(e) if is_broken_pipe(&e) => Ok(()),
@@ -460,9 +470,9 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Diff two traces, each a `.jsonl` or a packed tar.
-fn diff_either(a: &str, b: &str) -> anyhow::Result<bool> {
+fn diff_either(a: &str, b: &str, decisions: bool) -> anyhow::Result<bool> {
     let (a, b) = (pack::open(a)?, pack::open(b)?);
-    diff::diff_traces(a.path(), b.path())
+    diff::diff_traces(a.path(), b.path(), decisions)
 }
 
 fn is_broken_pipe(e: &anyhow::Error) -> bool {

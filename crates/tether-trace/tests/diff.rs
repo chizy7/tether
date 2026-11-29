@@ -394,3 +394,81 @@ fn a_trace_does_not_diverge_from_itself() {
     assert!(diff(&a, &a).is_empty());
     assert!(diff(&[], &[]).is_empty());
 }
+
+#[test]
+fn every_decision_that_differs_is_listed_with_its_rule_and_its_call() {
+    let ls = json!({"argv": ["ls"]});
+    let rm = json!({"argv": ["rm", "-rf", "."]});
+    let deny = |reason: &str| Decision::Deny {
+        reason: reason.into(),
+    };
+    // The same three calls under two policies: the first is decided the
+    // same way by rules of different names, the other two differently.
+    let mut a = Trace::new(1);
+    a.model(&["sys", "task"])
+        .tool("exec", ls.clone(), Decision::Allow, Some("look"))
+        .tool("exec", rm.clone(), deny("off limits"), Some("no-rm"))
+        .tool("read_file", json!({"path": "a.txt"}), Decision::Allow, None);
+    let mut b = Trace::new(2);
+    b.model(&["sys", "task"])
+        .tool("exec", ls, Decision::Allow, Some("anything"))
+        .tool("exec", rm, Decision::Allow, Some("anything"))
+        .tool(
+            "read_file",
+            json!({"path": "a.txt"}),
+            deny("no reading"),
+            Some("no-read"),
+        );
+    let result = diff(&a.finish("done"), &b.finish("done"));
+
+    // The model call's decision and the first tool's agree.
+    assert_eq!(result.decisions_same, 2);
+    let differing: Vec<_> = result.decisions().collect();
+    assert_eq!(differing.len(), 2);
+    assert_eq!(differing.len(), result.divergences.len());
+
+    let side = |side: &Option<tether_trace::diff::Side>| {
+        let decision = side.as_ref().expect("side").decision.clone();
+        decision.expect("a decision")
+    };
+    let (in_a, in_b) = (side(&differing[0].a), side(&differing[0].b));
+    assert_eq!(in_a.about, r#"exec {"argv":["rm","-rf","."]}"#);
+    assert_eq!(in_a.about, in_b.about);
+    assert_eq!(
+        (in_a.outcome, in_a.rule.as_deref()),
+        ("deny", Some("no-rm"))
+    );
+    assert_eq!(in_a.reason.as_deref(), Some("off limits"));
+    assert_eq!(
+        (in_b.outcome, in_b.rule.as_deref()),
+        ("allow", Some("anything"))
+    );
+    assert_eq!(in_b.reason, None);
+
+    let (in_a, in_b) = (side(&differing[1].a), side(&differing[1].b));
+    assert_eq!((in_a.outcome, in_a.rule), ("allow", None));
+    assert_eq!(
+        (in_b.outcome, in_b.rule.as_deref()),
+        ("deny", Some("no-read"))
+    );
+
+    // A divergence that is not over a decision is not among them, and its
+    // sides carry no decision.
+    let mut c = Trace::new(3);
+    c.model(&["sys", "another task"]);
+    let mut d = Trace::new(4);
+    d.model(&["sys", "task"]);
+    let result = diff(&c.finish("done"), &d.finish("done"));
+    assert_eq!(result.divergences.len(), 1);
+    assert_eq!(result.decisions().count(), 0);
+    assert_eq!(
+        result
+            .first()
+            .expect("first")
+            .a
+            .as_ref()
+            .expect("a")
+            .decision,
+        None
+    );
+}
