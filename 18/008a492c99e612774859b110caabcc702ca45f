@@ -1,0 +1,104 @@
+CHANGELOG.md
+  s_f6fc03da4a1f5e::t_64cbc9f3ee1ca8 9
+crates/tether-cli/src/main.rs
+  s_f6fc03da4a1f5e::t_ecc789e5da54a9 236-253,443-446,454-463
+crates/tether-cli/src/ui.rs
+  s_f6fc03da4a1f5e::t_ecc789e5da54a9 12-15,22,53-65,75-77,121,530-532,546-611,640-660,666-674,685-687,694-700,724-803,807-819,847
+  s_f6fc03da4a1f5e::t_4db04907df7d85 82-84,86,317-319,324,332-336,351-354,362,365-366,382-400,410,416-423,474,479
+  s_f6fc03da4a1f5e::t_efbd31fd966af0 612-619,622,628,634,661-665,690,701-723,804-806
+  s_f6fc03da4a1f5e::t_f95a8930e1a9eb 620,636-639,688-689,691-692
+  s_f6fc03da4a1f5e::t_10dfe52fc6c142 621,623-627,629-633,635
+  s_f6fc03da4a1f5e::t_a500cd997963db 675-684
+crates/tether-cli/tests/ui.rs
+  s_f6fc03da4a1f5e::t_a500cd997963db 45-49,53,465-519,521-702
+  s_f6fc03da4a1f5e::t_04482f2fb67f00 520
+docs/ARCHITECTURE.md
+  s_f6fc03da4a1f5e::t_64cbc9f3ee1ca8 858-897
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_64cbc9f3ee1ca8 87
+ui/index.html
+  s_f6fc03da4a1f5e::t_ecc789e5da54a9 6,175,197-202,204-209,308-310,320,711-719,778-780
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "18008a492c99e612774859b110caabcc702ca45f",
+  "branch": "feat/ui-export",
+  "prompts": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:7abc5e11f4286a23f59377d9b2c4c97a6375c39b92e5a189a6b9f3864b555a1c",
+      "total_additions": 732,
+      "total_deletions": 71,
+      "accepted_lines": 697,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:7abc5e11f4286a23f59377d9b2c4c97a6375c39b92e5a189a6b9f3864b555a1c",
+      "stats": {
+        "total_additions": 732,
+        "total_deletions": 71,
+        "accepted_lines": 697,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/main.rs": {
+            "total_additions": 32,
+            "total_deletions": 1,
+            "accepted_lines": 32,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/ui.rs": {
+            "total_additions": 379,
+            "total_deletions": 61,
+            "accepted_lines": 349,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/tests/ui.rs": {
+            "total_additions": 249,
+            "total_deletions": 5,
+            "accepted_lines": 244,
+            "overriden_lines": 0
+          },
+          "docs/ARCHITECTURE.md": {
+            "total_additions": 40,
+            "total_deletions": 0,
+            "accepted_lines": 40,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "ui/index.html": {
+            "total_additions": 30,
+            "total_deletions": 3,
+            "accepted_lines": 30,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"18008a492c99e612774859b110caabcc702ca45f","tree":"32ace62916ea810999f2a033fadd427116f736c2","files":{"CHANGELOG.md":"861d73e8e14c072d04ef70f0628d29f20c9c3b66","crates/tether-cli/src/main.rs":"bf0b25ef7d6d0365ab5c8991cab12e618e8ea104","crates/tether-cli/src/ui.rs":"531c09695d2aa3bc59612955ebdf4d23ea46d5ec","crates/tether-cli/tests/ui.rs":"58057d84b2cd6a00a9bc9bcb3b84d23a910c6e94","docs/ARCHITECTURE.md":"b7e68455fc0f2ae7c24e3b58f1a3e979ad059f93","docs/PLAN.md":"da7f8512a5af4196a4607ac496b549db62c5a6ec","ui/index.html":"8a8aa8d1a0206dbf64df81b0ce9916fd062bb52e"},"digest":"49a6196a07b0cf759535c88606a055be48230640485d957b8ca89208379e8f0b"}
+}
