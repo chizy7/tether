@@ -789,7 +789,7 @@ error.
 
 ### Trace viewer
 
-`tether ui <run> [<run-b>]` shows a trace in the browser. The page is one
+`tether ui <run> [<run-b>] [--at <seq>]` shows a trace in the browser. The page is one
 HTML file, `ui/index.html`, with plain JavaScript and no build step, built
 into the binary with `include_str!`. A small server in the CLI serves it on
 the loopback address with JSON endpoints beside it, and every endpoint is a
@@ -801,7 +801,9 @@ already print.
 | `/api/runs` | For each run: its state, outcome, totals, and its steps with what stands out in each | `tether inspect`, summed |
 | `/api/run/<a\|b>/step/<n>` | The events of a step, each with its one-line summary and the event whole | `tether inspect` |
 | `/api/run/<a\|b>/blob/<hash>` | A stored message or tool result | the blob store |
-| `/api/diff` | Per-step counts and every divergence | `tether diff` |
+| `/api/run/<a\|b>/decisions` | Every policy decision of the run: the call it is about, the outcome, how an ask was answered, the rule and the reason | `tether policy test`, left side |
+| `/api/run/<a\|b>/policy` | The policy file the run recorded, whole, and the first and last line of each rule in it | `run.created` |
+| `/api/diff` | Per-step counts and every divergence, a decision's side in its parts | `tether diff`, `--decisions` |
 
 The page has the steps down the left as one line with a knot per step, the
 events of the chosen step in the middle, and the chosen event in full on the
@@ -811,6 +813,29 @@ line is cut at the step where a run halted. The page opens on the step that
 most needs looking at: the halt, else the first denial, else the last step.
 With two runs it opens on the comparison, at the step where they part, with
 the two runs' events side by side.
+
+The middle column lists one of two things. **Steps** is the events of the
+chosen step. **Decisions** is every policy decision of the run in one list,
+whatever its step: what was decided, about which call, by which rule. With
+two runs, a run's list puts first the decisions that came out differently
+in the other run, each with what the other run decided, and the comparison
+lists only those, by the pairing `diff --decisions` uses.
+
+Choosing a decision, or a call, or the `policy.decision` about it, shows
+why it came out as it did and the rule behind it: the rule's own lines out
+of the policy recorded in `run.created`, with their line numbers, and from
+there the whole recorded policy with those lines marked. The text is the
+trace's, so it is the rule the run was held to and not whatever the policy
+file says today. Where a rule is written is found by loading the recorded
+policy for the rule names and reading the text for its `[[rule]]` headers;
+a policy that does not load, or writes its rules another way, is still
+shown whole, without the marking. A decision no rule made says so: the
+default `ask`, a model call, or a tool nothing listed.
+
+`--at <seq>` opens the page on one event of the first trace, in its step,
+with the event in full. The number is the `seq` that `inspect`, `diff` and
+`policy test` print, so a row of `policy test` leads to its call in one
+command. A `seq` the trace does not have is an error at start.
 
 The traces are read once, when the command starts; a run still being written
 is shown as it was then. A trace that does not verify is still shown, with

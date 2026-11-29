@@ -4,14 +4,17 @@
 //! endpoints beside it. Everything the page shows comes from `tether-trace`:
 //! the same events `inspect` prints, the same blobs, and with two runs the
 //! same diff `tether diff` prints. The traces are read once, when the
-//! command starts.
+//! command starts. Beside the events there is each run's list of policy
+//! decisions, every one with the call it is about and the rule that made
+//! it, and the recorded policy with where each rule is written in it, so a
+//! decision can be followed to the text that decided it.
 //!
 //! A trace holds whatever the agent saw and said, so the server keeps it on
 //! this machine: it listens on the loopback address only, answers only
 //! requests addressed to that address by name, and sends no header that
 //! would let another site's page read a response.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
@@ -23,6 +26,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use tether_policy::rules::qualified_name;
+use tether_policy::RulePolicy;
 use tether_trace::blob::hash_bytes;
 use tether_trace::{diff, BlobStore, TraceReader};
 use tether_types::{Decision, Event, EventType, RunState};
@@ -37,6 +42,8 @@ pub struct Options {
     pub runs: Vec<String>,
     pub port: u16,
     pub open: bool,
+    /// The `seq` of an event of the first run to open the page on.
+    pub at: Option<u64>,
 }
 
 /// One trace, read into memory.
@@ -59,6 +66,8 @@ struct App {
     hosts: [String; 2],
     page: String,
     policy: HeaderValue,
+    /// The event of run `a` the page opens on, if one was asked for.
+    at: Option<u64>,
 }
 
 fn load(given: &str) -> anyhow::Result<Loaded> {
@@ -124,6 +133,111 @@ fn strongest(marks: impl Iterator<Item = &'static str>) -> Option<&'static str> 
     marks.max_by_key(|mark| rank(mark))
 }
 
+/// The policy file a run recorded in `run.created`, if it recorded one.
+fn recorded_policy(run: &Loaded) -> Option<&str> {
+    match &run.events.first()?.body {
+        EventType::RunCreated(data) => data["policy"].as_str(),
+        _ => None,
+    }
+}
+
+/// Where each rule of a policy file is written: its name and the first and
+/// last of its lines, counted from 1.
+///
+/// The names come from loading the file, which is what numbers a rule with
+/// no name. The lines come from the text: each `[[rule]]` header opens the
+/// next rule, which runs to the line before the next table. A file that
+/// does not load, or that writes its rules some other way, gives no places;
+/// the text is still shown.
+fn rule_places(text: &str) -> Vec<(String, usize, usize)> {
+    let Ok(policy) = RulePolicy::from_toml(text) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let code = |line: &str| line.split('#').next().unwrap_or_default().trim().to_owned();
+    let headers: Vec<usize> = (0..lines.len())
+        .filter(|at| code(lines[*at]).replace(' ', "") == "[[rule]]")
+        .collect();
+    let rules = &policy.config().rules;
+    if headers.len() != rules.len() {
+        return Vec::new();
+    }
+    headers
+        .iter()
+        .zip(rules)
+        .map(|(start, rule)| {
+            let next_table = (start + 1..lines.len()).find(|at| code(lines[*at]).starts_with('['));
+            let mut end = next_table.unwrap_or(lines.len());
+            // Blank lines and comments ahead of the next table belong to it.
+            while end > start + 1 && code(lines[end - 1]).is_empty() {
+                end -= 1;
+            }
+            (rule.name.clone(), start + 1, end)
+        })
+        .collect()
+}
+
+/// Every policy decision of a run, each with what it was about, how an ask
+/// was answered, and the rule that made it.
+fn decisions_of(run: &Loaded) -> Vec<Value> {
+    let events = tether_trace::effective(&run.events);
+    let mut asked: HashMap<u64, Value> = HashMap::new();
+    let mut answers: HashMap<u64, Value> = HashMap::new();
+    for event in &events {
+        match &event.body {
+            EventType::ToolCall(call) => {
+                let tool = qualified_name(call);
+                let about = format!("{tool} {}", call.arguments);
+                asked.insert(event.seq, json!({"kind": "tool", "about": about}));
+            }
+            EventType::ModelRequest(request) => {
+                let about = format!("model request to {}", request.model);
+                asked.insert(event.seq, json!({"kind": "model", "about": about}));
+            }
+            EventType::PolicyAnswer {
+                subject,
+                answered_by,
+                allow,
+            } => {
+                let answer = json!({"allow": allow, "answered_by": answered_by});
+                answers.insert(*subject, answer);
+            }
+            _ => {}
+        }
+    }
+    events
+        .iter()
+        .filter_map(|event| {
+            let EventType::PolicyDecision {
+                subject,
+                rule,
+                decision,
+                ..
+            } = &event.body
+            else {
+                return None;
+            };
+            let (outcome, why) = match decision {
+                Decision::Allow => ("allow", None),
+                Decision::Deny { reason } => ("deny", Some(reason)),
+                Decision::Ask { prompt } => ("ask", Some(prompt)),
+            };
+            let about = asked.get(subject);
+            Some(json!({
+                "seq": event.seq,
+                "step": event.step,
+                "subject": subject,
+                "kind": about.map(|about| about["kind"].clone()),
+                "about": about.map(|about| about["about"].clone()),
+                "outcome": outcome,
+                "answer": answers.get(subject),
+                "rule": rule,
+                "why": why,
+            }))
+        })
+        .collect()
+}
+
 fn overview(run: &Loaded) -> Value {
     let mut steps: BTreeMap<u64, Vec<&Event>> = BTreeMap::new();
     let (mut state, mut outcome, mut budget) = (None, None, None);
@@ -181,9 +295,40 @@ async fn list_runs(State(app): State<Arc<App>>) -> Json<Value> {
     let listed: BTreeMap<&str, Value> = app
         .runs
         .iter()
-        .map(|(key, run)| (*key, overview(run)))
+        .map(|(key, run)| {
+            let mut overview = overview(run);
+            // Where the page was asked to open, with the step to find it in.
+            let at = app.at.filter(|_| *key == "a");
+            let event = at.and_then(|seq| run.events.iter().find(|event| event.seq == seq));
+            if let Some(event) = event {
+                overview["at"] = json!({"seq": event.seq, "step": event.step});
+            }
+            (*key, overview)
+        })
         .collect();
     Json(json!(listed))
+}
+
+async fn decisions(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
+    match app.runs.get(key.as_str()) {
+        Some(run) => Json(json!(decisions_of(run))).into_response(),
+        None => not_found("no such run"),
+    }
+}
+
+/// The policy a run recorded, whole, and where each of its rules is.
+async fn policy(State(app): State<Arc<App>>, Path(key): Path<String>) -> Response {
+    let Some(run) = app.runs.get(key.as_str()) else {
+        return not_found("no such run");
+    };
+    let text = recorded_policy(run);
+    let rules: Vec<Value> = text
+        .map(rule_places)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, first, last)| json!({"name": name, "first": first, "last": last}))
+        .collect();
+    Json(json!({"text": text, "rules": rules})).into_response()
 }
 
 async fn step(State(app): State<Arc<App>>, Path((key, step)): Path<(String, u64)>) -> Response {
@@ -235,8 +380,19 @@ async fn compare(State(app): State<Arc<App>>) -> Response {
     };
     let result = diff(&a.events, &b.events);
     let side = |side: &Option<tether_trace::diff::Side>| {
-        side.as_ref()
-            .map(|side| json!({"seq": side.seq, "summary": side.summary}))
+        side.as_ref().map(|side| {
+            let decision = side.decision.as_ref().map(|decision| {
+                let answer = decision.answer.as_ref();
+                json!({
+                    "outcome": decision.outcome,
+                    "answer": answer.map(|(allow, by)| json!({"allow": allow, "answered_by": by})),
+                    "rule": decision.rule,
+                    "why": decision.reason,
+                    "about": decision.about,
+                })
+            });
+            json!({"seq": side.seq, "summary": side.summary, "decision": decision})
+        })
     };
     let counts = |counts: Option<tether_trace::diff::Counts>| {
         counts.map(|c| {
@@ -274,6 +430,7 @@ async fn compare(State(app): State<Arc<App>>) -> Response {
         .collect();
     Json(json!({
         "policy_differs": result.policy_differs,
+        "decisions_same": result.decisions_same,
         "steps": steps,
         "divergences": divergences,
     }))
@@ -333,6 +490,15 @@ pub async fn ui(options: Options) -> anyhow::Result<()> {
     for (key, given) in ["a", "b"].into_iter().zip(&options.runs) {
         runs.insert(key, load(given)?);
     }
+    if let (Some(at), Some(first)) = (options.at, runs.get("a")) {
+        if !first.events.iter().any(|event| event.seq == at) {
+            anyhow::bail!(
+                "{} has no event {at}; its last is {}",
+                first.given,
+                first.events.last().map_or(0, |event| event.seq)
+            );
+        }
+    }
 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", options.port))
         .await
@@ -362,6 +528,7 @@ pub async fn ui(options: Options) -> anyhow::Result<()> {
         hosts: [format!("127.0.0.1:{port}"), format!("localhost:{port}")],
         page: PAGE.replace("__NONCE__", &nonce),
         policy: HeaderValue::from_str(&policy)?,
+        at: options.at,
     });
 
     let router = Router::new()
@@ -369,6 +536,8 @@ pub async fn ui(options: Options) -> anyhow::Result<()> {
         .route("/api/runs", get(list_runs))
         .route("/api/run/{key}/step/{step}", get(step))
         .route("/api/run/{key}/blob/{hash}", get(blob))
+        .route("/api/run/{key}/decisions", get(decisions))
+        .route("/api/run/{key}/policy", get(self::policy))
         .route("/api/diff", get(compare))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app);

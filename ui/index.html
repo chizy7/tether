@@ -56,7 +56,8 @@ header .why { margin: 4px 0 0; max-width: 78ch; }
 header .facts { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px 22px; color: var(--muted); }
 header .facts strong { color: var(--ink); font-weight: 600; }
 .warning { margin: 12px 0 0; padding: 8px 12px; border-left: 3px solid var(--deny); background: var(--panel); max-width: 90ch; }
-nav { margin-top: 14px; display: flex; gap: 6px; }
+.switches { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px 22px; }
+nav { display: flex; gap: 6px; }
 nav button { padding: 5px 14px; border: 1px solid var(--line); border-radius: 999px; }
 nav button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 
@@ -106,6 +107,12 @@ button[aria-current="true"].deny .knot, button[aria-current="true"].halt .knot {
 .events .parted { box-shadow: inset 0 0 0 2px var(--deny); }
 .empty { padding: 8px 20px; color: var(--muted); max-width: 60ch; }
 
+/* Every decision of a run: what was decided, about what, by which rule. */
+.decisions button { grid-template-columns: 52px 148px minmax(0, 1fr); }
+.decisions .note { display: block; color: var(--muted); font-size: 13px; }
+.decisions .flag { display: block; font-size: 13px; font-weight: 600; color: var(--deny); }
+.decisions .about { font-family: var(--mono); font-size: 13px; }
+
 /* Two runs, side by side. */
 .pair { display: grid; grid-template-columns: 1fr 1fr; }
 .pair > div + div { border-left: 1px solid var(--line); }
@@ -125,6 +132,9 @@ button[aria-current="true"].deny .knot, button[aria-current="true"].halt .knot {
 .message { margin: 0 0 10px; }
 .message .role { font-weight: 600; margin: 0 0 4px; }
 .message p { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 78ch; }
+.detail p { margin: 0 0 8px; max-width: 78ch; overflow-wrap: anywhere; }
+.detail .go { margin-top: 12px; }
+.detail mark { display: block; margin: 0 -14px; padding: 0 14px 0 11px; background: var(--chosen); color: inherit; border-left: 3px solid var(--tether); }
 
 @media (max-width: 980px) {
   body { display: block; }
@@ -142,7 +152,10 @@ button[aria-current="true"].deny .knot, button[aria-current="true"].halt .knot {
   <p class="why" id="why"></p>
   <ul class="facts" id="facts"></ul>
   <div id="warning"></div>
-  <nav id="views" hidden></nav>
+  <div class="switches">
+    <nav id="views" aria-label="Which run" hidden></nav>
+    <nav id="modes" aria-label="What to list"></nav>
+  </div>
 </header>
 <main>
   <section aria-labelledby="steps-title">
@@ -186,7 +199,15 @@ async function load(path) {
 }
 
 const FLAGS = { deny: "denied", ask: "asked", halt: "halted", error: "a tool failed" };
-const state = { runs: {}, diff: null, view: "a", step: null, seq: null };
+const state = {
+  runs: {}, diff: null, view: "a", step: null, seq: null,
+  // What the middle lists: the events of a step, or every decision.
+  mode: "steps",
+  // Each run's decisions, and for each of them that the other run decided
+  // differently, what the other run decided (null: nothing at that place).
+  decisions: { a: [], b: [] },
+  flips: { a: new Map(), b: new Map() },
+};
 const stepCache = new Map();
 function stepEvents(key, step) {
   const id = `${key}/${step}`;
@@ -195,6 +216,43 @@ function stepEvents(key, step) {
 }
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
 const stepName = (step) => (step === 0 ? "Start" : `Step ${step}`);
+const other = (key) => (key === "a" ? "b" : "a");
+const policies = new Map();
+function policyOf(key) {
+  if (!policies.has(key)) policies.set(key, load(`/api/run/${key}/policy`));
+  return policies.get(key);
+}
+
+// A decision in words: what was decided, and how an ask came out.
+function said(d) {
+  if (d.answer) return `${d.outcome}, answered ${d.answer.allow ? "yes" : "no"} by ${d.answer.answered_by}`;
+  return d.outcome === "ask" ? "ask, not answered" : d.outcome;
+}
+const ruleSaid = (d) => (d.rule ? `rule ${d.rule}` : "no rule");
+function decisionMark(d) {
+  if (d.outcome === "deny" || (d.answer && !d.answer.allow)) return "deny";
+  return d.outcome === "ask" ? "ask" : null;
+}
+// The decision an event is, or the one made about it.
+function decisionFor(key, e) {
+  const all = state.decisions[key] || [];
+  if (e.type === "policy.decision") return all.find((d) => d.seq === e.seq);
+  if (e.type === "tool.call" || e.type === "model.request") return all.find((d) => d.subject === e.seq);
+  return undefined;
+}
+// Decisions the two runs made differently at the same place, by the diff's
+// own pairing, and decisions only one of them made.
+function flips() {
+  const out = { a: new Map(), b: new Map() };
+  if (!state.diff) return out;
+  for (const d of state.diff.divergences) {
+    const a = d.a && d.a.decision ? d.a : null;
+    const b = d.b && d.b.decision ? d.b : null;
+    if (a) out.a.set(a.seq, b);
+    if (b) out.b.set(b.seq, a);
+  }
+  return out;
+}
 
 function header() {
   const comparing = state.view === "diff";
@@ -264,6 +322,30 @@ function views() {
   }
 }
 
+function nothingChosen() {
+  const what = state.mode === "decisions" ? "a decision to see what it was about and the rule behind it" : "an event to see all of it";
+  clear($("detail")).append(el("p", { class: "empty" }, `Choose ${what}.`));
+}
+
+function modes() {
+  const nav = clear($("modes"));
+  const comparing = state.view === "diff";
+  const count = comparing
+    ? state.diff.divergences.filter((d) => (d.a && d.a.decision) || (d.b && d.b.decision)).length
+    : state.decisions[state.view].length;
+  const labels = [
+    ["steps", "Steps"],
+    ["decisions", comparing ? `Decisions that differ (${count})` : `Decisions (${count})`],
+  ];
+  for (const [mode, label] of labels) {
+    nav.append(el("button", {
+      type: "button",
+      "aria-pressed": String(state.mode === mode),
+      onclick: () => { state.mode = mode; state.seq = null; nothingChosen(); modes(); rail(); middle(); },
+    }, label));
+  }
+}
+
 function rail() {
   const list = clear($("rail"));
   const comparing = state.view === "diff";
@@ -287,7 +369,7 @@ function rail() {
       el("button", {
         type: "button",
         class: mark,
-        "aria-current": String(state.step === s.step),
+        "aria-current": String(state.mode === "steps" && state.step === s.step),
         onclick: () => chooseStep(s.step),
       },
         el("span", { class: "knot" }),
@@ -330,6 +412,8 @@ async function events() {
     const list = await stepEvents(view, step);
     if (state.step !== step || state.view !== view) return;
     clear(box).append(eventList(view, list, null));
+    const chosen = box.querySelector('[aria-current="true"]');
+    if (chosen) chosen.scrollIntoView({ block: "nearest" });
     return;
   }
   const [a, b] = await Promise.all([stepEvents("a", step), stepEvents("b", step)]);
@@ -343,6 +427,198 @@ async function events() {
   clear(box).append(verdict, el("div", { class: "pair" },
     el("div", {}, el("h2", {}, "Run A"), eventList("a", a, first && first.a ? first.a.seq : null)),
     el("div", {}, el("h2", {}, "Run B"), eventList("b", b, first && first.b ? first.b.seq : null))));
+}
+
+// One decision in the list. `flipped` is undefined when this decision came
+// out the same in the other run, or there is no other run.
+function decisionRow(key, d, flipped) {
+  const classes = [decisionMark(d), flipped !== undefined ? "parted" : null].filter(Boolean).join(" ");
+  const why = d.outcome === "deny" && d.why ? `: ${d.why}` : "";
+  const there = other(key).toUpperCase();
+  let flag = null;
+  if (flipped) flag = `Run ${there} decided ${said(flipped.decision)}, ${ruleSaid(flipped.decision)}`;
+  else if (flipped === null) flag = `Run ${there} has no decision at this place`;
+  return el("li", {},
+    el("button", {
+      type: "button",
+      class: classes || null,
+      "aria-current": String(state.seq === `${key}/${d.seq}`),
+      onclick: () => chooseDecision(key, d, flipped),
+    },
+      el("span", { class: "seq" }, d.seq),
+      el("span", { class: "type" }, said(d)),
+      el("span", { class: "summary" },
+        el("span", { class: "about" }, d.about || `event ${d.subject}`),
+        el("span", { class: "note" }, `${stepName(d.step)}, ${ruleSaid(d)}${why}`),
+        flag ? el("span", { class: "flag" }, flag) : null)));
+}
+
+function decisionList() {
+  const box = clear($("events"));
+  const view = state.view;
+  $("events-title").textContent = view === "diff" ? "Decisions that differ" : "Decisions";
+  const list = el("ol", { class: "events decisions" });
+
+  if (view === "diff") {
+    // Each pair once, shown from the side that has a decision.
+    let pairs = 0;
+    for (const key of ["a", "b"]) {
+      for (const d of state.decisions[key]) {
+        if (!state.flips[key].has(d.seq)) continue;
+        const flipped = state.flips[key].get(d.seq);
+        if (key === "b" && flipped) continue;
+        list.append(decisionRow(key, d, flipped));
+        pairs += 1;
+      }
+    }
+    const same = plural(state.diff.decisions_same, "decision");
+    box.append(pairs
+      ? el("p", { class: "verdict" }, el("strong", {}, `${plural(pairs, "decision")} came out differently. `),
+          `${same} came out the same in both runs.`)
+      : el("p", { class: "verdict same" }, el("strong", {}, "No decision differs. "),
+          `${same} came out the same in both runs.`));
+    box.append(list);
+    const elsewhere = state.diff.divergences.find((d) => !(d.a && d.a.decision) && !(d.b && d.b.decision));
+    if (elsewhere) {
+      box.append(el("p", { class: "empty" },
+        `The runs also differ in what they did, first at ${stepName(elsewhere.step).toLowerCase()}. ` +
+        "From there on decisions are lined up by position and may not be about the same call."));
+    }
+    return;
+  }
+
+  const all = state.decisions[view];
+  if (!all.length) {
+    box.append(el("p", { class: "empty" }, "This run has no policy decisions."));
+    return;
+  }
+  // With another run to set it beside, the ones that came out differently
+  // there are first.
+  const flipped = state.flips[view];
+  const first = all.filter((d) => flipped.has(d.seq));
+  if (state.runs.b) {
+    const there = other(view).toUpperCase();
+    box.append(first.length
+      ? el("p", { class: "verdict" }, el("strong", {}, `${plural(first.length, "decision")} came out differently in run ${there}. `),
+          "They are first.")
+      : el("p", { class: "verdict same" }, el("strong", {}, "Nothing flipped. "),
+          `Every decision here came out the same in run ${there}.`));
+  }
+  for (const d of first) list.append(decisionRow(view, d, flipped.get(d.seq)));
+  for (const d of all) if (!flipped.has(d.seq)) list.append(decisionRow(view, d, undefined));
+  box.append(list);
+}
+
+function middle() {
+  return state.mode === "decisions" ? decisionList() : events();
+}
+
+// The rule a decision names, as it is written in the policy the run
+// recorded, with a way to see it in place in the whole file.
+function ruleNode(key, name) {
+  const node = el("div", {});
+  policyOf(key).then((policy) => {
+    if (policy.text === null) {
+      node.append(el("p", { class: "when" }, "This trace recorded no policy file, so the rule's text is not in it."));
+      return;
+    }
+    const lines = policy.text.split("\n");
+    const place = policy.rules.find((rule) => rule.name === name);
+    const whole = (mark) => el("p", { class: "go" }, el("button", {
+      type: "button", class: "stored", onclick: () => wholePolicy(node, lines, mark),
+    }, mark ? "Show it in the whole policy" : "Show the recorded policy"));
+    if (!place) {
+      node.append(el("p", { class: "when" }, `No rule in the recorded policy could be found by the name ${name}.`), whole(null));
+      return;
+    }
+    const where = place.first === place.last ? `line ${place.first}` : `lines ${place.first} to ${place.last}`;
+    node.append(
+      el("h4", {}, `Rule ${name}`),
+      el("p", { class: "when" }, `As recorded in this trace: ${where} of its policy.`),
+      el("pre", {}, lines.slice(place.first - 1, place.last).join("\n")),
+      whole(place));
+  }).catch(() => {
+    node.append(el("p", { class: "when" }, "The recorded policy could not be loaded."));
+  });
+  return node;
+}
+
+function wholePolicy(node, lines, place) {
+  const pre = el("pre", {});
+  clear(node).append(el("h4", {}, place ? `The recorded policy, with rule ${place.name} marked` : "The recorded policy"), pre);
+  if (!place) { pre.append(lines.join("\n")); return; }
+  // The marked lines are a block of their own, so the text after them
+  // needs no line break. The text before keeps its last one: a line break
+  // that ends inline text ahead of a block makes no line by itself, and
+  // without it a blank line above the rule would be lost.
+  const marked = el("mark", {}, lines.slice(place.first - 1, place.last).join("\n"));
+  if (place.first > 1) pre.append(lines.slice(0, place.first - 1).join("\n") + "\n");
+  pre.append(marked);
+  if (place.last < lines.length) pre.append(lines.slice(place.last).join("\n"));
+  marked.scrollIntoView({ block: "center" });
+}
+
+// Why a decision came out as it did, and the rule behind it.
+function decisionNode(key, d) {
+  const node = el("div", {});
+  let why;
+  if (d.rule) why = `Rule ${d.rule} matched${d.outcome === "deny" && d.why ? `: ${d.why}` : "."}`;
+  else if (d.kind === "model") why = "No rule applies: rules match tool calls, and a model call is allowed.";
+  else if (d.outcome === "ask") why = "No rule matched, so the call was asked about. That is the default.";
+  else why = d.why ? `No rule matched: ${d.why}` : "No rule matched.";
+  node.append(el("h4", {}, "Why"), el("p", {}, why));
+  if (d.outcome === "ask") {
+    if (d.why) node.append(el("p", {}, `Asked: ${d.why}`));
+    node.append(el("p", {}, d.answer
+      ? `Answered ${d.answer.allow ? "yes" : "no"} by ${d.answer.answered_by}.`
+      : "Nobody answered."));
+  }
+  if (d.rule) node.append(ruleNode(key, d.rule));
+  return node;
+}
+
+function chooseDecision(key, d, flipped) {
+  state.seq = `${key}/${d.seq}`;
+  const box = clear($("detail"));
+  const run = state.runs.b ? `, run ${key.toUpperCase()}` : "";
+  box.append(
+    el("h3", {}, said(d)),
+    el("p", { class: "when" }, `Event ${d.seq} in ${stepName(d.step).toLowerCase()}${run}`),
+    el("h4", {}, "About"),
+    el("pre", {}, d.about || `event ${d.subject}`),
+    decisionNode(key, d));
+  if (flipped !== undefined) {
+    const there = other(key);
+    box.append(el("h4", {}, `In run ${there.toUpperCase()}`));
+    if (flipped) {
+      const theirs = flipped.decision;
+      const why = theirs.outcome === "deny" && theirs.why ? `: ${theirs.why}` : "";
+      box.append(el("p", {}, `${said(theirs)}, ${ruleSaid(theirs)}${why} (event ${flipped.seq})`));
+      if (theirs.rule) box.append(ruleNode(there, theirs.rule));
+    } else {
+      box.append(el("p", {}, "There is no decision at this place: that run stopped earlier or did something else."));
+    }
+  }
+  box.append(el("p", { class: "go" }, el("button", {
+    type: "button", class: "stored", onclick: () => goToEvent(key, d.step, d.seq),
+  }, `Open event ${d.seq} in its step`)));
+  middle();
+}
+
+// Open one run on one event: its step in the middle, the event in full.
+async function goToEvent(key, step, seq) {
+  state.view = key;
+  state.mode = "steps";
+  state.step = step;
+  state.seq = null;
+  header();
+  views();
+  modes();
+  rail();
+  const list = await stepEvents(key, step);
+  const found = list.find((e) => e.seq === seq);
+  if (found) chooseEvent(key, found);
+  else events();
 }
 
 const HASH = /^blake3:[0-9a-f]{64}$/;
@@ -383,7 +659,16 @@ function chooseEvent(key, e) {
   box.append(el("p", { class: "when" }, `${event.ts}${answers}`));
   const pre = el("pre");
   renderJson(event.data, key, 0, pre);
-  box.append(pre, el("div", { id: "stored" }));
+  box.append(pre);
+  // A call, or the decision about it: say what was decided and show the rule.
+  const decision = decisionFor(key, e);
+  if (decision) {
+    if (e.type !== "policy.decision") {
+      box.append(el("h4", {}, "Decision"), el("p", {}, `${said(decision)} (event ${decision.seq})`));
+    }
+    box.append(decisionNode(key, decision));
+  }
+  box.append(el("div", { id: "stored" }));
   events();
 }
 
@@ -417,8 +702,10 @@ async function openBlob(key, hash) {
 }
 
 function chooseStep(step) {
+  state.mode = "steps";
   state.step = step;
   state.seq = null;
+  modes();
   rail();
   events();
 }
@@ -439,19 +726,28 @@ function show(view) {
   state.view = view;
   state.seq = null;
   state.step = startingStep();
-  clear($("detail")).append(el("p", { class: "empty" }, "Choose an event to see all of it."));
+  nothingChosen();
   header();
   views();
+  modes();
   rail();
-  events();
+  middle();
 }
 
 (async () => {
   try {
     state.runs = await load("/api/runs");
+    for (const key of Object.keys(state.runs)) {
+      state.decisions[key] = await load(`/api/run/${key}/decisions`);
+    }
     if (state.runs.b) state.diff = await load("/api/diff");
+    state.flips = flips();
     document.title = `Tether: ${state.runs.a.run || state.runs.a.path}`;
-    show(state.runs.b ? "diff" : "a");
+    // Asked to open on one event: go to it. Otherwise open on the
+    // comparison, or on the one run.
+    const at = state.runs.a.at;
+    if (at) await goToEvent("a", at.step, at.seq);
+    else show(state.runs.b ? "diff" : "a");
   } catch (error) {
     $("headline").textContent = "The trace could not be loaded";
     $("why").textContent = `${error.message}. Is tether ui still running?`;

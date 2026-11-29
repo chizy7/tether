@@ -229,6 +229,10 @@ enum Cmd {
         /// Do not open a browser; just print the address.
         #[arg(long)]
         no_open: bool,
+        /// Open on this event of the first trace, by its `seq`: the number
+        /// `inspect`, `diff` and `policy test` print.
+        #[arg(long)]
+        at: Option<u64>,
     },
     /// Send a trace somewhere else in another format.
     Export {
@@ -417,11 +421,13 @@ async fn main() -> anyhow::Result<()> {
             run_b,
             port,
             no_open,
+            at,
         } => {
             let options = ui::Options {
                 runs: std::iter::once(run).chain(run_b).collect(),
                 port,
                 open: !no_open,
+                at,
             };
             ui::ui(options).await
         }
