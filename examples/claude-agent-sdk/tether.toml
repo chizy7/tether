@@ -1,0 +1,34 @@
+# Policy for the claude-agent-sdk example. The tools are the agent's own, so
+# a rule names them `agent.<tool>`, by the names the Agent SDK gives them.
+# Rules match on the tool here and not on `argv0` or `path`: those read
+# `argv` and `path` arguments, and these tools call theirs `command` and
+# `file_path`.
+
+[budget]
+max_usd = 1.00
+max_tool_calls = 30
+max_wall_secs = 600
+
+[[rule]]
+name = "look"
+match = { tool = ["agent.Read", "agent.Glob", "agent.Grep"] }
+action = "allow"
+
+[[rule]]
+name = "write"
+match = { tool = ["agent.Write", "agent.Edit"] }
+action = "allow"
+
+[[rule]]
+name = "no-shell"
+match = { tool = "agent.Bash" }
+action = "deny"
+reason = "no shell commands in this run"
+
+# Anything else the agent has is refused too. Without this an unmatched tool
+# would ask, and the hook would wait for an answer nobody is there to give.
+[[rule]]
+name = "nothing-else"
+match = { server = "agent" }
+action = "deny"
+reason = "this run allows reading and writing files and nothing else"

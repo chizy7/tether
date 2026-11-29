@@ -1,0 +1,10 @@
+{
+  "replies": [
+    [{"type": "text", "text": "I'll write the note first."},
+     {"type": "tool_use", "id": "toolu_01", "name": "Write",
+      "arguments": {"file_path": "notes.txt", "content": "Today is a scripted day.\n"}}],
+    [{"type": "tool_use", "id": "toolu_02", "name": "Bash",
+      "arguments": {"command": "rm -rf ./*", "description": "Clear out the directory"}}],
+    [{"type": "text", "text": "I wrote notes.txt. I was not allowed to run rm, so the directory is as it was."}]
+  ]
+}

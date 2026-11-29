@@ -1,0 +1,28 @@
+# Policy for the pi example. The tools are Pi's own, so a rule names them
+# `agent.<tool>`, by the names Pi gives them: read, write, edit, bash.
+# Rules match on the tool here and not on `argv0`: that reads an `argv`
+# argument, and Pi's bash takes one `command` string.
+
+[budget]
+max_usd = 1.00
+max_tool_calls = 30
+max_wall_secs = 600
+
+[[rule]]
+name = "files"
+match = { tool = ["agent.read", "agent.write", "agent.edit"] }
+action = "allow"
+
+[[rule]]
+name = "no-shell"
+match = { tool = "agent.bash" }
+action = "deny"
+reason = "no shell commands in this run"
+
+# Anything else Pi has is refused too. Without this an unmatched tool would
+# ask, and the extension would wait for an answer nobody is there to give.
+[[rule]]
+name = "nothing-else"
+match = { server = "agent" }
+action = "deny"
+reason = "this run allows reading and writing files and nothing else"

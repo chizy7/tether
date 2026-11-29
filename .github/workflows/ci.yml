@@ -70,6 +70,21 @@ jobs:
       # A framework's own loop through the SDK, with the scripted model.
       - run: pip install -r examples/openai-agents-sdk/requirements.txt
       - run: PATH="$PWD/target/debug:$PATH" python examples/openai-agents-sdk/agent.py
+      # An agent that makes its own model calls, pointed at Tether as its
+      # provider, with the scripted model: the write is allowed, the rm is
+      # denied by its rule, and the trace replays.
+      - run: pip install -r examples/claude-agent-sdk/requirements.txt
+      - name: examples/claude-agent-sdk
+        working-directory: examples/claude-agent-sdk
+        run: |
+          export PATH="$GITHUB_WORKSPACE/target/debug:$PATH"
+          tether run --endpoint --tool-hook --policy tether.toml --script script.json -- python agent.py
+          tether inspect .tether/run_*.jsonl > trace.txt
+          cat trace.txt
+          grep -q "allow (seq [0-9]*, rule write)" trace.txt
+          grep -q "deny: no shell commands in this run (seq [0-9]*, rule no-shell)" trace.txt
+          test -f workspace/notes.txt
+          tether replay .tether/run_*.jsonl
       # The v0.4 demo with the scripted model: record the suite, check that
       # the recordings pass, and that the worse prompt fails exactly three.
       - name: examples/evals
@@ -108,6 +123,22 @@ jobs:
         working-directory: examples/raw-loop-ts
       - run: PATH="$GITHUB_WORKSPACE/target/debug:$PATH" npm start
         working-directory: examples/raw-loop-ts
+      # Pi, pointed at Tether as its provider, with the scripted model: the
+      # write is allowed, the rm is denied by its rule, and the trace replays.
+      - run: cargo build -p tether-cli
+      - run: npm ci
+        working-directory: examples/pi
+      - name: examples/pi
+        working-directory: examples/pi
+        run: |
+          export PATH="$GITHUB_WORKSPACE/target/debug:$PATH"
+          npm start
+          tether inspect .tether/run_*.jsonl > trace.txt
+          cat trace.txt
+          grep -q "allow (seq [0-9]*, rule files)" trace.txt
+          grep -q "deny: no shell commands in this run (seq [0-9]*, rule no-shell)" trace.txt
+          test -f workspace/notes.txt
+          tether replay .tether/run_*.jsonl
 
   msrv:
     runs-on: ubuntu-latest
