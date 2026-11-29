@@ -1,0 +1,84 @@
+README.md
+  s_f6fc03da4a1f5e::t_acf713fff495a0 24-25,56-60
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_acf713fff495a0 92
+examples/claude-agent-sdk/README.md
+  s_f6fc03da4a1f5e::t_acf713fff495a0 22-23,53-55,103-105
+  s_f6fc03da4a1f5e::t_696e7ffb55989f 52
+examples/claude-agent-sdk/demo.tape
+  s_f6fc03da4a1f5e::t_94e6a65adaabde 1-12,14,19,23-50
+  s_f6fc03da4a1f5e::t_c6df606981c80d 13,15-18,20-22
+examples/claude-agent-sdk/looser.toml
+  s_f6fc03da4a1f5e::t_94e6a65adaabde 1-11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "93f8ef204c18ed97b7a2ce3928f942f2f0a5281f",
+  "branch": "docs/demo-0.6",
+  "prompts": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:7a3e3f35ac579edf31690ad4b2e102871af2ca20e7b1c4d78b4fca001145d7fa",
+      "total_additions": 84,
+      "total_deletions": 12,
+      "accepted_lines": 78,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:7a3e3f35ac579edf31690ad4b2e102871af2ca20e7b1c4d78b4fca001145d7fa",
+      "stats": {
+        "total_additions": 84,
+        "total_deletions": 12,
+        "accepted_lines": 78,
+        "overriden_lines": 0,
+        "files": {
+          "README.md": {
+            "total_additions": 7,
+            "total_deletions": 2,
+            "accepted_lines": 7,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/README.md": {
+            "total_additions": 10,
+            "total_deletions": 4,
+            "accepted_lines": 9,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/demo.tape": {
+            "total_additions": 55,
+            "total_deletions": 5,
+            "accepted_lines": 50,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/looser.toml": {
+            "total_additions": 11,
+            "total_deletions": 0,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"93f8ef204c18ed97b7a2ce3928f942f2f0a5281f","tree":"e2e2376f4cfc81759af34a4dfd1504ec137eb024","files":{"README.md":"d603698ac4338db489529f4b6ea7d723cd108920","docs/PLAN.md":"f5dd4ed88dfb5b69ae72ccf4cd0d5f496120dd47","examples/claude-agent-sdk/README.md":"2d657a34c60ce7c48f428e131653114afa9dc770","examples/claude-agent-sdk/demo.tape":"078dad99536c1fc30fe102878e2464e5f79f5fda","examples/claude-agent-sdk/looser.toml":"fe2aacdcca21ee767f30cfefd132996fdac8ae3f"},"digest":"6457a0f4a24b041fbef10f6fd259fe7764ffe2ee2c1eeed4cd2e546fd38ad32a"}
+}
