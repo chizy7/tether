@@ -83,7 +83,11 @@ Dependencies point down only. Leaf crates never import each other or
 
 ## Current phase
 
-**v0.5 "it connects"** shipped 2026-11-22 as release v0.5.0. Next phase is
-not yet planned; see `docs/PLAN.md` for the v1.0 roadmap items. Until a new
-phase is written, work is issues only, and the launch items that waited on
-MCP (the MCP community post, `mcp` back in topics and keywords) can go.
+**v0.6 "it replays anything"**. v0.5 shipped 2026-11-22 as v0.5.0. Goal: an
+agent never written for Tether gets a replayable trace from a `base_url`
+change (`tetherd` as the model endpoint), and a denied call is explained in
+one screen (`tether policy test`, `diff --decisions`, the decisions tab in
+`ui`). Replay is the front door of the project; every item in the phase
+serves it. Firecracker waits for v1.0. The ordered checklist is in
+`docs/PLAN.md`; top to bottom, one PR per item. The trace envelope stays
+frozen; `model_only` goes inside `run.created.data`.
