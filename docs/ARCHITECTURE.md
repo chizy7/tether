@@ -855,6 +855,46 @@ machine:
 - A blob is looked up by hash and by nothing else, so the endpoint cannot be
   used to read another file.
 
+#### Export
+
+`tether ui <run> [<run-b>] --export [--out <file>]` writes the same page as
+one static HTML file and exits: `<run>.html` beside the trace unless `--out`
+says otherwise, and never over a file that is there. The file is the page
+plus, as data inside it, every answer the page would have asked the server
+for: the runs in outline, the events of every step, the decisions, the
+recorded policy, and with two traces their comparison. It opens from disk
+or from wherever it is posted, with no server and no network, and does what
+the served page does. `--at` works here too.
+
+Stored content goes in up to `--inline-cap` bytes in all, 8 MiB unless
+given. The smallest pieces go in first, so what a cap leaves out is the few
+large tool results and raw responses and not the many messages. A piece
+left out shows its size and its path in the blob store, as a link that
+works where the file sits beside the trace's `.blobs` directory. For a
+packed trace there is no such directory and the piece is only named.
+
+A trace holds what the agent saw and said, so the file does. Two things
+are done about that:
+
+- The file names each trace by its file name, not by its path on the
+  machine that made it.
+- `--redact-messages` leaves every model message out: each request's
+  messages, each response's, and each provider's raw response body. With
+  them go a system prompt given as a request field and the outcome the run
+  finished with, which is usually the model's last reply. The page says
+  "redacted" where they were. What is not a message stays: tool calls with
+  their arguments and results, policy decisions and the policy file. A
+  secret a tool read is still in the file, so read it before posting it.
+  The message hashes stay as well, since events name messages by them; a
+  hash is of the content, so a short guessable message could be confirmed
+  from one.
+
+The data is written into a script element as JSON with `<`, `>` and `&`
+escaped, so nothing in a trace can end the element or start another. The
+content security policy the server sends as a header is in the file as a
+`meta` element, with a nonce made from the file's own data: only the
+page's own script and style run, and nothing is fetched or loaded.
+
 ### Timings under replay
 
 Four things in a trace come from live clock reads, so a replay that measured

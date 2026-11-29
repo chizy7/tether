@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+__EXPORTED_HEAD__
 <title>Tether trace</title>
 <style nonce="__NONCE__">
 :root {
@@ -171,6 +172,7 @@ button[aria-current="true"].deny .knot, button[aria-current="true"].halt .knot {
     <div class="detail" id="detail"><p class="empty">Choose an event to see all of it.</p></div>
   </section>
 </main>
+__EXPORTED_DATA__
 <script nonce="__NONCE__">
 "use strict";
 // Everything from a trace is put on the page as text, never as markup: a
@@ -192,7 +194,19 @@ function el(tag, attrs, ...children) {
   return node;
 }
 function clear(node) { node.replaceChildren(); return node; }
+// An exported file carries its data with it: every answer the server would
+// have given, by the path the page would have asked for.
+const EMBEDDED = (() => {
+  const node = document.getElementById("embedded");
+  return node ? JSON.parse(node.textContent) : null;
+})();
 async function load(path) {
+  if (EMBEDDED) {
+    const blob = path.match(/\/blob\/(.+)$/);
+    const found = blob ? EMBEDDED.blobs[blob[1]] : EMBEDDED.paths[path];
+    if (found === undefined) throw new Error(`${path} is not in this file`);
+    return found;
+  }
   const response = await fetch(path);
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response.json();
@@ -291,7 +305,9 @@ function header() {
     $("why").textContent = now.reason;
   } else {
     headline.textContent = `Still ${now.state} at ${stepName(now.step).toLowerCase()}`;
-    $("why").textContent = "This is the trace as it was when the page was opened.";
+    $("why").textContent = EMBEDDED
+      ? "This is the trace as it was when this file was exported."
+      : "This is the trace as it was when the page was opened.";
   }
   facts.append(el("li", {}, el("strong", {}, run.run || "no run id")));
   facts.append(el("li", {}, plural(run.events, "event")));
@@ -301,6 +317,7 @@ function header() {
     facts.append(el("li", {}, plural(run.budget.tool_calls_used, "tool call")));
   }
   facts.append(el("li", {}, run.path));
+  if (EMBEDDED) facts.append(el("li", {}, EMBEDDED.redacted ? "exported file, messages redacted" : "exported file"));
   if (run.damaged) {
     $("warning").append(
       el("p", { class: "warning" },
@@ -691,7 +708,15 @@ async function openBlob(key, hash) {
   try {
     const blob = await load(`/api/run/${key}/blob/${hash}`);
     const value = blob.value;
-    if (blob.kind === "binary") box.append(el("p", {}, `${blob.bytes} bytes that are not text.`));
+    if (blob.kind === "redacted") {
+      box.append(el("p", {}, `Redacted when this file was exported (${blob.bytes} bytes). Model messages were left out of it; the trace itself still has them.`));
+    } else if (blob.kind === "left_out") {
+      box.append(el("p", {}, `Left out of this file to keep it small (${blob.bytes} bytes). It is in the blob store beside the trace.`));
+      if (blob.href) {
+        box.append(el("p", {}, el("a", { class: "stored", href: blob.href }, blob.href)),
+          el("p", { class: "when" }, "The link opens it where this file sits beside the trace."));
+      }
+    } else if (blob.kind === "binary") box.append(el("p", {}, `${blob.bytes} bytes that are not text.`));
     else if (blob.kind === "text") box.append(el("pre", {}, value));
     else if (value && typeof value.role === "string" && Array.isArray(value.content)) box.append(messageNode(value));
     else box.append(el("pre", {}, JSON.stringify(value, null, 2)));
@@ -750,7 +775,9 @@ function show(view) {
     else show(state.runs.b ? "diff" : "a");
   } catch (error) {
     $("headline").textContent = "The trace could not be loaded";
-    $("why").textContent = `${error.message}. Is tether ui still running?`;
+    $("why").textContent = EMBEDDED
+      ? `${error.message}. This exported file may have been cut short.`
+      : `${error.message}. Is tether ui still running?`;
   }
 })();
 </script>
