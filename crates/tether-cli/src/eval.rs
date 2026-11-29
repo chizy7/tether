@@ -150,7 +150,9 @@ fn check(events: &[&Event], asserted: &Assertions) -> Summary {
     for event in events {
         summary.steps = summary.steps.max(event.step);
         match &event.body {
-            EventType::RunStateChanged { state: now, reason } => state = Some((*now, reason)),
+            EventType::RunStateChanged {
+                state: now, reason, ..
+            } => state = Some((*now, reason)),
             EventType::RunFinished(data) => outcome = Some(&data["outcome"]),
             EventType::BudgetTick { budget, .. } => summary.usd = budget.usd_used,
             EventType::PolicyDecision {

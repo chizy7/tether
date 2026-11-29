@@ -112,6 +112,16 @@ impl Row {
 /// tool nothing listed was refused by the run loop before any policy saw
 /// it, and is refused here the same way.
 pub fn evaluate(events: &[&Event], policy: &dyn Policy) -> Vec<Row> {
+    evaluate_with(events, |_| Some(policy))
+}
+
+/// The same, with the policy to put each call to chosen by the `seq` of
+/// the call: a run that was resumed under another policy was held to more
+/// than one. A call with no policy to put it to keeps its recorded decision.
+pub fn evaluate_with<'a>(
+    events: &[&Event],
+    policy_for: impl Fn(u64) -> Option<&'a dyn Policy>,
+) -> Vec<Row> {
     let mut decisions: HashMap<u64, (&Decision, &Option<String>, BudgetSnapshot)> = HashMap::new();
     let mut answers: HashMap<u64, (bool, String)> = HashMap::new();
     for event in events {
@@ -141,9 +151,12 @@ pub fn evaluate(events: &[&Event], policy: &dyn Policy) -> Vec<Row> {
             continue;
         };
         let recorded = decisions.get(&event.seq);
+        let policy = policy_for(event.seq);
         let new = if call.server.is_empty() {
             unknown(call)
-        } else {
+        } else if let (None, Some((decision, rule, _))) = (policy, recorded) {
+            Decided::new(decision, (*rule).clone())
+        } else if let Some(policy) = policy {
             let ctx = RunCtx {
                 step: event.step,
                 agent: event.agent.clone(),
@@ -151,6 +164,8 @@ pub fn evaluate(events: &[&Event], policy: &dyn Policy) -> Vec<Row> {
             };
             let verdict = policy.decide(call, &ctx);
             Decided::new(&verdict.decision, verdict.rule)
+        } else {
+            continue;
         };
         rows.push(Row {
             seq: event.seq,
@@ -185,18 +200,31 @@ pub fn test(options: &Options) -> anyhow::Result<bool> {
         bail!("{} does not start with run.created", options.run);
     };
 
-    let policy: RulePolicy = match (&options.policy, created["policy"].as_str()) {
-        (Some(path), _) => read_policy(path)?,
-        (None, Some(recorded)) => {
-            RulePolicy::from_toml(recorded).context("the policy recorded in the trace")?
-        }
-        (None, None) => bail!(
-            "{} has no policy file recorded in it; give one with --policy",
-            options.run
-        ),
-    };
     // What a resume abandoned is not part of the run as it went.
-    let rows = evaluate(&tether_trace::effective(&events), &policy);
+    let effective = tether_trace::effective(&events);
+    let rows = match &options.policy {
+        Some(path) => evaluate(&effective, &read_policy(path)?),
+        // The trace's own: each call under the policy in force when it was
+        // made, which a resume may have changed along the way.
+        None => {
+            let mut recorded = Vec::new();
+            for (from, text) in tether_trace::resumed::policies(&events) {
+                let policy = RulePolicy::from_toml(text)
+                    .with_context(|| format!("the policy recorded at event {from}"))?;
+                recorded.push((from, policy));
+            }
+            if recorded.is_empty() {
+                bail!(
+                    "{} has no policy file recorded in it; give one with --policy",
+                    options.run
+                );
+            }
+            evaluate_with(&effective, |seq| {
+                let in_force = recorded.iter().rev().find(|(from, _)| *from <= seq);
+                in_force.map(|(_, policy)| policy as &dyn Policy)
+            })
+        }
+    };
     let changed = rows.iter().filter(|row| row.changed()).count();
 
     let mut out = io::stdout().lock();

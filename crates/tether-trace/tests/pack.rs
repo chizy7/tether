@@ -37,6 +37,7 @@ fn trace_with_blobs(dir: &Path) -> PathBuf {
     w.append(new(EventType::RunStateChanged {
         state: RunState::Running,
         reason: "start".into(),
+        policy: None,
     }))
     .expect("append");
     w.append(new(EventType::ModelRequest(ModelRequest {
@@ -224,6 +225,13 @@ fn unpack_refuses_anything_that_is_not_a_packed_trace() {
 
     type Entries = Vec<(String, Vec<u8>)>;
     let hostile: Vec<(&str, Entries)> = vec![
+        (
+            "the same entry twice",
+            vec![
+                ("run_1.jsonl".into(), good.clone()),
+                ("run_1.jsonl".into(), good.clone()),
+            ],
+        ),
         (
             "a path that climbs out",
             vec![

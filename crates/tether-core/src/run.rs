@@ -75,10 +75,15 @@ impl RunConfig {
 
 /// Where [`Run::resume`] picks a run up: the step of the checkpoint it goes
 /// back to and what the run had used of its budgets by then.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ResumeFrom {
     pub step: u64,
     pub budget: BudgetSnapshot,
+    /// The policy file the run is held to from here on, if it is not the
+    /// one it was held to until now. Written on the resume marker, so the
+    /// trace says which decisions were made under which policy. The caller
+    /// gives the same policy as `deps.policy`.
+    pub policy: Option<String>,
 }
 
 /// The sandbox a run's tools work in, for the things the run loop itself
@@ -279,8 +284,13 @@ impl Run {
             warned_unpriced: false,
             agent_calls: HashMap::new(),
         };
-        run.transition(RunState::Running, tether_trace::resumed::RESUMED)
-            .await?;
+        let marker = EventType::RunStateChanged {
+            state: RunState::Running,
+            reason: tether_trace::resumed::RESUMED.to_owned(),
+            policy: from.policy,
+        };
+        run.emit(None, marker).await?;
+        run.state = RunState::Running;
         Ok(run)
     }
 
@@ -815,6 +825,7 @@ impl Run {
         let body = EventType::RunStateChanged {
             state,
             reason: reason.to_owned(),
+            policy: None,
         };
         self.emit(None, body).await?;
         self.state = state;
@@ -917,6 +928,7 @@ fn recorded_wall(body: &EventType) -> Option<u64> {
         EventType::RunStateChanged {
             state: RunState::Halted,
             reason,
+            ..
         } => reason
             .strip_prefix("budget exceeded: max_wall_secs (")?
             .split(' ')

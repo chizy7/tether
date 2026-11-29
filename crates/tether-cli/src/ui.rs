@@ -267,7 +267,9 @@ fn overview(run: &Loaded) -> Value {
     for event in &run.events {
         steps.entry(event.step).or_default().push(event);
         match &event.body {
-            EventType::RunStateChanged { state: now, reason } => {
+            EventType::RunStateChanged {
+                state: now, reason, ..
+            } => {
                 state = Some(json!({
                     "state": format!("{now:?}").to_lowercase(),
                     "reason": reason,
@@ -353,13 +355,23 @@ async fn policy(State(app): State<Arc<App>>, Path(key): Path<String>) -> Respons
 
 fn policy_value(run: &Loaded) -> Value {
     let text = recorded_policy(run);
-    let rules: Vec<Value> = text
-        .map(rule_places)
-        .unwrap_or_default()
+    let rules = |text: &str| -> Vec<Value> {
+        rule_places(text)
+            .into_iter()
+            .map(|(name, first, last)| json!({"name": name, "first": first, "last": last}))
+            .collect()
+    };
+    // The policies a resume changed the run to, each from its marker on.
+    let changes: Vec<Value> = tether_trace::resumed::policies(&run.events)
         .into_iter()
-        .map(|(name, first, last)| json!({"name": name, "first": first, "last": last}))
+        .filter(|(seq, _)| *seq > 0)
+        .map(|(seq, text)| json!({"seq": seq, "text": text, "rules": rules(text)}))
         .collect();
-    json!({"text": text, "rules": rules})
+    json!({
+        "text": text,
+        "rules": text.map(rules).unwrap_or_default(),
+        "changes": changes,
+    })
 }
 
 /// The events of one step, each with its one-line summary and whole.

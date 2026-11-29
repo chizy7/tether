@@ -15,6 +15,7 @@ fn event_roundtrips_through_json() {
         body: EventType::RunStateChanged {
             state: RunState::Running,
             reason: "start".into(),
+            policy: None,
         },
     };
     let line = serde_json::to_string(&ev).expect("serialize");
@@ -102,4 +103,33 @@ fn model_response_stop_reason_is_optional() {
     let response: ModelResponse = serde_json::from_str(&with).expect("deserialize");
     assert_eq!(response.stop_reason.as_deref(), Some("tool_use"));
     assert_eq!(serde_json::to_string(&response).expect("serialize"), with);
+}
+
+#[test]
+fn a_resume_marker_carries_a_changed_policy_and_nothing_else_does() {
+    let state = |policy: Option<&str>| EventType::RunStateChanged {
+        state: RunState::Running,
+        reason: "resumed".into(),
+        policy: policy.map(str::to_owned),
+    };
+
+    // With no change of policy the event is written as it always was, so
+    // every trace made before the field existed reads and writes the same.
+    let plain = serde_json::to_string(&state(None)).expect("serialize");
+    assert_eq!(
+        plain,
+        r#"{"type":"run.state","data":{"state":"running","reason":"resumed"}}"#
+    );
+    let back: EventType = serde_json::from_str(&plain).expect("deserialize");
+    assert_eq!(back, state(None));
+
+    // With one, the policy file is in the event whole.
+    let toml = "[budget]\nmax_tool_calls = 5\n";
+    let changed = serde_json::to_string(&state(Some(toml))).expect("serialize");
+    assert_eq!(
+        changed,
+        r#"{"type":"run.state","data":{"state":"running","reason":"resumed","policy":"[budget]\nmax_tool_calls = 5\n"}}"#
+    );
+    let back: EventType = serde_json::from_str(&changed).expect("deserialize");
+    assert_eq!(back, state(Some(toml)));
 }

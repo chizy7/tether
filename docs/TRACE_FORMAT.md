@@ -77,7 +77,7 @@ history is never copied.
 | `type` | `data` |
 | --- | --- |
 | `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
-| `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished` |
+| `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
 | `model.request` | provider, model, `messages` (blob hashes), `tools`, params |
@@ -177,11 +177,33 @@ but not including the marker. A trace can be resumed more than once.
 A crashed run has no closing `run.state`, and may end in a partial line.
 Resume drops a last line that has no newline before it appends.
 
+A resume may hold the run to another policy than the one it had. The
+marker then has a `policy` field: the new policy file whole, as
+`run.created.data.policy` has the first. The run is held to it from the
+marker on, so every `policy.decision` and every budget limit after the
+marker is that policy's, and every one before it is the earlier policy's.
+A resume under the same policy writes no `policy` field. The policy in
+force at an event is therefore the `policy` of the last resume marker
+before it that has one, and `run.created`'s if there is none. A `policy`
+field on a `run.state` that is not a resume marker means nothing.
+
+A reader from before 0.6 ignores the field. It reads such a trace without
+error and takes the whole run to have been under its first policy.
+
 ## Size limits
 
 One serialized event is at most 1 MB. Anything larger must have spilled to a
 blob; a writer that would exceed the cap fails the run with
 `EventTooLarge` rather than writing a bad line.
+
+A reader holds to the same cap. It reads a line only as far as an event may
+be long, and reports a longer one as malformed without reading it to its
+end, so a file that is one endless line costs a reader no more memory than
+one event. Reading stops there, checked or not: what follows such a line
+cannot be told apart from it.
+
+A blob has no size cap. A reader that only checks one, as `verify` does,
+hashes it as it reads and does not hold it.
 
 ## Compatibility
 

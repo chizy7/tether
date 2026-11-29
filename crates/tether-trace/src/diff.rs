@@ -226,7 +226,9 @@ impl Item {
 #[derive(Default)]
 struct Compared {
     steps: BTreeMap<u64, Vec<Entry>>,
-    policy: Option<serde_json::Value>,
+    /// Every policy the run was held to, in order: the one it started
+    /// under, and each one a resume changed it to.
+    policy: Vec<serde_json::Value>,
     /// The last `run.state`: its seq, state and reason.
     last_state: Option<(u64, RunState, String)>,
     /// `run.finished.outcome` and its seq.
@@ -243,10 +245,17 @@ fn compared(events: &[Event]) -> Compared {
     for event in crate::resumed::effective(events) {
         let item = match &event.body {
             EventType::RunCreated(data) => {
-                out.policy = Some(data["policy"].clone());
+                out.policy.push(data["policy"].clone());
                 continue;
             }
-            EventType::RunStateChanged { state, reason } => {
+            EventType::RunStateChanged {
+                state,
+                reason,
+                policy,
+            } => {
+                if let Some(policy) = policy {
+                    out.policy.push(policy.as_str().into());
+                }
                 out.last_state = Some((event.seq, *state, reason.clone()));
                 continue;
             }

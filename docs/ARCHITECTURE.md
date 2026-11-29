@@ -426,6 +426,16 @@ reason, since nothing else in the trace says they happened: an unanswered
 ask (`ask unanswered after N s`), the kill switch (`kill switch: ...`) and a
 provider error (`model error: ...`).
 
+The stand-ins hold the recorded events, not the content behind them. A
+response's message and raw body, and a tool result that spilled to a blob,
+are read from the store when the replay hands that one back, and not kept
+after. A recording therefore costs the memory of its events, whatever its
+blobs weigh and however many events name the same one: a trace of 150
+responses that all name one 8 MB body replays in about 45 MB, where holding
+each response's body took 1.3 GB. Every blob a replay may be asked for is
+checked once when the stand-ins are made, so one that is missing or changed
+is an error at the start and not part of the way through.
+
 The core only answers. Whatever asks is outside it, in keeping with design
 rule 5: either the original agent run again, or `tether replay`, which
 re-issues the recorded requests and tool calls in order.
@@ -471,7 +481,7 @@ the backend's name in `run.created.sandbox`.
 
 ### Resume
 
-`tether resume <run.jsonl> [--script <file>]` carries on a run that halted or
+`tether resume <run.jsonl> [--policy <tether.toml>] [--script <file>]` carries on a run that halted or
 crashed. It appends to the same trace; nothing already written changes, and
 the hash chain runs unbroken across the resume.
 
@@ -503,11 +513,30 @@ was never interrupted do not diverge.
 outside the core: with no agent attached, `tether resume` is a plain tool
 loop.
 
+`--policy` holds the run to another policy from the resume on: a raised
+budget after a budget halt, or other rules. What the run had used of its
+budgets still comes from the trace, and only the limits are the new
+policy's. The change is in the trace: the resume marker carries the new
+policy file whole (`TRACE_FORMAT.md`, "Resumed runs"), so a reader can tell
+which decisions were made under which policy. `run.created` keeps the
+policy the run started under. A policy equal to the one in force is not a
+change and nothing is recorded. The next resume carries on under the
+changed policy unless it is given another.
+
+What reads a trace's policy reads the one in force at each event:
+`tether policy test` with no `--policy` puts each call to the policy that
+was in force when it was made, the viewer shows a decision's rule from that
+policy, and `tether diff` says two runs were held to different policies if
+any of them differs. The servers a `--policy` file names are the user's to
+start, so `--trust-recorded-servers` is not needed with it.
+
 Limits today:
 
-- The run is held to the policy recorded in its trace, and there is no way to
-  resume under another. A run halted by a spent budget halts again at once.
-  A trace with no policy file cannot be resumed by the CLI.
+- Without `--policy` the run is held to the policy it had, so a run halted
+  by a spent budget halts again at once. A trace with no policy file needs
+  one given.
+- `--policy` cannot change the MCP servers a run has. The tool list is
+  recorded once, in `run.created`.
 - Only the `process` sandbox, so only the replay-the-calls path. Restoring a
   `docker` snapshot is not wired into the CLI.
 - A `<run>.halt` file must be removed first, or the run would halt again.
@@ -530,8 +559,13 @@ refers to, in one plain, uncompressed tar that any tar tool can read.
   order with no times or owners.
 - Unpack accepts exactly two kinds of entry, one `<run>.jsonl` and blobs
   under `<run>.blobs/blake3/`, and checks every path before writing
-  anything. A tar with any other entry, or a path that would land outside
-  the target directory, is refused. Nothing is overwritten.
+  anything. A tar with any other entry, the same entry twice, or a path
+  that would land outside the target directory, is refused. Nothing is
+  overwritten.
+- Neither holds an entry in memory. Pack writes the trace into the tar as
+  it reads it, and unpack reads the tar once for its names and again to
+  write each entry straight to its file, so a pack of any size is opened
+  in the memory of one buffer.
 
 `inspect`, `verify`, `diff` and `replay` take a `.tar` wherever they take a
 `.jsonl`. They unpack it into a scratch directory, removed afterwards, so

@@ -33,6 +33,7 @@ fn state(state: RunState, reason: &str) -> EventType {
     EventType::RunStateChanged {
         state,
         reason: reason.into(),
+        policy: None,
     }
 }
 
@@ -388,6 +389,84 @@ fn a_blob_is_a_plain_file_whose_content_matches_its_name() {
     std::fs::write(&fake_path, "something else").expect("tamper");
     assert!(matches!(
         store.get(&fake),
+        Err(TraceError::BlobCorrupt { .. })
+    ));
+}
+
+#[test]
+fn a_line_longer_than_an_event_may_be_is_refused_and_not_read_to_its_end() {
+    use tether_trace::MAX_EVENT_BYTES;
+
+    let (path, events) = small_trace("long_line");
+    // Three sound events, then a line three times the cap, with no end.
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open");
+    file.write_all(&vec![b'x'; 3 * MAX_EVENT_BYTES])
+        .expect("append");
+    drop(file);
+
+    let too_long = |result: &Result<Event, TraceError>| matches!(result, Err(TraceError::Malformed { line: 4, reason }) if reason.contains("longer than"));
+    let read: Vec<_> = TraceReader::open(&path).expect("open").collect();
+    assert_eq!(read.len(), 4);
+    assert_eq!(read[2].as_ref().expect("the third event"), &events[2]);
+    assert!(too_long(&read[3]), "{:?}", read[3]);
+    // Reading unchecked does not go past it either: what follows such a
+    // line cannot be told apart from it.
+    let unchecked: Vec<_> = TraceReader::open_unverified(&path).expect("open").collect();
+    assert_eq!(unchecked.len(), 4);
+    assert!(too_long(&unchecked[3]), "{:?}", unchecked[3]);
+    assert!(matches!(verify(&path), Err(TraceError::Malformed { .. })));
+
+    // A follower is told the same, and not that an event is half written.
+    let mut follower = TraceFollower::open(&path).expect("open");
+    assert!(matches!(
+        follower.poll(),
+        Err(TraceError::Malformed { reason, .. }) if reason.contains("longer than")
+    ));
+
+    // An event of exactly the cap is one the writer may have written.
+    let (path, _) = small_trace("line_at_the_cap");
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("open");
+    file.write_all(&vec![b'x'; MAX_EVENT_BYTES])
+        .expect("append");
+    file.write_all(b"\r\n").expect("append");
+    drop(file);
+    let read: Vec<_> = TraceReader::open(&path).expect("open").collect();
+    // Read whole, and refused for what it says, not for its length.
+    assert!(
+        matches!(&read[3], Err(TraceError::Malformed { reason, .. }) if !reason.contains("longer than")),
+        "{:?}",
+        read[3]
+    );
+}
+
+#[test]
+fn checking_a_blob_gives_its_size_and_catches_what_reading_it_would() {
+    let store = BlobStore::new(dir("blob_check").join("run.blobs"));
+    let data = vec![7u8; 3 * 1024 * 1024];
+    let hash = store.put(&data).expect("put");
+    assert_eq!(store.check(&hash).expect("check"), data.len() as u64);
+
+    let missing = "blake3:".to_owned() + &"0".repeat(64);
+    assert!(matches!(
+        store.check(&missing),
+        Err(TraceError::MissingBlob(_))
+    ));
+    // Changed on disk: the same error a read gives.
+    let hex = hash.strip_prefix("blake3:").expect("prefix");
+    let file = store.root().join("blake3").join(&hex[..2]).join(hex);
+    fs::write(&file, b"something else").expect("overwrite");
+    assert!(matches!(
+        store.check(&hash),
+        Err(TraceError::BlobCorrupt { .. })
+    ));
+    assert!(matches!(
+        store.get(&hash),
         Err(TraceError::BlobCorrupt { .. })
     ));
 }

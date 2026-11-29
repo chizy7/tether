@@ -270,3 +270,117 @@ async fn a_changed_prompt_with_nothing_live_stops_the_run() {
         "{last}"
     );
 }
+
+/// A recording in which every response has the same large raw body, as
+/// many times as there are responses. On disk that is one blob.
+async fn record_shared_body(dir: &Path, responses: usize, body: &[u8]) -> PathBuf {
+    let trace = dir.join("recorded.jsonl");
+    let replies = (0..responses).map(|n| Completion {
+        raw: Some(body.to_vec()),
+        ..Completion::text(format!("reply {n}"))
+    });
+    let deps = RunDeps {
+        model: Arc::new(FakeAdapter::new(replies)),
+        tools: Arc::new(Counter::default()),
+        policy: Arc::new(AllowAll),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: Arc::new(Ticking(AtomicU64::new(1_700_000_000_000))),
+        replay: None,
+    };
+    let mut run = Run::start(RunConfig::new(RunId("recorded".into()), &trace), deps)
+        .await
+        .expect("start");
+    for n in 0..responses {
+        run.complete(turn(n)).await.expect("complete");
+    }
+    run.finish(json!("done")).await.expect("finish");
+    trace
+}
+
+fn turn(n: usize) -> CompletionRequest {
+    CompletionRequest {
+        model: "fake-1".into(),
+        messages: vec![Message::text(Role::User, format!("turn {n}"))],
+        tools: vec![],
+        params: json!({}),
+    }
+}
+
+/// A run that answers from `recording` alone.
+async fn replaying(recording: &Recording, out: &Path) -> Run {
+    let parts = recording.parts(Live::default()).expect("parts");
+    let deps = RunDeps {
+        model: parts.model.clone(),
+        tools: parts.tools.clone(),
+        policy: parts.recorded_policy.clone(),
+        sandbox: None,
+        answerer: parts.answerer.clone(),
+        kill: parts.kill.clone(),
+        clock: Arc::new(SystemClock),
+        replay: Some(parts.timeline.clone()),
+    };
+    let config = RunConfig {
+        checkpoint_every: recording.checkpoint_every(),
+        ..RunConfig::new(RunId("replayed".into()), out)
+    };
+    Run::start(config, deps).await.expect("start")
+}
+
+#[tokio::test]
+async fn a_body_many_responses_share_is_read_as_each_is_handed_back_and_not_before() {
+    let dir = dir("replay_shared_body");
+    let body = vec![b'x'; 2 * 1024 * 1024];
+    let responses = 24;
+    let recorded = record_shared_body(&dir, responses, &body).await;
+    // One blob for the body, however many responses name it.
+    let report = tether_trace::verify(&recorded).expect("verify");
+    assert!(report.blob_bytes < 2 * body.len() as u64, "{report:?}");
+
+    // It replays to the same trace, each response with its body whole.
+    let recording = Recording::load(&recorded).expect("load");
+    let out = dir.join("replayed.jsonl");
+    let mut run = replaying(&recording, &out).await;
+    for n in 0..responses {
+        let reply = run.complete(turn(n)).await.expect("complete");
+        assert_eq!(reply.raw.as_deref(), Some(body.as_slice()));
+        assert_eq!(
+            reply.message,
+            Message::text(Role::Assistant, format!("reply {n}"))
+        );
+    }
+    run.finish(json!("done")).await.expect("finish");
+    assert!(diff(&read(&recorded), &read(&out)).is_empty());
+
+    // The stand-ins hold the events and not the bodies: with the stand-ins
+    // made and the store then taken away, there is nothing to hand back.
+    let again = dir.join("again.jsonl");
+    let mut run = replaying(&recording, &again).await;
+    run.complete(turn(0)).await.expect("complete");
+    fs::remove_dir_all(recorded.with_extension("blobs")).expect("remove the store");
+    let err = run.complete(turn(1)).await.expect_err("no body to give");
+    assert!(
+        matches!(&err, RunError::Model(e) if e.to_string().contains("replay:")),
+        "{err}"
+    );
+
+    // And a recording whose store is short a blob is refused at the start,
+    // not part of the way through.
+    let recording = Recording::load(&recorded).expect("load");
+    assert!(recording.parts(Live::default()).is_err());
+}
+
+/// Writes the trace issue 61 describes and leaves it for measuring: 150
+/// responses that all name one 8 MB body. Run it on purpose, then replay
+/// what it wrote under a memory profiler or `/usr/bin/time`:
+///
+///     cargo test -p tether-core --test replay issue_61 -- --ignored
+///     tether replay target/tmp/replay_issue_61/recorded.jsonl
+#[tokio::test]
+#[ignore = "writes a 150-response trace to measure `tether replay` with"]
+async fn issue_61_one_large_body_named_by_many_responses() {
+    let dir = dir("replay_issue_61");
+    let recorded = record_shared_body(&dir, 150, &vec![b'x'; 8 * 1024 * 1024]).await;
+    println!("wrote {}", recorded.display());
+}

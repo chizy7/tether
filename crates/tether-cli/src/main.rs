@@ -281,6 +281,12 @@ enum Cmd {
     Resume {
         /// Path of the `<run>.jsonl` to resume.
         run: PathBuf,
+        /// Hold the run to this policy from here on, in place of the one
+        /// in the trace: a raised budget after a budget halt, or changed
+        /// rules. The trace records the change. The MCP servers it names
+        /// must be the ones the run already has.
+        #[arg(long)]
+        policy: Option<PathBuf>,
         /// A script to stand in for the live model, as in `tether run`. Its
         /// replies are the ones still to come.
         #[arg(long)]
@@ -464,9 +470,13 @@ async fn main() -> anyhow::Result<()> {
         }
         Cmd::Resume {
             run,
+            policy,
             script,
             trust_recorded_servers,
-        } => resume::resume(&run, script.as_deref(), trust_recorded_servers).await,
+        } => {
+            let (policy, script) = (policy.as_deref(), script.as_deref());
+            resume::resume(&run, policy, script, trust_recorded_servers).await
+        }
         Cmd::Pack { run, out } => pack::pack(&run, out.as_deref()),
         Cmd::Unpack { tar, dir } => pack::unpack(&tar, dir.as_deref()),
         Cmd::Eval {
@@ -554,8 +564,16 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
             let tools = data["tools"].as_array().map_or(0, Vec::len);
             ("run.created", format!("run {}, {tools} tools", event.run.0))
         }
-        EventType::RunStateChanged { state, reason } => {
-            ("run.state", format!("{state:?}: {reason}").to_lowercase())
+        EventType::RunStateChanged {
+            state,
+            reason,
+            policy,
+        } => {
+            let mut line = format!("{state:?}: {reason}").to_lowercase();
+            if policy.is_some() {
+                line.push_str(", under a changed policy");
+            }
+            ("run.state", line)
         }
         EventType::RunChild { child } => ("run.child", child.0.clone()),
         EventType::RunFinished(data) => ("run.finished", format!("outcome {}", data["outcome"])),

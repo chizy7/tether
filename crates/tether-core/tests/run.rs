@@ -508,6 +508,7 @@ fn halt_of(path: &Path) -> (String, String) {
     let EventType::RunStateChanged {
         state: RunState::Halted,
         reason,
+        ..
     } = &last.body
     else {
         panic!("trace does not end in a halt: {last:?}")

@@ -25,6 +25,7 @@ fn write_trace(test: &str) -> PathBuf {
         EventType::RunStateChanged {
             state: RunState::Running,
             reason: "start".into(),
+            policy: None,
         },
         EventType::ToolCall(ToolCall {
             id: "call_1".into(),
@@ -893,6 +894,11 @@ const REST_OF_SCRIPT: &str = r#"{
 
 /// Resume the one trace in `dir` with the rest of the script, typing `stdin`.
 fn tether_resume(dir: &std::path::Path, stdin: &str) -> Output {
+    tether_resume_with(dir, &[], stdin)
+}
+
+/// The same, with more arguments.
+fn tether_resume_with(dir: &std::path::Path, args: &[&str], stdin: &str) -> Output {
     let script = dir.join("rest.json");
     fs::write(&script, REST_OF_SCRIPT).expect("write script");
     let mut child = Command::new(env!("CARGO_BIN_EXE_tether"))
@@ -900,6 +906,7 @@ fn tether_resume(dir: &std::path::Path, stdin: &str) -> Output {
         .arg(trace_in(dir))
         .arg("--script")
         .arg(&script)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1509,6 +1516,7 @@ fn inspect_shows_control_characters_and_does_not_obey_them() {
         body: EventType::RunStateChanged {
             state: RunState::Halted,
             reason: "stopped\u{1b}[2K\rforged line".into(),
+            policy: None,
         },
     })
     .expect("append");
@@ -1890,4 +1898,118 @@ fn diff_decisions_sets_apart_what_only_one_run_decided() {
         said.contains("The runs also differ in what they did, first at step 3"),
         "{said}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_under_a_raised_budget_carries_on_and_the_trace_says_where_the_policy_changed() {
+    // One tool call allowed. The run halts ahead of its second.
+    let tight = format!("[budget]\nmax_tool_calls = 1\n{POLICY}");
+    let (dir, out) = tether_run("cli_resume_policy", &tight, "y\n");
+    assert!(!out.status.success());
+    assert!(inspect_run(&dir).contains("halted: budget exceeded: max_tool_calls (1 of 1)"));
+
+    // Under the same policy a resume halts again at once: the budget is as
+    // spent as it was.
+    let out = tether_resume(&dir, "y\n");
+    assert!(!out.status.success());
+    assert_eq!(
+        inspect_run(&dir).matches("halted: budget exceeded").count(),
+        2
+    );
+
+    // A policy that names other servers is not one a resume can move to.
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::write(&path, text).expect("write policy");
+        path.to_str().expect("utf-8 path").to_owned()
+    };
+    let before = fs::read(trace_in(&dir)).expect("read trace");
+    let servers = write(
+        "servers.toml",
+        &format!(
+            "{POLICY}\n[[mcp_server]]\nid = \"fs\"\ntransport = \"stdio\"\ncommand = \"true\"\n"
+        ),
+    );
+    let out = tether_resume_with(&dir, &["--policy", &servers], "y\n");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("different MCP servers"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(trace_in(&dir)).expect("read trace"), before);
+
+    // With the budget raised, and the `rm` now denied outright, the run
+    // carries on to its end under the new policy.
+    let raised_text = format!(
+        "[budget]\nmax_tool_calls = 5\n{}",
+        POLICY.replace("action = \"ask\"", "action = \"deny\"")
+    );
+    let raised = write("raised.toml", &raised_text);
+    let out = tether_resume_with(&dir, &["--policy", &raised], "");
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("resuming under the policy given"),
+        "{out:?}"
+    );
+
+    let trace = trace_in(&dir);
+    assert!(tether(&["verify", &trace]).status.success());
+    let events = events_of(&trace);
+    let markers: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["type"] == "run.state" && event["data"]["reason"] == "resumed")
+        .collect();
+    assert_eq!(markers.len(), 2);
+    // The first resume changed nothing and says nothing. The second carries
+    // the policy it moved the run to, whole.
+    assert!(markers[0]["data"].get("policy").is_none());
+    assert_eq!(markers[1]["data"]["policy"], raised_text.as_str());
+    // What the run started under is still what `run.created` says.
+    assert_eq!(events[0]["data"]["policy"], tight.as_str());
+
+    let shown = inspect_run(&dir);
+    assert!(
+        shown.contains("running: resumed, under a changed policy"),
+        "{shown}"
+    );
+    assert!(shown.contains("deny: denied by rule no-rm"), "{shown}");
+    assert!(shown.contains("finished: agent done"), "{shown}");
+    // The new limit is the one the budget is counted against from there on.
+    assert!(
+        shown.contains("2/5 tool calls") || shown.contains("1/5 tool calls"),
+        "{shown}"
+    );
+
+    // Each decision is read under the policy in force when it was made, so
+    // the trace's own policies change nothing in it.
+    let (code, said) = policy_test(&dir, &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("no decision changes"), "{said}");
+    // And the same policy given again is not a change to record.
+    let out = tether_resume_with(&dir, &["--policy", &raised], "");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("the run finished"),
+        "{out:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_under_the_policy_it_already_has_records_no_change() {
+    let (dir, _) = tether_run("cli_resume_same_policy", POLICY, "");
+    let same = dir.join("tether.toml");
+    let out = tether_resume_with(
+        &dir,
+        &["--policy", same.to_str().expect("utf-8 path")],
+        "y\n",
+    );
+    assert!(out.status.success(), "{out:?}");
+    let events = events_of(&trace_in(&dir));
+    let marker = events
+        .iter()
+        .find(|event| event["data"]["reason"] == "resumed")
+        .expect("the marker");
+    assert!(marker["data"].get("policy").is_none());
+    assert_same_as_uninterrupted("cli_resume_same_policy_straight", &dir);
 }

@@ -39,7 +39,15 @@ pub enum EventType {
     #[serde(rename = "run.created")]
     RunCreated(serde_json::Value),
     #[serde(rename = "run.state")]
-    RunStateChanged { state: RunState, reason: String },
+    RunStateChanged {
+        state: RunState,
+        reason: String,
+        /// On the marker of a resume that changed the policy: the policy
+        /// the run is held to from here on, as the full text of its file.
+        /// Absent everywhere else, and on a resume under the same policy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy: Option<String>,
+    },
     #[serde(rename = "run.child")]
     RunChild { child: RunId },
     #[serde(rename = "run.finished")]

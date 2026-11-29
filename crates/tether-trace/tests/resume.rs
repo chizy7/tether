@@ -27,6 +27,7 @@ fn state(state: RunState, reason: &str) -> EventType {
     EventType::RunStateChanged {
         state,
         reason: reason.into(),
+        policy: None,
     }
 }
 
@@ -191,4 +192,53 @@ fn a_resume_with_no_checkpoint_goes_back_to_the_start() {
         .map(|(_, n)| n)
         .collect();
     assert_eq!(names, ["ext.created", "start", "resumed", "ext.step1-done"]);
+}
+
+#[test]
+fn the_policies_a_run_was_held_to_are_read_in_order_with_where_each_began() {
+    use tether_trace::resumed::{policies, policy_at, policy_in_force};
+
+    let path = dir("policies").join("run.jsonl");
+    let resumed = |policy: Option<&str>| EventType::RunStateChanged {
+        state: RunState::Running,
+        reason: "resumed".into(),
+        policy: policy.map(str::to_owned),
+    };
+    let mut w = TraceWriter::create(&path, RunId("run_test".into())).expect("create");
+    let bodies = [
+        EventType::RunCreated(serde_json::json!({"policy": "first"})),
+        state(RunState::Running, "start"),
+        state(RunState::Halted, "budget exceeded: max_tool_calls (1 of 1)"),
+        // Resumed under the same policy: nothing changes.
+        resumed(None),
+        state(RunState::Halted, "budget exceeded: max_tool_calls (1 of 1)"),
+        resumed(Some("second")),
+        // A policy on anything but a resume marker is not a change.
+        EventType::RunStateChanged {
+            state: RunState::Halted,
+            reason: "kill switch: SIGINT".into(),
+            policy: Some("not one".into()),
+        },
+        resumed(Some("third")),
+    ];
+    for body in bodies {
+        w.append(new(1, body)).expect("append");
+    }
+    drop(w);
+    let events: Vec<Event> = TraceReader::open(&path)
+        .expect("open")
+        .collect::<Result<_, _>>()
+        .expect("read");
+
+    assert_eq!(
+        policies(&events),
+        [(0, "first"), (5, "second"), (7, "third")]
+    );
+    assert_eq!(policy_in_force(&events), Some("third"));
+    assert_eq!(policy_at(&events, 4), Some("first"));
+    assert_eq!(policy_at(&events, 5), Some("second"));
+    assert_eq!(policy_at(&events, 6), Some("second"));
+    // A run that recorded no policy file has none until a resume gives one.
+    assert_eq!(policy_in_force(&events[1..5]), None);
+    assert_eq!(policy_in_force(&events[1..]), Some("third"));
 }

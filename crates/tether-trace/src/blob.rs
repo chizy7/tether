@@ -110,9 +110,32 @@ impl BlobStore {
     }
 
     /// Check a blob is present and its content still matches its hash.
-    /// Returns its size in bytes.
+    /// Returns its size in bytes. The content is hashed as it is read and
+    /// is not held, so checking a large blob costs no memory.
     pub fn check(&self, hash: &str) -> Result<u64> {
-        Ok(self.get(hash)?.len() as u64)
+        let path = self.path_for(hash)?;
+        let missing = || TraceError::MissingBlob(hash.to_owned());
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => return Err(TraceError::BlobNotAFile(hash.to_owned())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(missing()),
+            Err(e) => return Err(e.into()),
+        }
+        let mut file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(missing()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut hasher = blake3::Hasher::new();
+        let bytes = io::copy(&mut file, &mut hasher)?;
+        let found = format!("{HASH_PREFIX}{}", hasher.finalize().to_hex());
+        if found != hash {
+            return Err(TraceError::BlobCorrupt {
+                expected: hash.to_owned(),
+                found,
+            });
+        }
+        Ok(bytes)
     }
 
     /// Move an inline payload into the store if it is over [`INLINE_LIMIT`],

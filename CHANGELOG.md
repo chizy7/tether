@@ -6,6 +6,7 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ### Added
 
+- `tether resume <run> --policy new.toml`: carry a halted run on under another policy, a raised budget after a budget halt for instance. The trace records the change: the resume marker gains an optional `policy` field with the new policy file whole, and the run is held to it from that event on. `tether policy test`, `tether ui` and `tether diff` read the policy in force at each event. The MCP servers a run has cannot be changed this way. No change to the envelope and no new event type; older readers ignore the field. (#44, #84)
 - `examples/claude-agent-sdk` and `examples/pi`: two agents that make their own model calls, each recorded and held to a policy through the model endpoint without being rewritten. The glue is one file each, under forty lines: tool hooks for the Claude Agent SDK, an extension for Pi. Both run with a scripted model and no key, and their traces replay. The README says again that Tether sits beside the Claude Agent SDK. (#83)
 - `tether ui <run> --export`: the viewer and the trace as one static HTML file, `<run>.html` beside the trace or `--out`, that opens with no server and no network, so a run can be attached to an issue or posted. Stored content goes in up to `--inline-cap` bytes, smallest first, and a piece left out says where it is beside the trace. `--redact-messages` leaves out every model message, raw model response, system prompt and the run's outcome; tool calls and their results stay. Works with two traces and with `--at`. (#82)
 - A decisions tab in `tether ui`: every policy decision of a run in one list, each with the call it is about, how an ask was answered and the rule that decided. With two runs the decisions that came out differently in the other run are first, with what the other run decided. A decision, or the call it is about, shows the rule's own lines from the policy recorded in the trace, and the whole recorded policy with those lines marked. `tether ui <run> --at <seq>` opens on one event. (#81)
@@ -17,6 +18,8 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ### Fixed
 
+- `tether replay` and `tether eval` held every model response's raw body and every stored tool result in memory at once, once for each event that named it, so a trace small on disk could need gigabytes to replay. A recording now holds its events and reads content as it hands it back: a trace of 150 responses naming one 8 MB body replays in about 45 MB, down from 1.3 GB. (#61, #84)
+- The trace reader had no limit on the length of a line. It now reads a line only as far as the 1 MB an event may be and reports a longer one as malformed, so a file that is one endless line cannot exhaust memory. `tether unpack` no longer reads a whole tar into memory, and refuses a tar that holds the same entry twice. (#61, #84)
 - GitHub releases had no release notes. The version headings in this file were written in a form the release tool could not read, so it published the install table alone. The 0.3.0, 0.4.0 and 0.5.0 releases now carry their notes.
 
 ## v0.5.0 - 2026-11-22

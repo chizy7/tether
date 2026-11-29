@@ -138,6 +138,7 @@ fn state(state: RunState, reason: &str) -> EventType {
     EventType::RunStateChanged {
         state,
         reason: reason.into(),
+        policy: None,
     }
 }
 
