@@ -83,11 +83,11 @@ Dependencies point down only. Leaf crates never import each other or
 
 ## Current phase
 
-**v0.6 "it replays anything"**. v0.5 shipped 2026-11-22 as v0.5.0. Goal: an
-agent never written for Tether gets a replayable trace from a `base_url`
-change (`tetherd` as the model endpoint), and a denied call is explained in
-one screen (`tether policy test`, `diff --decisions`, the decisions tab in
-`ui`). Replay is the front door of the project; every item in the phase
-serves it. Firecracker waits for v1.0. The ordered checklist is in
-`docs/PLAN.md`; top to bottom, one PR per item. The trace envelope stays
-frozen; `model_only` goes inside `run.created.data`.
+**v1.0 "it isolates"** is next. v0.6 "it replays anything" shipped
+2026-11-29 as v0.6.0: `tetherd` as the model endpoint, `tether policy
+test`, `diff --decisions`, the decisions tab and `--export` in `ui`, and
+per-run secrets on the daemon. v1.0 is the Firecracker backend and the
+stability promise (trace schema, `tether.toml`, CLI, SDK surface, `v1`
+proto package); the plugin API (#41) moves to 1.x. `docs/PLAN.md` has no
+checklist for it yet: write one, in dependency order and one PR per item,
+before starting. The trace envelope stays frozen.

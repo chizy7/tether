@@ -259,13 +259,7 @@ Not in scope, ever: prompt templates, RAG, memory, agent-builder UIs.
 
 ## Status
 
-Pre-alpha. The latest release is 0.5.0.
-
-This page describes the `master` branch. The model endpoint
-(`tether run --endpoint`), `tether policy test`, `tether diff --decisions`,
-the decisions tab and `--export` in `tether ui`, and `tether resume --policy`
-are not in 0.5.0. They ship in 0.6.0; until then, build from source to use
-them.
+Pre-alpha. The latest release is 0.6.0.
 
 The trace format is frozen at v0: a trace written today will be readable by
 later versions. The command line and the SDKs may still change between minor
