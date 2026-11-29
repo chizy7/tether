@@ -33,11 +33,126 @@ pub mod proto {
 use proto::tether_client::TetherClient;
 use proto::tether_server::TetherServer;
 
+/// The metadata key a call about a run carries that run's token under.
+pub const RUN_TOKEN: &str = "x-tether-run";
+
+/// The metadata key `Answer` carries the run's answer token under.
+pub const ANSWER_TOKEN: &str = "x-tether-answer";
+
+/// `message` as a call about a run, carrying that run's token.
+pub fn for_run<T>(message: T, token: &str) -> tonic::Request<T> {
+    carrying(message, RUN_TOKEN, token)
+}
+
+/// `message` as an answer to one of a run's asks, carrying that run's
+/// answer token.
+pub fn answering<T>(message: T, answer_token: &str) -> tonic::Request<T> {
+    carrying(message, ANSWER_TOKEN, answer_token)
+}
+
+fn carrying<T>(message: T, key: &'static str, secret: &str) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    // A secret that is not header text is not one the daemon made, and a
+    // call without it is refused there.
+    if let Ok(secret) = secret.parse() {
+        request.metadata_mut().insert(key, secret);
+    }
+    request
+}
+
 /// Where the daemon listens when nothing says otherwise.
 pub const DEFAULT_SOCKET: &str = ".tether/tetherd.sock";
 
 /// How long the daemon stays up with nothing to do.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(10);
+
+/// Create `dir`, and any directory above it that is missing, for this user
+/// alone: mode 0700. The daemon's directory holds its socket and the traces
+/// of its runs, and a trace holds whatever a tool read. A directory that is
+/// already there is left as it is; it is its owner's to decide.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir)
+}
+
+/// Bind a Unix socket at `socket` that no other user can connect to at any
+/// moment of its making.
+///
+/// A socket is created with the mode the umask gives it, and can only be
+/// closed to others afterwards. So it is not made where it will be used: it
+/// is bound inside a new directory only this user can enter, set to mode
+/// 0600 there, and then given its name in place. The process umask is left
+/// alone, since it belongs to every thread.
+///
+/// The name is given with a hard link, which fails if something has the
+/// name already, where a rename would replace it. Two daemons started at
+/// once for the same socket therefore cannot both come up.
+fn bind_closed(socket: &Path) -> anyhow::Result<UnixListener> {
+    /// `sun_path` holds 104 bytes on macOS and 108 on Linux, with a NUL.
+    const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
+    let parent = match socket.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(parent) => parent,
+        None => Path::new("."),
+    };
+    let mut nonce = [0u8; 4];
+    getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let private = parent.join(format!(".{nonce}"));
+    let inside = private.join("s");
+    // The system's limit on a socket path is short, and its own error for
+    // going over it says nothing a person can act on. Both the name and the
+    // place the socket is made have to fit.
+    let length = socket.as_os_str().len().max(inside.as_os_str().len());
+    if length > MAX_SOCKET_PATH {
+        anyhow::bail!(
+            "the socket path is {length} bytes and the system allows {MAX_SOCKET_PATH}: {}\n\
+             Set TETHER_SOCKET (or the SDK's `socket` argument) to a shorter path, such as one under /tmp",
+            socket.display()
+        );
+    }
+
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&private)
+        .with_context(|| format!("creating {}", private.display()))?;
+    let made = (|| -> anyhow::Result<UnixListener> {
+        let listener =
+            UnixListener::bind(&inside).with_context(|| format!("binding {}", inside.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&inside, std::fs::Permissions::from_mode(0o600))?;
+        }
+        match std::fs::hard_link(&inside, socket) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(e).with_context(|| format!("binding {}", socket.display()));
+            }
+            // A filesystem that will not link a socket. A rename gives the
+            // name as well, without the check that nothing has it.
+            Err(_) => std::fs::rename(&inside, socket)
+                .with_context(|| format!("binding {}", socket.display()))?,
+        }
+        Ok(listener)
+    })();
+    // The socket has its name, or there is none. Either way the place it
+    // was made is done with.
+    let _ = std::fs::remove_file(&inside);
+    let _ = std::fs::remove_dir(&private);
+    made
+}
 
 /// Serve on `socket` until the daemon has been idle for `idle`, with the
 /// HTTP endpoint on any free port. See [`serve_on`].
@@ -51,25 +166,14 @@ pub async fn serve(socket: &Path, idle: Duration) -> anyhow::Result<()> {
 ///
 /// Returns at once, without error, if a daemon is already serving there. A
 /// socket file nobody answers is a leftover and is replaced. The socket is
-/// readable and writable by its owner only: whoever can reach it can run
-/// tools as this user. The HTTP endpoint is open to this machine and
-/// answers only a request that carries a run's token.
+/// readable and writable by its owner only, from the moment it exists:
+/// whoever can reach it can start runs as this user. Its directory is made
+/// for its owner only as well, if it is not there yet. The HTTP endpoint is
+/// open to this machine and answers only a request that carries a run's
+/// token.
 pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::Result<()> {
-    /// `sun_path` holds 104 bytes on macOS and 108 on Linux, with a NUL.
-    const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
-
     if let Some(dir) = socket.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    }
-    // The system's limit on a socket path is short, and its own error for
-    // going over it says nothing a person can act on.
-    let length = socket.as_os_str().len();
-    if length > MAX_SOCKET_PATH {
-        anyhow::bail!(
-            "the socket path is {length} bytes and the system allows {MAX_SOCKET_PATH}: {}\n\
-             Set TETHER_SOCKET (or the SDK's `socket` argument) to a shorter path, such as one under /tmp",
-            socket.display()
-        );
+        create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     if let Ok(meta) = std::fs::symlink_metadata(socket) {
         // Only ever remove a socket. Anything else at this path is somebody's
@@ -98,13 +202,7 @@ pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::
         .await
         .with_context(|| format!("binding the HTTP endpoint to 127.0.0.1:{http_port}"))?;
     let endpoint = format!("http://{}", http.local_addr()?);
-    let bound = UnixListener::bind(socket);
-    let listener = bound.with_context(|| format!("binding {}", socket.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    }
+    let listener = bind_closed(socket)?;
 
     tracing::info!("model endpoint on {endpoint}");
     let daemon = service::Daemon::new(Some(endpoint));
@@ -129,6 +227,12 @@ pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::
 
 /// Connect to the daemon on `socket`.
 pub async fn connect(socket: &Path) -> anyhow::Result<TetherClient<Channel>> {
+    Ok(TetherClient::new(channel(socket).await?))
+}
+
+/// A connection to the daemon on `socket`, for a client of the caller's
+/// own making.
+pub async fn channel(socket: &Path) -> anyhow::Result<Channel> {
     let path = socket.to_path_buf();
     // The address is never used: the connector below dials the socket.
     let channel = Endpoint::try_from("http://[::]:50051")?
@@ -138,5 +242,5 @@ pub async fn connect(socket: &Path) -> anyhow::Result<TetherClient<Channel>> {
         }))
         .await
         .with_context(|| format!("connecting to {}", socket.display()))?;
-    Ok(TetherClient::new(channel))
+    Ok(channel)
 }

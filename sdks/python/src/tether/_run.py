@@ -152,8 +152,12 @@ def _daemon_command() -> list:
     )
 
 
-def _connect(socket: Path) -> grpc.Channel:
-    """A channel to the daemon on ``socket``, starting the daemon if needed."""
+def _connect(socket: Path, start: bool = True) -> grpc.Channel:
+    """A channel to the daemon on ``socket``, starting the daemon if needed.
+
+    With ``start`` false a daemon that is not there is an error: the run
+    being asked about is not in a daemon started now.
+    """
 
     def ready(channel: grpc.Channel, seconds: float) -> bool:
         try:
@@ -170,8 +174,12 @@ def _connect(socket: Path) -> grpc.Channel:
     if socket.exists() and ready(channel, 1.0):
         return channel
     channel.close()
+    if not start:
+        raise TetherError(grpc.StatusCode.UNAVAILABLE, f"no daemon is serving {socket}")
 
-    socket.parent.mkdir(parents=True, exist_ok=True)
+    # For this user alone, if it is not there yet: it holds the socket and
+    # the traces.
+    socket.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(socket.parent / "tetherd.log", "ab") as log:
         subprocess.Popen(
             _daemon_command() + ["--socket", str(socket)],
@@ -195,6 +203,47 @@ def _connect(socket: Path) -> grpc.Channel:
     )
 
 
+# The metadata keys the daemon reads a run's two secrets from.
+_RUN_TOKEN = "x-tether-run"
+_ANSWER_TOKEN = "x-tether-answer"
+
+
+def _answer(stub, run_id: str, answer_token: str, subject_seq: int, allow: bool) -> None:
+    try:
+        stub.Answer(
+            pb.AskAnswer(run_id=run_id, subject_seq=subject_seq, allow=allow),
+            metadata=((_ANSWER_TOKEN, answer_token),),
+        )
+    except grpc.RpcError as error:
+        _raise(error)
+
+
+def answer(
+    run_id: str,
+    answer_token: str,
+    subject_seq: int,
+    allow: bool,
+    *,
+    socket: Union[str, os.PathLike, None] = None,
+    dir: Union[str, os.PathLike, None] = None,
+) -> None:
+    """Answer a policy ask of a run made elsewhere.
+
+    For whatever approves an agent's calls without being the agent: it is
+    given the run's id and its ``answer_token`` by the program that created
+    the run, and nothing that would let it make the run's calls.
+    ``subject_seq`` is the ``subject`` of the ``policy.ask`` event. The
+    daemon is found as for :class:`Run`, by ``socket`` or ``dir``.
+    """
+    run_dir = Path(dir or os.environ.get("TETHER_DIR") or DEFAULT_DIR).resolve()
+    socket_path = Path(socket or os.environ.get("TETHER_SOCKET") or run_dir / "tetherd.sock")
+    channel = _connect(socket_path.resolve(), start=False)
+    try:
+        _answer(pb_grpc.TetherStub(channel), run_id, answer_token, subject_seq, allow)
+    finally:
+        channel.close()
+
+
 class Run:
     """A run under Tether.
 
@@ -209,6 +258,14 @@ class Run:
     ``dir`` is where the trace goes. Unset arguments fall back to
     ``TETHER_POLICY``, ``TETHER_DIR`` and ``TETHER_SOCKET``, which
     ``tether run -- <command>`` sets.
+
+    The daemon gives a run two secrets when it is created, and this object
+    holds both. One goes with every call it makes. The other is
+    ``answer_token``: the only thing that can answer one of the run's asks.
+    Hand it to whatever approves calls, a person's terminal or a web page,
+    which answers with :func:`tether.answer`. Whoever has it can approve
+    this run's calls, so an agent that should not approve its own must not
+    be given it.
     """
 
     def __init__(
@@ -251,6 +308,10 @@ class Run:
             _raise(error)
         self.id: str = created.run_id
         self.trace_path: str = created.trace_path
+        #: The secret that answers this run's asks, and does nothing else.
+        self.answer_token: str = created.answer_token
+        # The run's own token: what every call about it must carry.
+        self._auth = ((_RUN_TOKEN, created.token),)
         self.tools: list = [
             Tool(t.name, t.server, t.description, json.loads(t.input_schema_json))
             for t in created.tools
@@ -280,7 +341,8 @@ class Run:
                     messages_json=json.dumps(list(messages)),
                     tools=names,
                     params_json=json.dumps(params) if params else "",
-                )
+                ),
+                metadata=self._auth,
             )
         except grpc.RpcError as error:
             self._over = error.code() == grpc.StatusCode.FAILED_PRECONDITION
@@ -308,7 +370,8 @@ class Run:
                         name=call.name,
                         arguments_json=json.dumps(call.arguments),
                     ),
-                )
+                ),
+                metadata=self._auth,
             )
         except grpc.RpcError as error:
             self._over = error.code() == grpc.StatusCode.FAILED_PRECONDITION
@@ -323,7 +386,8 @@ class Run:
     def finish(self, outcome: Any = None) -> None:
         """Say the agent is done. ``outcome`` is recorded in the trace."""
         try:
-            self._stub.Finish(pb.FinishRequest(run_id=self.id, outcome_json=json.dumps(outcome)))
+            request = pb.FinishRequest(run_id=self.id, outcome_json=json.dumps(outcome))
+            self._stub.Finish(request, metadata=self._auth)
         except grpc.RpcError as error:
             _raise(error)
         finally:
@@ -332,30 +396,25 @@ class Run:
     def halt(self) -> None:
         """Trip the run's kill switch."""
         try:
-            self._stub.Halt(pb.RunRef(run_id=self.id))
+            self._stub.Halt(pb.RunRef(run_id=self.id), metadata=self._auth)
         except grpc.RpcError as error:
             _raise(error)
         finally:
             self._over = True
 
-    def answer(self, subject_seq: int, allow: bool, answered_by: str = "sdk") -> None:
-        """Answer a policy ask. The call that asked is waiting in another thread."""
-        try:
-            self._stub.Answer(
-                pb.AskAnswer(
-                    run_id=self.id,
-                    subject_seq=subject_seq,
-                    allow=allow,
-                    answered_by=answered_by,
-                )
-            )
-        except grpc.RpcError as error:
-            _raise(error)
+    def answer(self, subject_seq: int, allow: bool) -> None:
+        """Answer a policy ask. The call that asked is waiting in another thread.
+
+        This uses the run's answer token, which the program that created the
+        run holds. The trace records the answer as given by ``operator``:
+        whoever held that token.
+        """
+        _answer(self._stub, self.id, self.answer_token, subject_seq, allow)
 
     def events(self) -> Iterator[Event]:
         """The trace so far, then each new event until the run ends."""
         try:
-            for event in self._stub.Events(pb.RunRef(run_id=self.id)):
+            for event in self._stub.Events(pb.RunRef(run_id=self.id), metadata=self._auth):
                 yield Event(event.seq, event.type, json.loads(event.json))
         except grpc.RpcError as error:
             _raise(error)

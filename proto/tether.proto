@@ -21,8 +21,17 @@ service Tether {
   rpc Halt(RunRef) returns (Empty);
 }
 
+// Every call about a run carries that run's token as metadata, under the key
+// `x-tether-run`. CreateRun returns it, to the run's creator and to nobody
+// else, and a call without it is refused: a run id alone is not a
+// credential. Answer is the exception. It carries the run's answer token
+// under `x-tether-answer` and is refused with anything else, the run token
+// included, so that whoever makes a run's calls cannot also approve them
+// unless its creator gave it both.
+//
 // Errors are gRPC statuses:
 //   NOT_FOUND            no such run
+//   UNAUTHENTICATED      the token is missing or is not this run's
 //   INVALID_ARGUMENT     a field that is not valid JSON, an unknown tool name
 //   FAILED_PRECONDITION  the run is halted or finished; the message says why
 //   UNIMPLEMENTED        a sandbox or provider this build does not have
@@ -54,7 +63,12 @@ message Run {
   // base URL, an OpenAI one takes it with /v1 added. `token` goes where the
   // provider's API key would: it names this run and is the only credential.
   string endpoint = 4;
+  // Also the credential for every gRPC call about this run but Answer.
   string token = 5;
+  // The credential for Answer, and for nothing else. Whoever holds it can
+  // resolve this run's asks. Keep it from the agent if the agent is not the
+  // one to approve its own calls.
+  string answer_token = 6;
 }
 
 message ToolSpec {
@@ -116,5 +130,5 @@ message AskAnswer {
   string run_id = 1;
   uint64 subject_seq = 2;    // seq of the tool.call or model.request asked about
   bool allow = 3;
-  string answered_by = 4;    // default "sdk"
+  string answered_by = 4;    // not used: the daemon records who answered, as "operator"
 }

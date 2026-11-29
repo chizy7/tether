@@ -10,6 +10,7 @@
  */
 
 export type {
+  AnswerOptions,
   Block,
   CompleteOptions,
   Message,
@@ -21,6 +22,7 @@ export type {
   TraceEvent,
 } from "./run";
 export {
+  answer,
   Halted,
   Run,
   system,

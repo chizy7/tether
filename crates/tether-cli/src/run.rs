@@ -207,6 +207,9 @@ pub async fn run(script: &Path, policy: Option<&Path>, dir: &Path) -> anyhow::Re
         Some(path) => read_policy(path)?,
         None => RulePolicy::default(),
     };
+    // The trace goes here. For this user alone, if it is not there yet,
+    // and not made at all for a run that cannot start.
+    tetherd::create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
 
     let sandbox = Arc::new(ProcessSandbox::new());
     let spec = SandboxSpec {
@@ -347,7 +350,9 @@ pub async fn run_command(
     let Some((program, args)) = command.split_first() else {
         anyhow::bail!("give a script with --script, or the agent's command after --");
     };
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    // For this user alone, if it is not there yet: it holds the socket and
+    // the traces.
+    tetherd::create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
     let dir = dir.canonicalize()?;
     let socket = dir.join("tetherd.sock");
 
@@ -476,10 +481,14 @@ pub async fn run_command(
         .map_or(1, |status| status.code().unwrap_or(1));
     // The command is done, however it went, and so is the run. A run that
     // halted on the way is left halted: its trace already says why.
+    // The run's token, which this command holds as its creator. The answer
+    // token it was given with it is not passed on to the command: an agent
+    // is not the one to answer a question about its own call.
     let finish = tetherd::proto::FinishRequest {
         run_id: run.run_id.clone(),
         outcome_json: serde_json::json!({"exit_code": code}).to_string(),
     };
+    let finish = tetherd::for_run(finish, &run.token);
     if let Err(e) = daemon.finish(finish).await {
         eprintln!(
             "tether: the run had stopped before the command did ({}); see {}",

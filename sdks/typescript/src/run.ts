@@ -162,6 +162,8 @@ export interface CompleteOptions {
 interface WireRun {
   run_id: string;
   trace_path: string;
+  token: string;
+  answer_token: string;
   tools: { name: string; server: string; description: string; input_schema_json: string }[];
 }
 interface WireModelResponse {
@@ -268,7 +270,9 @@ async function connect(socket: string): Promise<Stub> {
   }
 
   const command = daemonCommand();
-  fs.mkdirSync(path.dirname(socket), { recursive: true });
+  // For this user alone, if it is not there yet: it holds the socket and
+  // the traces.
+  fs.mkdirSync(path.dirname(socket), { recursive: true, mode: 0o700 });
   const logPath = path.join(path.dirname(socket), "tetherd.log");
   const log = fs.openSync(logPath, "a");
   try {
@@ -308,6 +312,13 @@ async function connect(socket: string): Promise<Stub> {
  *
  * Options left out fall back to `TETHER_POLICY`, `TETHER_DIR` and
  * `TETHER_SOCKET`, which `tether run -- <command>` sets.
+ *
+ * The daemon gives a run two secrets when it is created, and this object
+ * holds both. One goes with every call it makes. The other is
+ * `answerToken`: the only thing that can answer one of the run's asks.
+ * Hand it to whatever approves calls, a person's terminal or a web page,
+ * which answers with `answer`. Whoever has it can approve this run's calls,
+ * so an agent that should not approve its own must not be given it.
  */
 export class Run {
   /** The run's id. */
@@ -316,14 +327,20 @@ export class Run {
   readonly tracePath: string;
   /** The tools the run offers. */
   readonly tools: readonly Tool[];
+  /** The secret that answers this run's asks, and does nothing else. */
+  readonly answerToken: string;
 
   private readonly stub: Stub;
+  /** The run's own token: what every call about it must carry. */
+  private readonly auth: grpc.Metadata;
   private over = false;
 
   private constructor(stub: Stub, created: WireRun) {
     this.stub = stub;
     this.id = created.run_id;
     this.tracePath = created.trace_path;
+    this.answerToken = created.answer_token;
+    this.auth = carrying(RUN_TOKEN, created.token);
     this.tools = created.tools.map((tool) => ({
       name: tool.name,
       server: tool.server,
@@ -360,7 +377,7 @@ export class Run {
   /** One request, with a halt remembered so that `withRun` does not finish a halted run. */
   private async call<T>(method: string, request: object): Promise<T> {
     try {
-      return await unary<T>(this.stub, method, request);
+      return await unary<T>(this.stub, method, request, this.auth);
     } catch (error) {
       const refused = toError(error);
       if (refused instanceof Halted) this.over = true;
@@ -429,20 +446,25 @@ export class Run {
     }
   }
 
-  /** Answer a policy ask. The call that asked is still waiting on its own promise. */
-  async answer(subjectSeq: number, allow: boolean, answeredBy = "sdk"): Promise<void> {
-    await this.call("Answer", {
-      run_id: this.id,
-      subject_seq: subjectSeq,
-      allow,
-      answered_by: answeredBy,
-    });
+  /**
+   * Answer a policy ask. The call that asked is still waiting on its own
+   * promise.
+   *
+   * This uses the run's answer token, which the program that created the
+   * run holds. The trace records the answer as given by `operator`: whoever
+   * held that token.
+   */
+  async answer(subjectSeq: number, allow: boolean): Promise<void> {
+    await sendAnswer(this.stub, this.id, this.answerToken, subjectSeq, allow);
   }
 
   /** The trace so far, then each new event until the run ends. */
   async *events(): AsyncGenerator<TraceEvent> {
-    const start = this.stub.Events as (request: object) => grpc.ClientReadableStream<WireEvent>;
-    const stream = start.call(this.stub, { run_id: this.id });
+    const start = this.stub.Events as (
+      request: object,
+      metadata: grpc.Metadata,
+    ) => grpc.ClientReadableStream<WireEvent>;
+    const stream = start.call(this.stub, { run_id: this.id }, this.auth);
     try {
       for await (const event of stream) {
         const wire = event as WireEvent;
@@ -466,14 +488,85 @@ export class Run {
   }
 }
 
-function unary<T>(stub: Stub, method: string, request: object): Promise<T> {
+function unary<T>(
+  stub: Stub,
+  method: string,
+  request: object,
+  metadata: grpc.Metadata = new grpc.Metadata(),
+): Promise<T> {
   return new Promise((resolve, reject) => {
     const send = stub[method] as (
       request: object,
+      metadata: grpc.Metadata,
       done: (error: grpc.ServiceError | null, response: T) => void,
     ) => void;
-    send.call(stub, request, (error, response) => (error ? reject(error) : resolve(response)));
+    send.call(stub, request, metadata, (error, response) =>
+      error ? reject(error) : resolve(response),
+    );
   });
+}
+
+/** The metadata keys the daemon reads a run's two secrets from. */
+const RUN_TOKEN = "x-tether-run";
+const ANSWER_TOKEN = "x-tether-answer";
+
+function carrying(key: string, secret: string): grpc.Metadata {
+  const metadata = new grpc.Metadata();
+  metadata.set(key, secret);
+  return metadata;
+}
+
+async function sendAnswer(
+  stub: Stub,
+  runId: string,
+  answerToken: string,
+  subjectSeq: number,
+  allow: boolean,
+): Promise<void> {
+  const request = { run_id: runId, subject_seq: subjectSeq, allow };
+  try {
+    await unary(stub, "Answer", request, carrying(ANSWER_TOKEN, answerToken));
+  } catch (error) {
+    throw toError(error);
+  }
+}
+
+/** What `answer` needs: which ask of which run, the secret for it, and the answer. */
+export interface AnswerOptions {
+  runId: string;
+  /** The run's `answerToken`, from the program that created the run. */
+  answerToken: string;
+  /** The `subject` of the `policy.ask` event. */
+  subjectSeq: number;
+  allow: boolean;
+  /** The daemon's socket. Default: `TETHER_SOCKET`, else `<dir>/tetherd.sock`. */
+  socket?: string;
+  /** The daemon's directory. Default: `TETHER_DIR`, else `.tether`. */
+  dir?: string;
+}
+
+/**
+ * Answer a policy ask of a run made elsewhere.
+ *
+ * For whatever approves an agent's calls without being the agent: it is
+ * given the run's id and its answer token by the program that created the
+ * run, and nothing that would let it make the run's calls. It does not
+ * start a daemon: the run being asked about is not in a daemon started now.
+ */
+export async function answer(options: AnswerOptions): Promise<void> {
+  const dir = path.resolve(options.dir || process.env.TETHER_DIR || DEFAULT_DIR);
+  const socket = path.resolve(
+    options.socket || process.env.TETHER_SOCKET || path.join(dir, "tetherd.sock"),
+  );
+  const stub = fs.existsSync(socket) ? open(socket) : undefined;
+  try {
+    if (!stub || !(await ready(stub, 1000))) {
+      throw new TetherError(grpc.status.UNAVAILABLE, `no daemon is serving ${socket}`);
+    }
+    await sendAnswer(stub, options.runId, options.answerToken, options.subjectSeq, options.allow);
+  } finally {
+    stub?.close();
+  }
 }
 
 /**

@@ -185,12 +185,69 @@ def test_an_ask_is_answered_from_another_thread(where):
         for event in run.events():
             if event.type == "policy.ask":
                 assert "rm" in event.data["data"]["prompt"]
-                run.answer(event.data["data"]["subject"], allow=False, answered_by="pytest")
+                run.answer(event.data["data"]["subject"], allow=False)
                 break
         waiting.join(timeout=10)
         assert not waiting.is_alive()
         assert outcome["result"].is_error
-        assert outcome["result"].content == "denied by pytest"
+        # The daemon says who answered: the holder of the answer token.
+        assert outcome["result"].content == "denied by operator"
+
+
+def test_an_approver_answers_with_the_answer_token_and_nothing_else_does(where):
+    with start(where, policy="ask.toml") as run:
+        run.complete(model="fake-1", messages=[tether.user("Tidy up.")])
+        outcome = {}
+
+        def call():
+            outcome["result"] = run.call_tool(
+                tether.ToolCall("c", "exec", {"argv": ["rm", "-rf", "."]})
+            )
+
+        waiting = threading.Thread(target=call)
+        waiting.start()
+        for event in run.events():
+            if event.type == "policy.ask":
+                subject = event.data["data"]["subject"]
+                break
+        # Something that knows the run's id and no secret of it is refused.
+        with pytest.raises(tether.TetherError) as error:
+            tether.answer(run.id, "tether-" + "0" * 32, subject, True, dir=where / "runs")
+        assert error.value.code == grpc.StatusCode.UNAUTHENTICATED
+        # So is the run's own token: making calls is not approving them.
+        with pytest.raises(tether.TetherError) as error:
+            tether.answer(run.id, run._auth[0][1], subject, True, dir=where / "runs")
+        assert error.value.code == grpc.StatusCode.UNAUTHENTICATED
+        assert waiting.is_alive()
+        # An approver does not start a daemon to ask about a run it is not in.
+        with pytest.raises(tether.TetherError) as error:
+            tether.answer(run.id, run.answer_token, subject, True, dir=where / "elsewhere")
+        assert error.value.code == grpc.StatusCode.UNAVAILABLE
+        assert not (where / "elsewhere").exists()
+        # The approver is given the answer token, and that is enough.
+        tether.answer(run.id, run.answer_token, subject, True, dir=where / "runs")
+        waiting.join(timeout=10)
+        assert not waiting.is_alive()
+        # The call went ahead: what came back is the command's own result.
+        assert "exit_code" in outcome["result"].content
+    answers = [event for event in trace(run) if event["type"] == "policy.answer"]
+    assert [answer["data"]["answered_by"] for answer in answers] == ["operator"]
+
+
+def test_a_call_without_the_runs_token_is_refused(where):
+    with start(where) as run:
+        held, run._auth = run._auth, ()
+        with pytest.raises(tether.TetherError) as error:
+            run.complete(model="fake-1", messages=[tether.user("Tidy up.")])
+        assert error.value.code == grpc.StatusCode.UNAUTHENTICATED
+        assert "token" in str(error.value)
+        run._auth = (("x-tether-run", "tether-" + "0" * 32),)
+        with pytest.raises(tether.TetherError):
+            run.finish()
+        # The run is untouched, and its creator can still end it.
+        assert [event["type"] for event in trace(run)] == ["run.created", "run.state"]
+        run._auth, run._over = held, False
+    assert trace(run)[-1]["type"] == "run.finished"
 
 
 def test_events_streams_the_whole_trace_of_a_finished_run(where):

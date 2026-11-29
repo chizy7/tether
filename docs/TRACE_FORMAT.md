@@ -127,8 +127,10 @@ When the decision is `ask`, four events sit between the `policy.decision` and
 the result: `policy.ask`, a `run.state` of `suspended`, `policy.answer`, and a
 `run.state` of `running`. An answer of no gives a `tool.result` with
 `is_error: true`; for a model call it halts the run instead. `answered_by` is
-`"cli"` for the terminal prompt and `"timeout"` when a rule's
-`on_timeout = "deny"` turned an unanswered ask into a denial. An ask that
+`"cli"` for the terminal prompt, `"operator"` for an answer given to the
+daemon with the run's answer token (from 0.6; before that the daemon wrote
+whatever name the caller gave, `"sdk"` by default), and `"timeout"` when a
+rule's `on_timeout = "deny"` turned an unanswered ask into a denial. An ask that
 goes unanswered without that setting has no `policy.answer`: the `suspended`
 state is followed by `halted` with the reason `ask unanswered after <n> s`.
 

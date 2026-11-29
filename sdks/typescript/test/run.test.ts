@@ -218,14 +218,60 @@ test("an ask is answered while the call that asked is waiting", async () => {
     for await (const event of run.events()) {
       if (event.type === "policy.ask") {
         assert.match(event.data.data.prompt, /rm/);
-        await run.answer(event.data.data.subject, false, "node");
+        await run.answer(event.data.data.subject, false);
         break;
       }
     }
     const result = await waiting;
     assert.equal(result.isError, true);
-    assert.equal(result.content, "denied by node");
+    // The daemon says who answered: the holder of the answer token.
+    assert.equal(result.content, "denied by operator");
   });
+});
+
+test("an approver answers with the answer token, and nothing else does", async () => {
+  const dir = path.join(where, "runs");
+  let seen: tether.Run | undefined;
+  await tether.withRun(options({ policy: path.join(where, "ask.toml") }), async (run) => {
+    seen = run;
+    await run.complete({ model: "fake-1", messages: [tether.user("Tidy up.")] });
+    const waiting = run.callTool({
+      id: "c",
+      name: "exec",
+      arguments: { argv: ["rm", "-rf", "."] },
+    });
+    let subjectSeq = -1;
+    for await (const event of run.events()) {
+      if (event.type === "policy.ask") {
+        subjectSeq = event.data.data.subject;
+        break;
+      }
+    }
+    // Something that knows the run's id and no secret of it is refused.
+    const ask = { runId: run.id, subjectSeq, allow: true, dir };
+    const stranger = await refused(
+      tether.answer({ ...ask, answerToken: `tether-${"0".repeat(32)}` }),
+    );
+    assert.equal(stranger.code, status.UNAUTHENTICATED);
+    // An approver does not start a daemon to ask about a run it is not in.
+    const elsewhere = path.join(where, "elsewhere");
+    const nobody = await refused(
+      tether.answer({ ...ask, answerToken: run.answerToken, dir: elsewhere }),
+    );
+    assert.equal(nobody.code, status.UNAVAILABLE);
+    assert.equal(fs.existsSync(elsewhere), false);
+    // The approver is given the answer token, and that is enough.
+    await tether.answer({ ...ask, answerToken: run.answerToken });
+    // The call went ahead: what came back is the command's own result.
+    const result = await waiting;
+    assert.ok("exit_code" in (result.content as object));
+  });
+  assert.ok(seen);
+  const answers = trace(seen).filter((event) => event.type === "policy.answer");
+  assert.deepEqual(
+    answers.map((event) => event.data.answered_by),
+    ["operator"],
+  );
 });
 
 test("events streams the whole trace of a finished run", async () => {

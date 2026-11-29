@@ -16,6 +16,17 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 - `tether eval --json`: the suite's results as one JSON report on standard output, for CI. Each task has its status, steps, cost, failed checks with their reasons, and where it first diverged from the recording; the report also has totals and the directory the new traces were written to. Exit codes are unchanged. (#64, thanks @brendanboyle87)
 - `CODE_OF_CONDUCT.md`: the Contributor Covenant 3.0, with where to report a problem.
 
+### Security
+
+- A run now takes calls only with its token. Every gRPC call about a run (`Complete`, `CallTool`, `Finish`, `Halt`, `Events`) must carry the token `CreateRun` gave its creator, as `x-tether-run` metadata; a run id, which is easy to guess, is no longer enough to act on, stop or read a run. (#63, #85)
+- Answering an ask takes a second secret. `CreateRun` also returns an answer token, `Answer` is refused without it and refused with the run token, and the trace records such an answer as `operator` and no longer as whatever name the caller gave. `tether run --endpoint` keeps the answer token from the command it runs, so an agent started that way cannot approve its own calls. (#63, #85)
+- The daemon's socket is closed to other users from the moment it exists: it is bound inside a private directory, set to mode 0600 there, and then given its name. It used to be open to whatever the umask allowed between `bind` and `chmod`. (#60, #85)
+- The daemon's directory and the directory traces go to are created with mode 0700 when Tether has to create them. A directory that already exists is left as it is. (#60, #85)
+
+### Changed
+
+- Both SDKs send the run's token with every call, so an SDK older than this daemon is refused with `UNAUTHENTICATED`; update the SDK and the binary together. `run.answer` no longer takes a name for who answered. `run.answer_token` (`run.answerToken`) and a module-level `answer` let something other than the agent approve a run's calls. (#63, #85)
+
 ### Fixed
 
 - `tether replay` and `tether eval` held every model response's raw body and every stored tool result in memory at once, once for each event that named it, so a trace small on disk could need gigabytes to replay. A recording now holds its events and reads content as it hands it back: a trace of 150 responses naming one 8 MB body replays in about 45 MB, down from 1.3 GB. (#61, #84)
