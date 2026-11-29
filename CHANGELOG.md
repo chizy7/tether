@@ -4,6 +4,12 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ## Unreleased
 
+## v0.6.0 - 2026-11-29
+
+"It replays anything." An agent that was never written for Tether is recorded by pointing it at Tether as its model provider, and a denied call is explained by the rule that decided it.
+
+Update the `tether` binary and the SDK together. The daemon now refuses a call that does not carry its run's token, so a 0.5 SDK does not work with a 0.6 binary, nor a 0.6 SDK with a 0.5 binary.
+
 ### Added
 
 - `tether resume <run> --policy new.toml`: carry a halted run on under another policy, a raised budget after a budget halt for instance. The trace records the change: the resume marker gains an optional `policy` field with the new policy file whole, and the run is held to it from that event on. `tether policy test`, `tether ui` and `tether diff` read the policy in force at each event. The MCP servers a run has cannot be changed this way. No change to the envelope and no new event type; older readers ignore the field. (#44, #84)
