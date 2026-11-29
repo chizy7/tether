@@ -1,0 +1,173 @@
+.github/workflows/ci.yml
+  s_f6fc03da4a1f5e::t_b3f38d64e48e0b 73-87,126-141
+CHANGELOG.md
+  s_f6fc03da4a1f5e::t_b3f38d64e48e0b 9
+  s_f6fc03da4a1f5e::t_64cbc9f3ee1ca8 10-11
+  s_f6fc03da4a1f5e::t_582ad1a5c922fd 12-13
+  s_f6fc03da4a1f5e::t_9da51cd9f150da 14-15
+  s_f6fc03da4a1f5e::t_c4341e6b068811 16-17
+  s_f6fc03da4a1f5e::t_750714f3bb2a8b 18-19
+README.md
+  s_f6fc03da4a1f5e::t_b3f38d64e48e0b 75-88,189-195
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_750714f3bb2a8b 83
+  s_f6fc03da4a1f5e::t_c4341e6b068811 84
+  s_f6fc03da4a1f5e::t_9da51cd9f150da 85
+  s_f6fc03da4a1f5e::t_582ad1a5c922fd 86
+  s_f6fc03da4a1f5e::t_64cbc9f3ee1ca8 87
+  s_f6fc03da4a1f5e::t_b3f38d64e48e0b 88
+examples/claude-agent-sdk/.gitignore
+  s_f6fc03da4a1f5e::t_e1b285bb1953ac 1
+examples/claude-agent-sdk/README.md
+  s_f6fc03da4a1f5e::t_ba36bc2ae7d99b 1-2,4-18,20-101
+  s_f6fc03da4a1f5e::t_93ea443b698bb0 3
+  s_f6fc03da4a1f5e::t_b3f38d64e48e0b 19
+examples/claude-agent-sdk/agent.py
+  s_f6fc03da4a1f5e::t_9927500a699be0 30-32
+examples/claude-agent-sdk/requirements.txt
+  s_f6fc03da4a1f5e::t_e1b285bb1953ac 1
+examples/pi/.gitignore
+  s_f6fc03da4a1f5e::t_e1b285bb1953ac 1-3
+examples/pi/README.md
+  s_f6fc03da4a1f5e::t_ba36bc2ae7d99b 1-77
+examples/pi/package.json
+  s_f6fc03da4a1f5e::t_e1b285bb1953ac 1-5,7-11
+  s_f6fc03da4a1f5e::t_bce4062c6c15a7 6
+examples/pi/run.sh
+  s_f6fc03da4a1f5e::t_bce4062c6c15a7 1-18,21-23
+  s_f6fc03da4a1f5e::t_a048586e1bd072 19-20,24
+examples/pi/script.json
+  s_f6fc03da4a1f5e::t_6c8f80e8335fb0 1-10
+examples/pi/tether.toml
+  s_f6fc03da4a1f5e::t_6c8f80e8335fb0 1-28
+examples/pi/tether.ts
+  s_f6fc03da4a1f5e::t_6c8f80e8335fb0 1-37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "b6af69e9efa45c3ebe8a1bff0befa8c6fa2e0e75",
+  "prompts": {},
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:32a7b41eb042252d5bb36fbc2b03fa0161868cb192a9d996ebf2453c0adb1d6c",
+      "stats": {
+        "total_additions": 358,
+        "total_deletions": 13,
+        "accepted_lines": 350,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/ci.yml": {
+            "total_additions": 31,
+            "total_deletions": 0,
+            "accepted_lines": 31,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 21,
+            "total_deletions": 5,
+            "accepted_lines": 21,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/.gitignore": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/README.md": {
+            "total_additions": 103,
+            "total_deletions": 2,
+            "accepted_lines": 101,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/agent.py": {
+            "total_additions": 3,
+            "total_deletions": 1,
+            "accepted_lines": 3,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/requirements.txt": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "examples/claude-agent-sdk/workspace/notes.txt": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "examples/pi/.gitignore": {
+            "total_additions": 3,
+            "total_deletions": 0,
+            "accepted_lines": 3,
+            "overriden_lines": 0
+          },
+          "examples/pi/README.md": {
+            "total_additions": 77,
+            "total_deletions": 0,
+            "accepted_lines": 77,
+            "overriden_lines": 0
+          },
+          "examples/pi/package.json": {
+            "total_additions": 14,
+            "total_deletions": 3,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          },
+          "examples/pi/run.sh": {
+            "total_additions": 25,
+            "total_deletions": 1,
+            "accepted_lines": 24,
+            "overriden_lines": 0
+          },
+          "examples/pi/script.json": {
+            "total_additions": 10,
+            "total_deletions": 0,
+            "accepted_lines": 10,
+            "overriden_lines": 0
+          },
+          "examples/pi/tether.toml": {
+            "total_additions": 28,
+            "total_deletions": 0,
+            "accepted_lines": 28,
+            "overriden_lines": 0
+          },
+          "examples/pi/tether.ts": {
+            "total_additions": 37,
+            "total_deletions": 0,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "examples/pi/workspace/notes.txt": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"b6af69e9efa45c3ebe8a1bff0befa8c6fa2e0e75","tree":"aef2653cc55286e8e6542bea25e1be9935908548","files":{".github/workflows/ci.yml":"2b0589496355b3d114d2cbac8d6184021698e7a8","CHANGELOG.md":"09e90f1bb9bef0868cb5f477350beb151e1489f6","README.md":"572dad2d3cc69de7a157dc3c8d816cd711d630d3","docs/PLAN.md":"56a29d3c9eab684529f9d26ca5500aeb7e6dec56","examples/claude-agent-sdk/.gitignore":"e9ed58f77ba2630248f43d179f47c733080c4fb1","examples/claude-agent-sdk/README.md":"4caf2d4c8ce13cad31ca936f11a37d06567796ac","examples/claude-agent-sdk/agent.py":"8d13c7525833c850f3f679247620b9ad96432d32","examples/claude-agent-sdk/requirements.txt":"182a61954aead46e173d21a650d6fc7bb5770116","examples/pi/.gitignore":"33b0375ebeb5de458dd7f92251c0a8fd9ff1b1b5","examples/pi/README.md":"73fc7448abe939bcca85c887ce17eef7ac171a04","examples/pi/package.json":"71a6bcd7d48dd689c2755e79fda5e3b8aa5fefae","examples/pi/run.sh":"8f24a19ce7a298c225c8e8afebaace507ec44918","examples/pi/script.json":"5de31a224d2798ad005b818709752ec5cef8dda3","examples/pi/tether.toml":"f3bf4adf5aebb3b6e5bf74ac4c790a8316ac2e6e","examples/pi/tether.ts":"9a2eb1f2c500afce5d9c85cb0ca69ec3b2bfcbac"},"digest":"8bbe2c35f897d797d9a7722c02f9ee4b1ee8b80d3c4906e708acd422b179cd66"}
+}
