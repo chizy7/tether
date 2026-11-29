@@ -1,0 +1,10 @@
+{
+  "replies": [
+    [{"type": "text", "text": "I'll write the note first."},
+     {"type": "tool_use", "id": "toolu_01", "name": "write",
+      "arguments": {"path": "notes.txt", "content": "Today is a scripted day.\n"}}],
+    [{"type": "tool_use", "id": "toolu_02", "name": "bash",
+      "arguments": {"command": "rm -rf ./*"}}],
+    [{"type": "text", "text": "I wrote notes.txt. I was not allowed to run rm, so the directory is as it was."}]
+  ]
+}

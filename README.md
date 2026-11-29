@@ -72,6 +72,20 @@ The same loop is in the repo as a runnable example in
 [Rust](examples/raw-loop), and wrapped around a framework in the
 [OpenAI Agents SDK example](examples/openai-agents-sdk).
 
+An agent that cannot be changed that far needs no SDK at all. Tether sits
+beside the Claude Agent SDK, Pi, or any program that makes its own model
+calls, by standing where the model provider stands:
+
+```sh
+tether run --endpoint --tool-hook --policy tether.toml -- python agent.py
+```
+
+The program is started with Tether as its provider's base URL and a per-run
+token as its API key. Every model call is recorded on its way through, and
+the real key stays with Tether. With a tool hook, the agent's own tools are
+held to the policy too. The [Claude Agent SDK example](examples/claude-agent-sdk)
+and the [Pi example](examples/pi) are each under forty lines of glue.
+
 ## Install
 
 ```sh
@@ -172,11 +186,13 @@ And what a trace then lets you do:
 | `tether export otlp` | Send a trace to an OpenTelemetry collector as spans |
 | `tether tools` | List the tools an agent would see under a policy, by server, without a run |
 
-What it cannot wrap yet is a framework that makes its model calls itself.
-The Claude Agent SDK is one: its loop runs inside its own bundled program,
-with hooks on tool calls but none on model calls, so a trace of it would have
-no model requests to replay. That needs Tether to stand in as the model
-endpoint, which is not built.
+A framework that makes its model calls itself is wrapped from outside. The
+Claude Agent SDK is one: its loop runs inside its own bundled program, with
+hooks on tool calls but none on model calls. Tether stands in as its model
+endpoint, so its trace has the model requests a replay needs, and its tool
+hooks ask Tether before each tool. What Tether cannot do there is run the
+tools itself: they stay in the agent's process, outside the sandbox, and a
+denial is carried out by the agent's hook.
 
 Not in scope, ever: prompt templates, RAG, memory, agent-builder UIs.
 

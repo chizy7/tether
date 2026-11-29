@@ -1,0 +1,11 @@
+{
+  "name": "tether-pi-example",
+  "private": true,
+  "description": "A Pi coding agent, recorded by Tether through its model endpoint.",
+  "scripts": {
+    "start": "./run.sh"
+  },
+  "dependencies": {
+    "@mariozechner/pi-coding-agent": "0.73.1"
+  }
+}
