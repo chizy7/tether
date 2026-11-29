@@ -532,9 +532,13 @@ function middle() {
 
 // The rule a decision names, as it is written in the policy the run
 // recorded, with a way to see it in place in the whole file.
-function ruleNode(key, name) {
+// `seq` is the decision's: a run resumed under another policy was held to
+// more than one, and the rule is read from the one in force at that event.
+function ruleNode(key, name, seq) {
   const node = el("div", {});
-  policyOf(key).then((policy) => {
+  policyOf(key).then((recorded) => {
+    let policy = recorded;
+    for (const change of recorded.changes || []) if (change.seq <= seq) policy = change;
     if (policy.text === null) {
       node.append(el("p", { class: "when" }, "This trace recorded no policy file, so the rule's text is not in it."));
       return;
@@ -551,7 +555,9 @@ function ruleNode(key, name) {
     const where = place.first === place.last ? `line ${place.first}` : `lines ${place.first} to ${place.last}`;
     node.append(
       el("h4", {}, `Rule ${name}`),
-      el("p", { class: "when" }, `As recorded in this trace: ${where} of its policy.`),
+      el("p", { class: "when" }, policy.seq
+        ? `As recorded in this trace: ${where} of the policy the run was resumed under at event ${policy.seq}.`
+        : `As recorded in this trace: ${where} of its policy.`),
       el("pre", {}, lines.slice(place.first - 1, place.last).join("\n")),
       whole(place));
   }).catch(() => {
@@ -590,7 +596,7 @@ function decisionNode(key, d) {
       ? `Answered ${d.answer.allow ? "yes" : "no"} by ${d.answer.answered_by}.`
       : "Nobody answered."));
   }
-  if (d.rule) node.append(ruleNode(key, d.rule));
+  if (d.rule) node.append(ruleNode(key, d.rule, d.seq));
   return node;
 }
 
@@ -611,7 +617,7 @@ function chooseDecision(key, d, flipped) {
       const theirs = flipped.decision;
       const why = theirs.outcome === "deny" && theirs.why ? `: ${theirs.why}` : "";
       box.append(el("p", {}, `${said(theirs)}, ${ruleSaid(theirs)}${why} (event ${flipped.seq})`));
-      if (theirs.rule) box.append(ruleNode(there, theirs.rule));
+      if (theirs.rule) box.append(ruleNode(there, theirs.rule, flipped.seq));
     } else {
       box.append(el("p", {}, "There is no decision at this place: that run stopped earlier or did something else."));
     }

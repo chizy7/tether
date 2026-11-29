@@ -321,7 +321,7 @@ impl Spans {
                     root.set("tether.budget.wall_secs_used", budget.wall_secs_used);
                 }
             }
-            EventType::RunStateChanged { state, reason } => {
+            EventType::RunStateChanged { state, reason, .. } => {
                 let name = format!("{state:?}").to_lowercase();
                 self.ended = matches!(state, RunState::Finished | RunState::Halted);
                 if let Some(root) = &mut self.root {

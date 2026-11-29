@@ -2,22 +2,61 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Lines, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 
 use tether_types::{Event, EventType, Payload, RunId, SCHEMA_VERSION};
 
 use crate::blob::blob_ref_hash;
 use crate::chain::{chain_hash, split_hash};
-use crate::{BlobStore, Result, TraceError};
+use crate::{BlobStore, Result, TraceError, MAX_EVENT_BYTES};
+
+/// What is said of a line no event could be.
+fn too_long() -> String {
+    format!("the line is longer than the {MAX_EVENT_BYTES} bytes an event may be")
+}
+
+/// The next line of a trace, without its line ending, or `None` at the end
+/// of the file. `Ok(Err(()))` is a line longer than an event may be: it is
+/// not read to its end, so a file that is one endless line costs no more
+/// memory than one event.
+fn next_line(reader: &mut BufReader<File>) -> io::Result<Option<std::result::Result<String, ()>>> {
+    // An event, and a line ending of either kind.
+    let most = MAX_EVENT_BYTES as u64 + 2;
+    let mut line = Vec::new();
+    if reader
+        .by_ref()
+        .take(most + 1)
+        .read_until(b'\n', &mut line)?
+        == 0
+    {
+        return Ok(None);
+    }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    if line.len() > MAX_EVENT_BYTES {
+        return Ok(Some(Err(())));
+    }
+    let text =
+        String::from_utf8(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    Ok(Some(Ok(text)))
+}
 
 /// Reads a trace one event at a time.
 ///
 /// By default every event is checked as it is read: schema version, run id,
 /// dense `seq` and the hash chain. Iteration ends at the first error.
+///
+/// A line is read only as far as an event may be long, [`MAX_EVENT_BYTES`],
+/// the cap the writer keeps to. A longer one is an error and ends the
+/// reading, checked or not: what follows it cannot be told apart from it.
 #[derive(Debug)]
 pub struct TraceReader {
-    lines: Lines<BufReader<File>>,
+    lines: BufReader<File>,
     check: Checker,
     done: bool,
 }
@@ -36,7 +75,7 @@ impl TraceReader {
     /// Open a trace and verify it while reading.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Ok(Self {
-            lines: BufReader::new(File::open(path)?).lines(),
+            lines: BufReader::new(File::open(path)?),
             check: Checker::new(),
             done: false,
         })
@@ -131,8 +170,14 @@ impl Iterator for TraceReader {
         if self.done {
             return None;
         }
-        let line = match self.lines.next()? {
-            Ok(line) => line,
+        let line = match next_line(&mut self.lines) {
+            Ok(None) => return None,
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(()))) => {
+                self.done = true;
+                self.check.line_no += 1;
+                return Some(Err(self.check.malformed(too_long())));
+            }
             Err(e) => {
                 self.done = true;
                 return Some(Err(e.into()));
@@ -171,17 +216,36 @@ impl TraceFollower {
     /// The events appended since the last poll, in order. Empty when there
     /// are none yet. An error is final: the trace is damaged from there on.
     pub fn poll(&mut self) -> Result<Vec<Event>> {
-        self.file.read_to_end(&mut self.pending)?;
-        let Some(end) = self.pending.iter().rposition(|byte| *byte == b'\n') else {
-            return Ok(Vec::new());
-        };
-        let rest = self.pending.split_off(end + 1);
-        let complete = std::mem::replace(&mut self.pending, rest);
-        let text = std::str::from_utf8(&complete)
-            .map_err(|e| self.check.malformed(format!("not UTF-8: {e}")))?;
-        text.lines()
-            .map(|line| self.check.read_line(line))
-            .collect()
+        /// How much of the file is taken in at a time.
+        const CHUNK: u64 = 4 * 1024 * 1024;
+        let mut events = Vec::new();
+        loop {
+            let read = (&self.file).take(CHUNK).read_to_end(&mut self.pending)?;
+            let end = self.pending.iter().rposition(|byte| *byte == b'\n');
+            // What is waiting for its newline is one event at most. More
+            // than an event may be is damage, not an event half written.
+            let waiting = self.pending.len() - end.map_or(0, |end| end + 1);
+            if waiting > MAX_EVENT_BYTES + 1 {
+                self.check.line_no += 1;
+                return Err(self.check.malformed(too_long()));
+            }
+            if let Some(end) = end {
+                let rest = self.pending.split_off(end + 1);
+                let complete = std::mem::replace(&mut self.pending, rest);
+                let text = std::str::from_utf8(&complete)
+                    .map_err(|e| self.check.malformed(format!("not UTF-8: {e}")))?;
+                for line in text.lines() {
+                    if line.len() > MAX_EVENT_BYTES {
+                        self.check.line_no += 1;
+                        return Err(self.check.malformed(too_long()));
+                    }
+                    events.push(self.check.read_line(line)?);
+                }
+            }
+            if read == 0 {
+                return Ok(events);
+            }
+        }
     }
 }
 

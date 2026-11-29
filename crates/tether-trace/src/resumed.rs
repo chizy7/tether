@@ -5,6 +5,10 @@
 //! was under way again, which leaves that step in the trace twice: once
 //! abandoned, once done. A resume is marked by a `run.state` of `running`
 //! with the reason `resumed`.
+//!
+//! A resume may also change the policy the run is held to. The marker then
+//! carries the new policy file whole, and the run is held to it from that
+//! event on, until a later resume changes it again.
 
 use tether_types::{Event, EventType, RunState};
 
@@ -18,8 +22,40 @@ pub fn is_resume(event: &Event) -> bool {
         EventType::RunStateChanged {
             state: RunState::Running,
             reason,
+            ..
         } if reason == RESUMED
     )
+}
+
+/// The policy files a run was held to, in order, each with the `seq` of the
+/// event that brought it in: the one in `run.created`, if the run recorded
+/// one, then the one on each resume marker that changed it.
+pub fn policies(events: &[Event]) -> Vec<(u64, &str)> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let policy = match &event.body {
+                EventType::RunCreated(data) => data["policy"].as_str(),
+                EventType::RunStateChanged { policy, .. } if is_resume(event) => policy.as_deref(),
+                _ => None,
+            };
+            Some((event.seq, policy?))
+        })
+        .collect()
+}
+
+/// The policy file a run is held to after everything in `events`: the last
+/// of its [`policies`]. `None` for a run that never recorded one.
+pub fn policy_in_force(events: &[Event]) -> Option<&str> {
+    policies(events).last().map(|(_, policy)| *policy)
+}
+
+/// The policy file in force when the event `seq` was written.
+pub fn policy_at(events: &[Event], seq: u64) -> Option<&str> {
+    let mut before = policies(events)
+        .into_iter()
+        .filter(|(from, _)| *from <= seq);
+    before.next_back().map(|(_, policy)| policy)
 }
 
 /// The events of the run as it finally went: everything except what each

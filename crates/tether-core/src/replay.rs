@@ -14,7 +14,7 @@
 //! no answer for. From then on every stand-in hands over to its live
 //! counterpart if it was given one, and fails if not.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -122,6 +122,7 @@ fn halt_reason(events: &[Event]) -> Option<&str> {
         EventType::RunStateChanged {
             state: RunState::Halted,
             reason,
+            ..
         } => Some(reason.as_str()),
         _ => None,
     })
@@ -155,9 +156,10 @@ impl Recording {
         }
     }
 
-    /// The policy file the run was held to, if it had one.
+    /// The policy file the run is held to, if it has one: the one it
+    /// started under, or the one its last resume changed it to.
     pub fn policy_toml(&self) -> Option<&str> {
-        self.created()["policy"].as_str()
+        tether_trace::resumed::policy_in_force(&self.events)
     }
 
     /// The tool list recorded at run start.
@@ -218,9 +220,7 @@ impl Recording {
     }
 
     fn message(&self, hash: &str) -> Result<Message, ReplayError> {
-        let bytes = self.blobs.get(hash)?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| invalid(format!("blob {hash} is not a message: {e}")))
+        message_from(&self.blobs, hash)
     }
 
     /// A recorded `model.request` as the request the agent made, with its
@@ -263,19 +263,7 @@ impl Recording {
 
     /// A recorded `model.response` as the completion the agent got.
     fn completion(&self, response: &ModelResponse) -> Result<Completion, ReplayError> {
-        Ok(Completion {
-            message: self.message(&response.message)?,
-            model: None,
-            stop_reason: response.stop_reason.clone(),
-            usage: response.usage,
-            ttft_ms: response.ttft_ms,
-            stream: response.stream,
-            provider_request_id: response.provider_request_id.clone(),
-            raw: match &response.raw {
-                Some(hash) => Some(self.blobs.get(hash)?),
-                None => None,
-            },
-        })
+        completion_from(&self.blobs, response)
     }
 
     fn model_calls(&self) -> Result<Vec<ModelCall>, ReplayError> {
@@ -289,7 +277,7 @@ impl Recording {
                 _ => None,
             });
             let outcome = match response {
-                Some(response) => Ok(self.completion(response)?),
+                Some(response) => Ok(response.clone()),
                 // The provider failed and the run halted with its error.
                 None => Err(halt_reason(&self.events)
                     .and_then(|reason| reason.strip_prefix("model error: "))
@@ -348,20 +336,33 @@ impl Recording {
     /// A recorded result with its content in full, read back from the blob
     /// store if it had spilled there.
     pub fn whole(&self, result: &ToolResult) -> Result<ToolResult, ReplayError> {
-        Ok(ToolResult {
-            content: match &result.content {
-                Payload::Blob { blob, .. } => {
-                    let bytes = self.blobs.get(blob)?;
-                    Payload::Inline(
-                        serde_json::from_slice(&bytes).map_err(|e| {
-                            invalid(format!("blob {blob} is not a tool result: {e}"))
-                        })?,
-                    )
+        whole_result(&self.blobs, result)
+    }
+
+    /// Check, once each, that every blob a replay may be asked for is in
+    /// the store and is what its hash says. A replay reads a blob when it
+    /// hands the content back and not before, so without this a missing one
+    /// would only show up part of the way through.
+    fn check_blobs(&self) -> Result<(), ReplayError> {
+        let mut seen = HashSet::new();
+        for event in &self.events {
+            let refs: Vec<&String> = match &event.body {
+                EventType::ModelResponse(response) => std::iter::once(&response.message)
+                    .chain(&response.raw)
+                    .collect(),
+                EventType::ToolResult(ToolResult {
+                    content: Payload::Blob { blob, .. },
+                    ..
+                }) => vec![blob],
+                _ => Vec::new(),
+            };
+            for hash in refs {
+                if seen.insert(hash) {
+                    self.blobs.check(hash)?;
                 }
-                inline => inline.clone(),
-            },
-            ..result.clone()
-        })
+            }
+        }
+        Ok(())
     }
 
     fn tool_calls(&self) -> Result<Vec<ToolCallRecord>, ReplayError> {
@@ -374,15 +375,11 @@ impl Recording {
                 EventType::ToolResult(r) if e.parent == Some(event.seq) => Some(r),
                 _ => None,
             });
-            let result = match result {
-                Some(result) => Some(self.whole(result)?),
-                None => None,
-            };
             calls.push(ToolCallRecord {
                 seq: event.seq,
                 call: call.clone(),
                 dispatched: self.ran(event.seq),
-                result,
+                result: result.cloned(),
                 used: false,
             });
         }
@@ -397,6 +394,7 @@ impl Recording {
                 "it was resumed, and replaying a resumed trace is not supported yet",
             ));
         }
+        self.check_blobs()?;
         let state = Arc::new(ReplayState::default());
         let kill = KillSwitch::new();
         let provider = self.created()["model"]["provider"]
@@ -464,6 +462,7 @@ impl Recording {
             model: Arc::new(ReplayModel {
                 provider,
                 calls: Mutex::new(self.model_calls()?),
+                blobs: self.blobs.clone(),
                 served: Mutex::new(Served::Nothing),
                 live: live.model,
                 state: state.clone(),
@@ -472,6 +471,7 @@ impl Recording {
                 specs: self.tools(),
                 servers: self.servers(),
                 calls: Mutex::new(self.tool_calls()?),
+                blobs: self.blobs.clone(),
                 caught_up: AtomicBool::new(false),
                 live: live.tools,
                 state: state.clone(),
@@ -595,15 +595,16 @@ impl Recording {
                 results: calls
                     .iter()
                     .filter(|c| c.seq > asked && c.seq <= upto && standing(c.seq))
-                    .filter_map(|c| {
-                        let result = c.result.as_ref()?;
-                        Some(Block::ToolResult {
+                    .filter_map(|c| c.result.as_ref().map(|result| (c, result)))
+                    .map(|(c, result)| {
+                        let result = self.whole(result)?;
+                        Ok(Block::ToolResult {
                             id: c.call.id.clone(),
                             content: serde_json::json!(result.content),
                             is_error: result.is_error,
                         })
                     })
-                    .collect(),
+                    .collect::<Result<_, ReplayError>>()?,
             }
         };
 
@@ -621,11 +622,58 @@ impl Recording {
     }
 }
 
+/// A stored message, read back.
+fn message_from(blobs: &BlobStore, hash: &str) -> Result<Message, ReplayError> {
+    let bytes = blobs.get(hash)?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| invalid(format!("blob {hash} is not a message: {e}")))
+}
+
+/// A recorded `model.response` as the completion the agent got, with its
+/// message and its raw body read from the store.
+fn completion_from(blobs: &BlobStore, response: &ModelResponse) -> Result<Completion, ReplayError> {
+    Ok(Completion {
+        message: message_from(blobs, &response.message)?,
+        model: None,
+        stop_reason: response.stop_reason.clone(),
+        usage: response.usage,
+        ttft_ms: response.ttft_ms,
+        stream: response.stream,
+        provider_request_id: response.provider_request_id.clone(),
+        raw: match &response.raw {
+            Some(hash) => Some(blobs.get(hash)?),
+            None => None,
+        },
+    })
+}
+
+/// A recorded result with its content in full.
+fn whole_result(blobs: &BlobStore, result: &ToolResult) -> Result<ToolResult, ReplayError> {
+    let content = match &result.content {
+        Payload::Blob { blob, .. } => {
+            let bytes = blobs.get(blob)?;
+            let content = serde_json::from_slice(&bytes)
+                .map_err(|e| invalid(format!("blob {blob} is not a tool result: {e}")))?;
+            Payload::Inline(content)
+        }
+        inline => inline.clone(),
+    };
+    Ok(ToolResult {
+        content,
+        ..result.clone()
+    })
+}
+
+/// A recorded model call. What it holds is the event, not the content: a
+/// response's message and raw body stay in the blob store until the replay
+/// hands that response back. A recording that held them would hold every
+/// body at once, and one large body that many responses refer to as many
+/// times over.
 struct ModelCall {
     /// Hashes of the request's messages: what a request is matched on.
     messages: Vec<String>,
     /// The recorded response, or the provider's error.
-    outcome: Result<Completion, String>,
+    outcome: Result<ModelResponse, String>,
     price: Option<Price>,
     used: bool,
 }
@@ -642,6 +690,8 @@ enum Served {
 struct ReplayModel {
     provider: String,
     calls: Mutex<Vec<ModelCall>>,
+    /// Where the recorded messages and bodies are read from, as needed.
+    blobs: BlobStore,
     served: Mutex<Served>,
     live: Option<Arc<dyn ModelAdapter>>,
     state: Arc<ReplayState>,
@@ -667,7 +717,11 @@ impl ModelAdapter for ReplayModel {
             if let Some(call) = calls.iter_mut().find(|c| !c.used && c.messages == hashes) {
                 call.used = true;
                 *lock(&self.served) = Served::Recorded(call.price.clone());
-                return call.outcome.clone().map_err(ModelError::Replayed);
+                let recorded = call.outcome.clone().map_err(ModelError::Replayed)?;
+                drop(calls);
+                // Read now, for this one response, and handed on.
+                return completion_from(&self.blobs, &recorded)
+                    .map_err(|e| ModelError::Provider(format!("replay: {e}")));
             }
             // Name the first message the recording does not have next.
             let expected = calls
@@ -713,6 +767,8 @@ struct ToolCallRecord {
     call: ToolCall,
     /// Whether the call actually ran: allowed, or asked and answered yes.
     dispatched: bool,
+    /// The result as the trace has it. One that spilled to a blob is still
+    /// a reference here, and is read when the result is given back.
     result: Option<ToolResult>,
     used: bool,
 }
@@ -723,6 +779,7 @@ struct ReplayTools {
     specs: Vec<ToolSpec>,
     servers: Vec<tether_mcp::ServerInfo>,
     calls: Mutex<Vec<ToolCallRecord>>,
+    blobs: BlobStore,
     caught_up: AtomicBool,
     live: Option<Arc<dyn McpClient>>,
     state: Arc<ReplayState>,
@@ -778,9 +835,13 @@ impl McpClient for ReplayTools {
                     ..
                 }) => {
                     *used = true;
+                    let recorded = result.clone();
+                    drop(calls);
+                    let whole = whole_result(&self.blobs, &recorded)
+                        .map_err(|e| McpError::Other(format!("replay: {e}")))?;
                     return Ok(ToolResult {
                         id: call.id.clone(),
-                        ..result.clone()
+                        ..whole
                     });
                 }
                 Some(_) => self.state.diverge(format!(

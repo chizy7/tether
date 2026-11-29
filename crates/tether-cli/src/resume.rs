@@ -28,6 +28,7 @@ use crate::run::{trip_on_sigint, TerminalAnswerer};
 
 pub async fn resume(
     run: &Path,
+    policy: Option<&Path>,
     script: Option<&Path>,
     trust_recorded_servers: bool,
 ) -> anyhow::Result<()> {
@@ -45,11 +46,46 @@ pub async fn resume(
     let recording = Recording::load(run).with_context(|| format!("loading {}", run.display()))?;
     let plan = recording.resume_plan()?;
 
-    // The run is held to the policy it started under, which is in the trace.
-    let Some(policy) = recording.policy_toml() else {
-        bail!("the trace records no policy file, so tether cannot tell what the run was held to; resume it from the program that started it");
+    // The run carries on under the policy it is held to, which is in the
+    // trace, unless it is given another. A changed policy is written on the
+    // resume marker, so the trace says from where the run was held to it.
+    let in_force = recording.policy_toml();
+    let given = match policy {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("reading policy {}", path.display()))?,
+        ),
+        None => None,
     };
-    let policy = RulePolicy::from_toml(policy).context("the policy recorded in the trace")?;
+    let changed = given.filter(|text| Some(text.as_str()) != in_force);
+    let policy = match (&changed, in_force) {
+        (Some(text), _) => RulePolicy::from_toml(text).context("loading the policy given")?,
+        (None, Some(text)) => {
+            RulePolicy::from_toml(text).context("the policy recorded in the trace")?
+        }
+        (None, None) => bail!(
+            "the trace records no policy file, so tether cannot tell what the run was held to; \
+             give one with --policy"
+        ),
+    };
+    if changed.is_some() {
+        // The tools a run has are listed once, in `run.created`. A policy
+        // that named other servers would give it tools the trace never
+        // listed, so the servers stay as they were.
+        let before = match in_force.map(RulePolicy::from_toml) {
+            Some(Ok(before)) => before.config().mcp_servers.clone(),
+            _ => Vec::new(),
+        };
+        if policy.config().mcp_servers != before {
+            bail!(
+                "the policy given names different MCP servers from the one the run was held to. \
+                 A resume can change rules and budgets, not the servers a run has"
+            );
+        }
+        eprintln!("resuming under the policy given, in place of the one in the trace");
+    }
+    // Servers out of a policy file the user gave are theirs to start.
+    let trust_recorded_servers = trust_recorded_servers || changed.is_some();
     let model = live_model(&recording, script)?;
 
     // A fresh workspace, brought to where the checkpoint left the old one by
@@ -116,6 +152,7 @@ pub async fn resume(
     let from = ResumeFrom {
         step: plan.step,
         budget: plan.budget,
+        policy: changed,
     };
     let mut resumed = Run::resume(config, deps, from).await?;
     println!(
