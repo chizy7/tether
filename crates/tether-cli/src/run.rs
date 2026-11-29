@@ -7,7 +7,7 @@
 //! to whoever is at the terminal.
 
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -315,16 +315,34 @@ pub async fn tools(policy: Option<&Path>, as_json: bool) -> anyhow::Result<()> {
 /// How long to wait for a daemon just started to answer on its socket.
 const DAEMON_START: Duration = Duration::from_secs(10);
 
+/// How `tether run --endpoint` sets a command up: a run made for it, and
+/// Tether given to it as its model provider.
+pub struct Endpoint {
+    /// The provider its requests go on to: `anthropic` or `openai_compat`.
+    pub provider: String,
+    /// Replies that stand in for the provider, for a demo or a test.
+    pub script: Option<PathBuf>,
+    /// The command reports the tools it runs. Without this the run is
+    /// model-only.
+    pub tool_hook: bool,
+}
+
 /// Run `command` as the agent, with the daemon up for it to talk to.
 /// Returns the command's exit status.
 ///
 /// The daemon is this same binary, started in the background if nothing
 /// answers on `<dir>/tetherd.sock`. It outlives this command and exits by
 /// itself once it has been idle. Its output goes to `<dir>/tetherd.log`.
+///
+/// With `endpoint`, a run is created here and the command is given the
+/// daemon's HTTP endpoint as its provider's base URL and the run's token as
+/// its API key. The run is finished when the command exits, with the
+/// command's exit code as its outcome.
 pub async fn run_command(
     command: &[String],
     policy: Option<&Path>,
     dir: &Path,
+    endpoint: Option<Endpoint>,
 ) -> anyhow::Result<i32> {
     let Some((program, args)) = command.split_first() else {
         anyhow::bail!("give a script with --script, or the agent's command after --");
@@ -372,20 +390,103 @@ pub async fn run_command(
         }
     }
 
+    let policy = match policy {
+        Some(policy) => Some(
+            policy
+                .canonicalize()
+                .with_context(|| format!("policy {}", policy.display()))?,
+        ),
+        None => None,
+    };
     let mut agent = tokio::process::Command::new(program);
     agent
         .args(args)
         .env("TETHER_SOCKET", &socket)
         .env("TETHER_DIR", &dir);
-    if let Some(policy) = policy {
-        let policy = policy
-            .canonicalize()
-            .with_context(|| format!("policy {}", policy.display()))?;
+    if let Some(policy) = &policy {
         agent.env("TETHER_POLICY", policy);
     }
-    let status = agent
-        .status()
-        .await
-        .with_context(|| format!("running {program}"))?;
-    Ok(status.code().unwrap_or(1))
+
+    let Some(endpoint) = endpoint else {
+        let status = agent.status().await;
+        let status = status.with_context(|| format!("running {program}"))?;
+        return Ok(status.code().unwrap_or(1));
+    };
+
+    // The run is made here, since the command will not make one.
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let script = match &endpoint.script {
+        Some(script) => Some(
+            script
+                .canonicalize()
+                .with_context(|| format!("script {}", script.display()))?,
+        ),
+        None => None,
+    };
+    let provider = match &script {
+        Some(_) => "fake",
+        None => endpoint.provider.as_str(),
+    };
+    let mut daemon = tetherd::connect(&socket).await?;
+    let request = tetherd::proto::CreateRunRequest {
+        policy_path: policy.as_deref().map(text).unwrap_or_default(),
+        provider: provider.to_owned(),
+        script_path: script.as_deref().map(text).unwrap_or_default(),
+        dir: text(&dir),
+        model_only: !endpoint.tool_hook,
+        ..Default::default()
+    };
+    let created = daemon.create_run(request).await;
+    let run = created
+        .map_err(|status| anyhow::anyhow!("creating the run: {}", status.message()))?
+        .into_inner();
+    if run.endpoint.is_empty() {
+        anyhow::bail!(
+            "the daemon on {} serves no HTTP endpoint; it is an older one. \
+             Stop it, or use another --dir",
+            socket.display()
+        );
+    }
+    eprintln!("tether: recording to {}", run.trace_path);
+
+    // The command gets Tether where its provider's SDK looks for the
+    // provider, and the run's token where it looks for the key. The real
+    // key is in this process's environment and the daemon's; the command is
+    // not given it.
+    agent
+        .env("TETHER_ENDPOINT", &run.endpoint)
+        .env("TETHER_RUN_TOKEN", &run.token)
+        .env("TETHER_RUN", &run.run_id)
+        .env("TETHER_TRACE", &run.trace_path);
+    if matches!(provider, "anthropic" | "fake") {
+        agent
+            .env("ANTHROPIC_BASE_URL", &run.endpoint)
+            .env("ANTHROPIC_API_KEY", &run.token)
+            .env_remove("ANTHROPIC_AUTH_TOKEN");
+    }
+    if matches!(provider, "openai_compat" | "fake") {
+        agent
+            .env("OPENAI_BASE_URL", format!("{}/v1", run.endpoint))
+            .env("OPENAI_API_KEY", &run.token);
+    }
+
+    let status = agent.status().await;
+    let code = status
+        .as_ref()
+        .map_or(1, |status| status.code().unwrap_or(1));
+    // The command is done, however it went, and so is the run. A run that
+    // halted on the way is left halted: its trace already says why.
+    let finish = tetherd::proto::FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: serde_json::json!({"exit_code": code}).to_string(),
+    };
+    if let Err(e) = daemon.finish(finish).await {
+        eprintln!(
+            "tether: the run had stopped before the command did ({}); see {}",
+            e.message(),
+            run.trace_path
+        );
+    }
+    status.with_context(|| format!("running {program}"))?;
+    Ok(code)
 }

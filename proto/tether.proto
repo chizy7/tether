@@ -41,12 +41,20 @@ message CreateRunRequest {
   string script_path = 6;   // for provider "fake": the replies, as in `tether run --script`
   string dir = 7;           // where the trace goes; default .tether
   repeated string betas = 8; // provider beta headers a params field needs
+  bool model_only = 9;      // the agent runs its own tools and reports none: the run refuses POST /v1/tool_calls and its trace says model_only
 }
 
 message Run {
   string run_id = 1;
   string trace_path = 2;
   repeated ToolSpec tools = 3;
+  // The daemon as the model's HTTP endpoint, for an agent that makes its own
+  // model calls. `endpoint` is the base address, http://127.0.0.1:<port>;
+  // empty when the daemon serves none. An Anthropic client takes it as its
+  // base URL, an OpenAI one takes it with /v1 added. `token` goes where the
+  // provider's API key would: it names this run and is the only credential.
+  string endpoint = 4;
+  string token = 5;
 }
 
 message ToolSpec {

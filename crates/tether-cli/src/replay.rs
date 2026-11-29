@@ -6,13 +6,16 @@
 //! replay leaves the recording and `--live-after-divergence` is set, it
 //! carries on as a plain tool loop against the live model and tools.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{bail, Context};
 use serde_json::{json, Value};
 use tether_core::tools;
-use tether_core::{Live, Recording, Run, RunConfig, RunDeps, RunError, SandboxRef, SystemClock};
+use tether_core::{
+    AgentCall, Live, Recording, Run, RunConfig, RunDeps, RunError, SandboxRef, SystemClock,
+};
 use tether_mcp::sandbox_server::{SandboxServer, SERVER};
 use tether_mcp::McpClient;
 use tether_models::anthropic::AnthropicAdapter;
@@ -21,7 +24,7 @@ use tether_models::{Block, Completion, CompletionRequest, Message, ModelAdapter,
 use tether_policy::{Policy, RulePolicy};
 use tether_sandbox::process::ProcessSandbox;
 use tether_sandbox::{Sandbox, SandboxSpec};
-use tether_types::{EventType, RunId, RunState};
+use tether_types::{EventType, Payload, RunId, RunState};
 
 use crate::run::{read_policy, trip_on_sigint, Script, TerminalAnswerer};
 
@@ -313,6 +316,7 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
     }
     let config = RunConfig {
         checkpoint_every: recording.checkpoint_every(),
+        model_only: recording.model_only(),
         ..RunConfig::new(RunId(format!("{original}-replay")), &out)
     };
     let deps = RunDeps {
@@ -333,6 +337,8 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
     let mut turn: Option<Turn> = None;
     let mut outcome: Option<Value> = None;
     let mut stopped: Option<RunError> = None;
+    // Calls to the agent's own tools that are waiting for their results.
+    let mut agent_calls: HashSet<String> = HashSet::new();
     for event in recording.events() {
         if parts.state.diverged() || stopped.is_some() {
             break;
@@ -361,6 +367,42 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
                             reply,
                             results: Vec::new(),
                         });
+                    }
+                    Err(e) => stopped = Some(e),
+                }
+            }
+            // A tool the agent ran itself. This command stands in for the
+            // agent, so it asks as the agent asked, and reports the result
+            // the agent reported when the recording comes to it.
+            EventType::ToolCall(call) if call.server == tether_core::AGENT_SERVER => {
+                let asked = run.agent_tool_call(&call.id, &call.name, call.arguments.clone());
+                match asked.await {
+                    Ok(AgentCall::Allowed) if recording.ran(event.seq) => {
+                        agent_calls.insert(call.id.clone());
+                    }
+                    Ok(AgentCall::Allowed) => parts.state.diverge(format!(
+                        "tool call {} was allowed in this replay but was not run in the recording",
+                        call.name
+                    )),
+                    Ok(AgentCall::Denied(result)) => {
+                        if let Some(turn) = &mut turn {
+                            turn.results.push(result_block(&call.id, &result));
+                        }
+                    }
+                    Err(e) => stopped = Some(e),
+                }
+            }
+            EventType::ToolResult(result) if agent_calls.remove(&result.id) => {
+                let content = match recording.whole(result)?.content {
+                    Payload::Inline(content) => content,
+                    blob @ Payload::Blob { .. } => json!(blob),
+                };
+                let reported = run.agent_tool_result(&result.id, content, result.is_error);
+                match reported.await {
+                    Ok(result) => {
+                        if let Some(turn) = &mut turn {
+                            turn.results.push(result_block(&result.id, &result));
+                        }
                     }
                     Err(e) => stopped = Some(e),
                 }

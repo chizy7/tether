@@ -57,10 +57,10 @@ crates/tether-trace     writer, reader, hash chain, blob store, diff
 crates/tether-policy    rules, budgets, Decision, kill switch
 crates/tether-sandbox   Sandbox trait + backends
 crates/tether-mcp       McpClient trait, sandbox server, rmcp-backed ExternalServer, Registry
-crates/tether-models    ModelAdapter trait + adapters
+crates/tether-models    ModelAdapter trait + adapters, and each provider's shape read from the other side
 crates/tether-core      run loop, state machine, checkpoint, resume, replay
 crates/tether-cli       `tether` binary
-crates/tetherd          gRPC daemon
+crates/tetherd          gRPC daemon, and the HTTP model endpoint
 proto/tether.proto      SDK service definition
 sdks/, examples/        Python and TypeScript clients; runnable examples
 ui/                     the trace viewer page, built into the binary

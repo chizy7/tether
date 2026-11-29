@@ -25,8 +25,10 @@ use tether_types::{Price, Usage};
 
 use crate::http::{self, env, provider, Failed, Sse};
 use crate::{
-    Block, Completion, CompletionRequest, Message, ModelAdapter, ModelError, Pricing, Role,
+    Block, Completion, CompletionRequest, Forward, Message, ModelAdapter, ModelError, Pricing, Role,
 };
+
+pub mod endpoint;
 
 /// Name on [`Block::Provider`] blocks this adapter makes and accepts back.
 pub const PROVIDER: &str = "anthropic";
@@ -132,19 +134,72 @@ impl AnthropicAdapter {
     }
 
     fn request(&self, body: Vec<u8>) -> reqwest::RequestBuilder {
+        self.request_as(body, None, API_VERSION, &[])
+    }
+
+    /// A request with this adapter's credentials, under the API version
+    /// `version`, with `betas` beside the adapter's own.
+    fn request_as(
+        &self,
+        body: Vec<u8>,
+        query: Option<&str>,
+        version: &str,
+        betas: &[&str],
+    ) -> reqwest::RequestBuilder {
+        let mut url = format!("{}/v1/messages", self.base_url);
+        if let Some(query) = query.filter(|query| !query.is_empty()) {
+            url.push('?');
+            url.push_str(query);
+        }
         let mut request = self
             .http
-            .post(format!("{}/v1/messages", self.base_url))
+            .post(url)
             .header("content-type", "application/json")
-            .header("anthropic-version", API_VERSION);
+            .header("anthropic-version", version);
         request = match &self.auth {
             Auth::ApiKey(key) => request.header("x-api-key", key),
             Auth::Bearer(token) => request.bearer_auth(token),
         };
-        if !self.betas.is_empty() {
-            request = request.header("anthropic-beta", self.betas.join(","));
+        let betas: Vec<&str> = self
+            .betas
+            .iter()
+            .map(String::as_str)
+            .chain(betas.iter().copied())
+            .collect();
+        if !betas.is_empty() {
+            request = request.header("anthropic-beta", betas.join(","));
         }
         request.body(body)
+    }
+
+    /// Send a request body the agent wrote, as it is, and hand the response
+    /// to `call.to` as it arrives. The completion returned is that response
+    /// collapsed, with the whole body as its `raw`.
+    ///
+    /// The credentials are this adapter's. The API version and the beta
+    /// headers are the agent's, since its body was written for them; with no
+    /// version header the pinned one is sent. No other header of the agent's
+    /// goes on. Retries are as for [`ModelAdapter::complete`].
+    pub async fn forward(&self, call: Forward) -> Result<Completion, ModelError> {
+        let header = |wanted: &'static str| {
+            let named = call.headers.iter().filter(move |(name, _)| name == wanted);
+            named.map(|(_, value)| value.as_str())
+        };
+        let version = header("anthropic-version").next().unwrap_or(API_VERSION);
+        let betas: Vec<&str> = header("anthropic-beta").collect();
+        let wire = http::Wire {
+            max_retries: self.max_retries,
+            retry_delay: self.retry_delay,
+            id_header: "request-id",
+            api_error,
+            parse: parse_message,
+        };
+        http::forward::<StreamCollector>(
+            wire,
+            || self.request_as(call.body.clone(), call.query.as_deref(), version, &betas),
+            &call,
+        )
+        .await
     }
 
     /// One HTTP attempt. `Err(Failed { retry: true, .. })` is worth trying again.
@@ -515,6 +570,20 @@ impl StreamCollector {
         }
         message.insert("content".into(), Value::Array(self.blocks));
         Ok(Value::Object(message))
+    }
+}
+
+impl http::Collect for StreamCollector {
+    fn feed(&mut self, chunk: &[u8]) -> Result<(), ModelError> {
+        StreamCollector::feed(self, chunk)
+    }
+
+    fn saw_content(&self) -> bool {
+        StreamCollector::saw_content(self)
+    }
+
+    fn finish(self) -> Result<Value, ModelError> {
+        StreamCollector::finish(self)
     }
 }
 
