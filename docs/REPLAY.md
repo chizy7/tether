@@ -237,6 +237,81 @@ body. Going live with a recorded request that depends on a header needs the
 header added back, and today that is done by name for the one case that has
 come up.
 
+## Runs Tether only watched
+
+Everything above assumes Tether sits at both of the agent's call sites: it
+makes the model call and it runs the tool. Many agents cannot be wrapped
+that way. A framework such as the Claude Agent SDK, or a program such as Pi,
+has its own loop and makes its own model calls. For those Tether stands
+where the model provider stands: the agent is given Tether's address as its
+base URL, and each request is recorded on its way to the real provider
+(`tether run --endpoint`).
+
+What Tether sees of such a run is less, and what a replay of it can do is
+less by the same amount. There are two cases.
+
+**Model-only.** The agent runs its own tools in its own process and tells
+Tether nothing about them. The trace holds every model request and response
+and no tool calls, and says so in its first event (`model_only: true`).
+
+**With a tool hook.** The agent calls out before and after each tool. Before,
+it asks, and Tether puts the call to the policy and records the decision.
+After, it reports the result, and Tether records that. The trace then has
+the tool calls too, under the server `agent`. Tether still did not run them.
+
+What a replay of either can do:
+
+- **Play the run back exactly.** `tether replay` re-issues the recorded
+  model requests in order and answers each from the recording. For a run
+  with a tool hook it also asks about each tool as the agent asked, and
+  reports each result as the agent reported it, at the place in the run
+  where the agent did. The new trace is equal to the old one event for
+  event. No key, no network and no agent are needed.
+- **Hold the run to another policy.** For a run with a tool hook, the
+  agent's tool calls are in the trace with their arguments, so `tether
+  replay --policy`, `tether policy test` and `tether diff --decisions` all
+  work on them. A call the new policy refuses is recorded as refused, and
+  the result the agent had reported for it is left out, since the agent
+  would not have run it.
+- **Compare two runs of the agent.** Two recordings of the same agent line
+  up by step, and `diff` names the first message that differs, as for any
+  two traces.
+
+What it cannot do:
+
+- **Decide anything about tools it never saw.** A model-only trace has no
+  tool calls, so a policy has nothing in it to decide, and `policy test`
+  says there are none where it would otherwise say nothing changed. An eval
+  assertion about a tool or a file has nothing to read either. What the
+  agent did with its tools is visible only in the conversation: the tool
+  results it sent back to the model are in the next request's messages.
+- **Carry on live.** After a divergence, `--live-after-divergence` goes on
+  as a plain loop over the model and Tether's own sandbox tools. It has
+  neither the agent's loop nor the agent's tools, so a call to one of them
+  is refused as a tool nothing listed. Changing the prompt or the model of
+  such a recording shows where the run would part, and no further. The same
+  goes for `tether resume`.
+- **Run the agent again against the recording.** The endpoint answers from
+  the real provider. Pointing the agent at a recording, so that its own
+  loop runs again with recorded answers, is not built. An agent like this
+  also rarely sends the same request twice: its prompts tend to carry the
+  date and the working directory.
+- **Vouch for what a tool did.** A recorded result is what the agent's hook
+  said the result was. Tether ran nothing and checked nothing. And a
+  refusal is carried out by the hook: the trace shows that Tether said no,
+  not that the tool did not run.
+- **Reproduce the request byte for byte.** The trace keeps each request in
+  Tether's own form: the messages as blobs, the rest of the body as
+  `params`. That is the same request, not the same bytes, and the request
+  headers, which carry an agent's beta flags, are not kept at all. The
+  response is kept whole, as the provider sent it.
+
+One thing differs in the shape of these traces. Tether holds nothing while
+the agent runs a tool, so an agent that runs tools side by side, or starts
+its next request before a slow tool is done, leaves a `tool.result` that
+comes after later events. It still belongs to the step of its call, and
+replay puts it back in the same place.
+
 ## What it does not do
 
 - **It replays the run, not the world.** A tool result is given back as it
