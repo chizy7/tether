@@ -1261,9 +1261,236 @@ fn run_needs_a_script_or_a_command_and_not_both() {
     let out = tether(&["run", "--script", "s.json", "--", "true"]);
     assert!(!out.status.success());
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("cannot be used with"),
+        String::from_utf8_lossy(&out.stderr).contains("takes no command"),
         "{out:?}"
     );
+
+    // The endpoint is for a command, and its options are for the endpoint.
+    for args in [
+        &["run", "--endpoint"][..],
+        &["run", "--tool-hook", "--", "true"][..],
+        &["run", "--provider", "openai_compat", "--", "true"][..],
+    ] {
+        let out = tether(args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("required"),
+            "{out:?}"
+        );
+    }
+}
+
+/// An agent that knows nothing of Tether: it talks to "its provider" at
+/// ANTHROPIC_BASE_URL with ANTHROPIC_API_KEY, and has a tool hook that
+/// reports to the address in TETHER_ENDPOINT. Standard library only.
+#[cfg(unix)]
+const ENDPOINT_AGENT: &str = r#"
+import json, os, sys, urllib.request, urllib.error
+
+base, key = os.environ["ANTHROPIC_BASE_URL"], os.environ["ANTHROPIC_API_KEY"]
+print("key=" + key[:7], "auth_token=" + os.environ.get("ANTHROPIC_AUTH_TOKEN", "unset"))
+
+def post(url, body, headers):
+    request = urllib.request.Request(url, json.dumps(body).encode(), {"content-type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(request) as response:
+            return json.load(response)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{url}: {e.code} {e.read().decode()}")
+
+def ask(history):
+    body = {"model": "claude-test", "max_tokens": 256, "system": "Be brief.", "messages": history}
+    return post(base + "/v1/messages", body, {"x-api-key": key, "anthropic-version": "2023-06-01"})
+
+def hook(path, body):
+    return post(os.environ["TETHER_ENDPOINT"] + path, body, {"x-tether-run": os.environ["TETHER_RUN_TOKEN"]})
+
+def tool_use(reply):
+    return next(block for block in reply["content"] if block["type"] == "tool_use")
+
+history = [{"role": "user", "content": "Tidy up."}]
+first = ask(history)
+read = tool_use(first)
+verdict = hook("/v1/tool_calls", {"id": read["id"], "name": read["name"], "arguments": read["input"]})
+assert verdict == {"decision": "allow"}, verdict
+
+# The tool is slow: the next request goes out before its result is in.
+history += [{"role": "assistant", "content": first["content"]}, {"role": "user", "content": "And the rest?"}]
+second = ask(history)
+hook("/v1/tool_results", {"id": read["id"], "content": "x" * 40000})
+
+shell = tool_use(second)
+verdict = hook("/v1/tool_calls", {"id": shell["id"], "name": shell["name"], "arguments": shell["input"]})
+assert verdict["decision"] == "deny", verdict
+print("denied=" + verdict["reason"])
+
+history += [{"role": "assistant", "content": second["content"]}, {"role": "user", "content": [
+    {"type": "tool_result", "tool_use_id": shell["id"], "content": verdict["reason"], "is_error": True}]}]
+print("said=" + ask(history)["content"][0]["text"])
+"#;
+
+#[cfg(unix)]
+#[test]
+fn run_endpoint_records_an_agent_that_only_knows_its_provider_and_the_trace_replays() {
+    // A short directory: a Unix socket path has a small length limit.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out_dir = dir.path().join("out");
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).expect("write");
+        path
+    };
+    let agent = write("agent.py", ENDPOINT_AGENT);
+    let policy = write(
+        "tether.toml",
+        r#"
+[[rule]]
+name = "reads"
+match = { tool = "agent.Read" }
+action = "allow"
+
+[[rule]]
+name = "no-shell"
+match = { server = "agent" }
+action = "deny"
+reason = "no shell here"
+"#,
+    );
+    let script = write(
+        "script.json",
+        r#"{"replies": [
+            [{"type": "tool_use", "id": "toolu_1", "name": "Read", "arguments": {"file_path": "notes.txt"}}],
+            [{"type": "tool_use", "id": "toolu_2", "name": "Bash", "arguments": {"command": "rm -rf ."}}],
+            [{"type": "text", "text": "Done."}]
+        ]}"#,
+    );
+
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["run", "--endpoint", "--tool-hook", "--policy"])
+        .arg(&policy)
+        .arg("--script")
+        .arg(&script)
+        .arg("--dir")
+        .arg(&out_dir)
+        .args(["--", "python3"])
+        .arg(&agent)
+        // The provider's real credentials are Tether's to hold.
+        .env("ANTHROPIC_API_KEY", "sk-the-real-key")
+        .env("ANTHROPIC_AUTH_TOKEN", "the-real-token")
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}\n{errors}");
+    // The agent was given the run's token for a key, and not the real one.
+    assert!(said.contains("key=tether- auth_token=unset"), "{said}");
+    assert!(
+        said.contains("denied=denied by policy: no shell here"),
+        "{said}"
+    );
+    assert!(said.contains("said=Done."), "{said}");
+
+    let original = trace_in(dir.path());
+    let real = fs::canonicalize(&original).expect("canonicalize");
+    assert!(
+        errors.contains(&format!("tether: recording to {}", real.display())),
+        "{errors}"
+    );
+    assert!(tether(&["verify", &original]).status.success());
+    let events = events_of(&original);
+    assert!(events[0]["data"].get("model_only").is_none());
+    let last = events.last().expect("last");
+    assert_eq!(last["type"], "run.finished");
+    assert_eq!(last["data"]["outcome"], json!({"exit_code": 0}));
+    // The slow tool's result was written after the second request, in the
+    // step of its call, and was large enough to be stored as a blob.
+    let position = |wanted: &dyn Fn(&serde_json::Value) -> bool| {
+        events.iter().position(wanted).expect("the event")
+    };
+    let second_request = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event["type"] == "model.request")
+        .nth(1)
+        .expect("second request")
+        .0;
+    let result =
+        position(&|event| event["type"] == "tool.result" && event["data"]["id"] == "toolu_1");
+    assert!(result > second_request);
+    assert_eq!(events[result]["step"], 1);
+    assert_eq!(events[second_request]["step"], 2);
+    assert!(events[result]["data"]["content"]["blob"].is_string());
+
+    // And it replays: with no key, no network and no agent, to a trace
+    // that is the same event for event.
+    let (original, replayed, out) = tether_replay(dir.path(), &[], "");
+    assert_faithful(&original, &replayed, &out);
+
+    // Under a policy that denies the read as well, the replay shows what
+    // would have been refused, and the result the agent reported is left out.
+    let strict = write(
+        "strict.toml",
+        "[[rule]]\nname = \"nothing\"\nmatch = { server = \"agent\" }\naction = \"deny\"\n",
+    );
+    let stricter = dir.path().join("out/strict.jsonl");
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["replay", &original, "--policy"])
+        .arg(&strict)
+        .arg("--out")
+        .arg(&stricter)
+        .output()
+        .expect("run tether");
+    assert!(out.status.success(), "{out:?}");
+    let events = events_of(stricter.to_str().expect("utf-8 path"));
+    let results: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["type"] == "tool.result")
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results
+        .iter()
+        .all(|result| result["data"]["is_error"] == true));
+}
+
+#[cfg(unix)]
+#[test]
+fn run_endpoint_without_a_tool_hook_is_a_model_only_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("script.json");
+    fs::write(
+        &script,
+        r#"{"replies": [[{"type": "text", "text": "Hello."}]]}"#,
+    )
+    .expect("write");
+    // An OpenAI client would do this: the base URL ends in /v1, the key is
+    // a bearer token. The exit status is the command's own.
+    let agent = r#"test "$OPENAI_BASE_URL" = "$TETHER_ENDPOINT/v1" || exit 3
+curl -sS -o reply.json -H "authorization: Bearer $OPENAI_API_KEY" -H 'content-type: application/json' \
+  -d '{"model": "local-model", "messages": [{"role": "user", "content": "Hi."}]}' \
+  "$OPENAI_BASE_URL/chat/completions" || exit 4
+grep -q '"content":"Hello."' reply.json || exit 5
+exit 9"#;
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["run", "--endpoint", "--script"])
+        .arg(&script)
+        .arg("--dir")
+        .arg(dir.path().join("out"))
+        .args(["--", "sh", "-c", agent])
+        .current_dir(dir.path())
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    assert_eq!(out.status.code(), Some(9), "{out:?}");
+
+    let events = events_of(&trace_in(dir.path()));
+    assert_eq!(events[0]["data"]["model_only"], true);
+    let last = events.last().expect("last");
+    assert_eq!(last["data"]["outcome"], json!({"exit_code": 9}));
+
+    // A model-only run replays too, and its replay says model-only as well.
+    let (original, replayed, out) = tether_replay(dir.path(), &[], "");
+    assert_faithful(&original, &replayed, &out);
 }
 
 #[test]

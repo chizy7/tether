@@ -2136,10 +2136,13 @@ version = "0.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "clap",
+ "getrandom 0.4.3",
  "hyper-util",
  "prost",
  "protoc-bin-vendored",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

@@ -174,6 +174,37 @@ impl Completion {
     }
 }
 
+/// A request the agent wrote in the provider's own shape, to be sent as it
+/// is, and where its response goes as it arrives. This is how the daemon's
+/// HTTP endpoint answers an agent that was pointed at Tether instead of at
+/// its provider: the agent's bytes go out unchanged and the provider's come
+/// back unchanged, and the completion made of them is what the trace keeps.
+#[derive(Debug)]
+pub struct Forward {
+    /// The request body, byte for byte.
+    pub body: Vec<u8>,
+    /// Whether the body asks for a streamed response.
+    pub stream: bool,
+    /// The query string of the agent's request, without the `?`.
+    pub query: Option<String>,
+    /// The headers of the agent's request, names in lower case, without its
+    /// credentials. An adapter sends on the ones it knows the provider reads
+    /// and no others.
+    pub headers: Vec<(String, String)>,
+    /// Where the response goes: one `Head`, then the body in pieces.
+    pub to: tokio::sync::mpsc::UnboundedSender<Forwarded>,
+}
+
+/// A piece of a provider's response, on its way back to the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Forwarded {
+    Head {
+        status: u16,
+        headers: Vec<(String, String)>,
+    },
+    Body(Vec<u8>),
+}
+
 #[async_trait]
 pub trait ModelAdapter: Send + Sync {
     fn id(&self) -> &str;

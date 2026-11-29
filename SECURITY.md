@@ -155,6 +155,21 @@ A separate kernel per run. It does not exist yet.
   does not authenticate clients. Anyone who can open the socket can start
   runs under their own policy. The socket file is created readable and
   writable by its owner only.
+- **The model endpoint is open to the machine and closed by a token.**
+  `tetherd` also listens for HTTP on a loopback port, so that an agent can
+  be pointed at it in place of its provider. Any local process can connect.
+  A request is answered only if it carries the token of a run, 128 random
+  bits made when the run is created and handed to whoever created it. With
+  the token a process can spend that run's budget on the provider key the
+  daemon holds, and write model and tool events into that run's trace. It
+  cannot read the trace, reach another run, or get the key.
+  `tether run --endpoint` puts the token in the environment of the command
+  it starts, where other processes of the same user can read it.
+- **A model-only run has no tool decisions.** An agent pointed at the
+  endpoint runs its own tools in its own process. Tether sees and decides
+  on them only if the agent's tool hook asks, and a denial is carried out
+  by that hook. Policy on such a run is a record and a check the agent
+  cooperates with, not a boundary.
 - **`tether ui` serves on 127.0.0.1 only** and checks the Host header. It has
   no login, so another local user who knows the port can read the trace while
   it is running.

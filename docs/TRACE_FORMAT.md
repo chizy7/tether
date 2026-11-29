@@ -76,7 +76,7 @@ history is never copied.
 
 | `type` | `data` |
 | --- | --- |
-| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
+| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
 | `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished` |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
@@ -102,6 +102,22 @@ produces a `tool.result` with `is_error: true` and the reason.
 
 A call to a tool that was not listed in `run.created` is recorded the same
 way, with an empty `server` and a `deny` decision.
+
+A tool the agent runs itself, reported through the daemon's HTTP endpoint,
+is a `tool.call` with the server `agent` and `external: true`. It is not in
+the tool list of `run.created`, which holds the tools Tether offers. Its
+events are the same four in the same order with the same `step`, but they
+need not be next to each other: the `tool.result` and its `budget.tick` are
+written when the agent reports the result, and whatever the agent did in
+the meantime, a model request included, sits between. They carry the `step`
+of their `tool.call` even when the run has moved on to a later one, so
+`step` does not only rise through such a trace. Find a call's result by
+`parent`, as everywhere. A call that was allowed and never reported on has
+no `tool.result`. A denied one has all four events together.
+
+A `model.request` made through the endpoint has an empty `tools`: the tools
+offered were the agent's own, and their definitions are in `params.tools`
+as the agent sent them.
 
 For every model call: `model.request`, `policy.decision`, `model.response`.
 A denied model call, or one the provider fails, has no `model.response`; the

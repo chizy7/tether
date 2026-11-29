@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::json;
 use tether_core::{
-    Answerer, AskOutcome, AskRequest, Clock, Run, RunConfig, RunDeps, RunError, SandboxRef,
-    Unattended,
+    AgentCall, Answerer, AskOutcome, AskRequest, Clock, Run, RunConfig, RunDeps, RunError,
+    SandboxRef, Unattended,
 };
 use tether_mcp::{McpClient, McpError, ToolSpec};
 use tether_models::fake::FakeAdapter;
@@ -1292,4 +1292,158 @@ async fn a_run_halted_between_steps_keeps_the_step_it_finished() {
     );
     assert_eq!(before, "checkpoint");
     assert_eq!(checkpoints(&read(&path)), [(1, 1, None)]);
+}
+
+const AGENT_TOOLS: &str = r#"
+[[rule]]
+name = "reads"
+match = { tool = "agent.Read" }
+action = "allow"
+
+[[rule]]
+name = "no-shell"
+match = { server = "agent" }
+action = "deny"
+reason = "no shell here"
+"#;
+
+#[tokio::test]
+async fn a_tool_the_agent_runs_itself_is_decided_first_and_its_result_recorded_after() {
+    let path = trace_path("agent_tools");
+    let tools = Arc::new(EchoTools::default());
+    let policy = Arc::new(RulePolicy::from_toml(AGENT_TOOLS).expect("policy"));
+    let mut run = start(&path, tools.clone(), policy).await.expect("start");
+    run.complete(request("read it")).await.expect("complete");
+
+    // Allowed: nothing is run here, and there is no result yet.
+    let allowed = run
+        .agent_tool_call("toolu_1", "Read", json!({"file_path": "notes.txt"}))
+        .await
+        .expect("ask");
+    assert_eq!(allowed, AgentCall::Allowed);
+    // Denied: the agent is told why, and the failure is the recorded result.
+    let denied = run
+        .agent_tool_call("toolu_2", "Bash", json!({"command": "rm -rf ."}))
+        .await
+        .expect("ask");
+    let AgentCall::Denied(refusal) = denied else {
+        panic!("expected a denial, got {denied:?}");
+    };
+    assert!(refusal.is_error);
+    assert_eq!(
+        refusal.content,
+        Payload::Inline(json!("denied by policy: no shell here"))
+    );
+
+    // The agent goes on to its next request while its tool is still running.
+    run.complete(request("and then")).await.expect("complete");
+    assert_eq!(run.step(), 2);
+    let reported = run
+        .agent_tool_result("toolu_1", json!("hello\n"), false)
+        .await
+        .expect("report");
+    assert!(!reported.is_error);
+    assert!(reported.duration_ms > 0);
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 0);
+
+    // A result nobody is waiting for is refused and records nothing.
+    for id in ["toolu_1", "toolu_2", "toolu_9"] {
+        let err = run.agent_tool_result(id, json!("again"), false).await;
+        assert!(matches!(err, Err(RunError::NoSuchCall(_))), "{id}: {err:?}");
+    }
+    run.finish(json!("ok")).await.expect("finish");
+
+    verify(&path).expect("verify");
+    let events = read(&path);
+    let EventType::RunCreated(created) = &events[0].body else {
+        panic!("expected run.created");
+    };
+    assert!(created.get("model_only").is_none());
+
+    let call = |id: &str| {
+        let found = events.iter().find(|event| match &event.body {
+            EventType::ToolCall(call) => call.id == id,
+            _ => false,
+        });
+        found.expect("tool.call")
+    };
+    let read_call = call("toolu_1");
+    let EventType::ToolCall(recorded) = &read_call.body else {
+        unreachable!()
+    };
+    assert_eq!(recorded.server, "agent");
+    assert_eq!(recorded.name, "Read");
+    assert!(recorded.external);
+    assert_eq!(read_call.step, 1);
+
+    // What answers the call that ran: its decision at once, and its result
+    // and tick after the next step had begun, still in the call's own step.
+    let answers: Vec<&Event> = events
+        .iter()
+        .filter(|event| event.parent == Some(read_call.seq))
+        .collect();
+    let kinds: Vec<String> = answers.iter().map(|event| type_of(event)).collect();
+    assert_eq!(kinds, ["policy.decision", "tool.result", "budget.tick"]);
+    assert!(matches!(
+        &answers[0].body,
+        EventType::PolicyDecision { rule: Some(rule), decision: Decision::Allow, .. } if rule == "reads"
+    ));
+    assert_eq!(answers[0].seq, read_call.seq + 1);
+    let second_request = events
+        .iter()
+        .filter(|event| matches!(event.body, EventType::ModelRequest(_)))
+        .nth(1)
+        .expect("second request");
+    assert!(answers[1].seq > second_request.seq);
+    assert_eq!(answers[1].step, 1);
+    assert_eq!(answers[2].step, 1);
+    assert!(matches!(
+        &answers[1].body,
+        EventType::ToolResult(result) if result.content == Payload::Inline(json!("hello\n"))
+    ));
+    // Only the call that ran counts against the tool budget.
+    assert!(matches!(
+        &answers[2].body,
+        EventType::BudgetTick { budget, .. } if budget.tool_calls_used == 1
+    ));
+
+    // The denied call has all four of its events together.
+    let bash_call = call("toolu_2");
+    let after: Vec<String> = events[bash_call.seq as usize..bash_call.seq as usize + 4]
+        .iter()
+        .map(type_of)
+        .collect();
+    assert_eq!(
+        after,
+        ["tool.call", "policy.decision", "tool.result", "budget.tick"]
+    );
+    assert!(matches!(
+        &events[bash_call.seq as usize + 1].body,
+        EventType::PolicyDecision { rule: Some(rule), decision: Decision::Deny { .. }, .. } if rule == "no-shell"
+    ));
+}
+
+#[tokio::test]
+async fn a_model_only_run_says_so_in_run_created() {
+    let path = trace_path("model_only");
+    let config = RunConfig {
+        model_only: true,
+        ..RunConfig::new(RunId("run_test".into()), path.clone())
+    };
+    let deps = RunDeps {
+        model: Arc::new(script()),
+        tools: Arc::new(EchoTools::default()),
+        policy: Arc::new(AllowAll),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+        replay: None,
+    };
+    let run = Run::start(config, deps).await.expect("start");
+    run.finish(json!(null)).await.expect("finish");
+    let EventType::RunCreated(created) = &read(&path)[0].body else {
+        panic!("expected run.created");
+    };
+    assert_eq!(created["model_only"], true);
 }

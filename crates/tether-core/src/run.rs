@@ -5,6 +5,7 @@
 //! policy first and leaves its events in the trace in the order
 //! `docs/TRACE_FORMAT.md` guarantees. How the agent loops is its own business.
 
+use std::collections::HashMap;
 use std::mem::discriminant;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,6 +40,9 @@ pub enum RunError {
     Halted { reason: String },
     #[error("run is {0:?}, not running")]
     NotRunning(RunState),
+    /// A result was reported for a tool call that is not waiting for one.
+    #[error("no tool call {0:?} is waiting for a result")]
+    NoSuchCall(String),
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +54,10 @@ pub struct RunConfig {
     pub trace: PathBuf,
     /// Write a `checkpoint` after every this many steps. 0 writes none.
     pub checkpoint_every: u64,
+    /// The agent runs its own tools and reports none of them, so the trace
+    /// holds its model calls only. Written to `run.created` as
+    /// `model_only: true`; left out of it otherwise.
+    pub model_only: bool,
 }
 
 impl RunConfig {
@@ -60,6 +68,7 @@ impl RunConfig {
             agent: "main".into(),
             trace: trace.into(),
             checkpoint_every: 1,
+            model_only: false,
         }
     }
 }
@@ -100,8 +109,41 @@ pub struct RunDeps {
     pub replay: Option<Arc<Timeline>>,
 }
 
+/// The server a tool call is recorded under when the agent runs the tool
+/// itself. Rules see such a call as `agent.<tool>`.
+pub const AGENT_SERVER: &str = "agent";
+
 /// How often a run waiting on an ask looks at the kill switch.
 const KILL_POLL: Duration = Duration::from_millis(100);
+
+/// What [`Run::agent_tool_call`] says to an agent about to run a tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentCall {
+    /// Run it, then report with [`Run::agent_tool_result`].
+    Allowed,
+    /// Do not run it. This is the failed result recorded in its place,
+    /// whose content says why.
+    Denied(ToolResult),
+}
+
+/// A tool call the agent is running, between its decision and its result.
+struct AgentCallWaiting {
+    /// `seq` and `step` of the `tool.call`.
+    seq: u64,
+    step: u64,
+    /// When the call was allowed, to time it.
+    sent_ms: u64,
+}
+
+/// The result recorded for a call that did not run, or that failed to.
+fn failed(call: &ToolCall, why: String) -> ToolResult {
+    ToolResult {
+        id: call.id.clone(),
+        content: Payload::Inline(why.into()),
+        is_error: true,
+        duration_ms: 0,
+    }
+}
 
 /// How an ask came out, when the run goes on.
 enum Answer {
@@ -131,6 +173,9 @@ pub struct Run {
     /// Whether the warning about a dollar limit on an unpriced model has
     /// been given.
     warned_unpriced: bool,
+    /// Tool calls the agent is running itself, by call id. Each is a
+    /// `tool.call` in the trace that has no `tool.result` yet.
+    agent_calls: HashMap<String, AgentCallWaiting>,
 }
 
 impl Run {
@@ -155,6 +200,7 @@ impl Run {
             recorded_ts: None,
             rebased: false,
             warned_unpriced: false,
+            agent_calls: HashMap::new(),
         };
         let mut created = json!({
             "agent": run.agent,
@@ -179,6 +225,10 @@ impl Run {
             if let Some(fields) = created.as_object_mut() {
                 fields.remove("mcp_servers");
             }
+        }
+        // Only said when it is so, for the same reason.
+        if config.model_only {
+            created["model_only"] = json!(true);
         }
         run.emit(None, EventType::RunCreated(created)).await?;
         run.transition(RunState::Running, "start").await?;
@@ -227,6 +277,7 @@ impl Run {
             recorded_ts: None,
             rebased: false,
             warned_unpriced: false,
+            agent_calls: HashMap::new(),
         };
         run.transition(RunState::Running, tether_trace::resumed::RESUMED)
             .await?;
@@ -380,28 +431,117 @@ impl Run {
         name: &str,
         arguments: serde_json::Value,
     ) -> Result<ToolResult, RunError> {
+        let (call, known) = self.resolve(id, name, arguments);
+        self.call_resolved(call, known).await
+    }
+
+    /// Ask whether the agent may run one of its own tools.
+    ///
+    /// For an agent whose tools Tether does not run: it asks here before it
+    /// runs one and says how it came out with [`Run::agent_tool_result`].
+    /// The call is recorded under the server [`AGENT_SERVER`] and marked
+    /// `external`, and policy decides on it like any other.
+    ///
+    /// Trace: `tool.call`, `policy.decision`, and for a call that is denied
+    /// the failed `tool.result` and its `budget.tick` as well, which is what
+    /// [`AgentCall::Denied`] hands back. A call that is allowed has no
+    /// result until the agent reports one. Nothing is held while its tool
+    /// runs, so other calls can be made in the meantime and their events
+    /// land between this call and its result.
+    pub async fn agent_tool_call(
+        &mut self,
+        id: &str,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> Result<AgentCall, RunError> {
+        let call = ToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            server: AGENT_SERVER.to_owned(),
+            arguments,
+            external: true,
+        };
+        let (asked, denied) = self.open_call(&call, true).await?;
+        match denied {
+            Some(why) => {
+                let result = failed(&call, why);
+                self.emit(Some(asked.seq), EventType::ToolResult(result.clone()))
+                    .await?;
+                self.tick(asked.seq, None).await?;
+                Ok(AgentCall::Denied(result))
+            }
+            None => {
+                self.budget.tool_calls_used += 1;
+                let waiting = AgentCallWaiting {
+                    seq: asked.seq,
+                    step: asked.step,
+                    sent_ms: self.deps.clock.now_ms(),
+                };
+                self.agent_calls.insert(call.id, waiting);
+                Ok(AgentCall::Allowed)
+            }
+        }
+    }
+
+    /// Record how a tool the agent ran itself came out.
+    ///
+    /// Trace: `tool.result` and `budget.tick`, answering the `tool.call`
+    /// that [`Run::agent_tool_call`] recorded for `id` and in that call's
+    /// step, whatever the run has done since. An `id` with no call waiting
+    /// is [`RunError::NoSuchCall`] and records nothing.
+    pub async fn agent_tool_result(
+        &mut self,
+        id: &str,
+        content: serde_json::Value,
+        is_error: bool,
+    ) -> Result<ToolResult, RunError> {
+        self.ensure_running()?;
+        let Some(waiting) = self.agent_calls.remove(id) else {
+            return Err(RunError::NoSuchCall(id.to_owned()));
+        };
+        let result = ToolResult {
+            id: id.to_owned(),
+            content: Payload::Inline(content),
+            is_error,
+            duration_ms: self.deps.clock.now_ms().saturating_sub(waiting.sent_ms),
+        };
+        // The result belongs to the step its call was made in.
+        let now = std::mem::replace(&mut self.step, waiting.step);
+        let written = async {
+            self.emit(Some(waiting.seq), EventType::ToolResult(result.clone()))
+                .await?;
+            self.tick(waiting.seq, None).await
+        }
+        .await;
+        self.step = now;
+        written?;
+        Ok(result)
+    }
+
+    /// The start of every tool call: the checks, the `tool.call`, the
+    /// decision, and the ask if policy asks. Returns the `tool.call` event
+    /// and, for a call that may not run, why. `known` is false for a tool
+    /// nothing listed.
+    async fn open_call(
+        &mut self,
+        call: &ToolCall,
+        known: bool,
+    ) -> Result<(Event, Option<String>), RunError> {
         self.ensure_running()?;
         self.check_kill().await?;
         self.check_budget().await?;
-        let (call, known) = self.resolve(id, name, arguments);
         let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
 
         let verdict = if known {
-            self.deps.policy.decide(&call, &self.ctx())
+            self.deps.policy.decide(call, &self.ctx())
         } else {
             Decision::Deny {
-                reason: format!("unknown tool {name:?}"),
+                reason: format!("unknown tool {:?}", call.name),
             }
             .into()
         };
         self.record_decision(asked.seq, verdict.clone()).await?;
 
-        let failed = |text: String| ToolResult {
-            id: call.id.clone(),
-            content: Payload::Inline(text.into()),
-            is_error: true,
-            duration_ms: 0,
-        };
         let denied = match verdict.decision.clone() {
             Decision::Allow => None,
             Decision::Deny { reason } => Some(format!("denied by policy: {reason}")),
@@ -410,14 +550,22 @@ impl Run {
                 Answer::Deny { by } => Some(format!("denied by {by}")),
             },
         };
+        Ok((asked, denied))
+    }
+
+    /// The body of a tool call Tether runs, once it is known which server
+    /// owns the tool.
+    async fn call_resolved(&mut self, call: ToolCall, known: bool) -> Result<ToolResult, RunError> {
+        let (asked, denied) = self.open_call(&call, known).await?;
         let result = match denied {
-            Some(why) => failed(why),
+            Some(why) => failed(&call, why),
             None => {
                 self.budget.tool_calls_used += 1;
                 let sent_ms = self.deps.clock.now_ms();
                 let outcome = self.deps.tools.call(&call).await;
                 let duration_ms = self.deps.clock.now_ms().saturating_sub(sent_ms);
-                let mut result = outcome.unwrap_or_else(|e| failed(format!("tool error: {e}")));
+                let mut result =
+                    outcome.unwrap_or_else(|e| failed(&call, format!("tool error: {e}")));
                 result.duration_ms = duration_ms;
                 result
             }

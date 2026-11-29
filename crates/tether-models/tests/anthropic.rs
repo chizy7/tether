@@ -557,6 +557,351 @@ async fn an_overload_is_retried_and_a_bad_request_is_not() {
     assert_eq!(received.iter().count(), 3);
 }
 
+/// A request as an agent's own SDK writes it: a system prompt with a cache
+/// breakpoint, a tool result holding an image, tools of its own.
+fn agent_request() -> Value {
+    json!({
+        "model": "claude-opus-5-5",
+        "max_tokens": 1024,
+        "system": [
+            {"type": "text", "text": "Be brief.", "cache_control": {"type": "ephemeral"}},
+        ],
+        "messages": [
+            {"role": "user", "content": "What is in notes.txt?"},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "c2ln"},
+                {"type": "text", "text": "Reading it."},
+                {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"file_path": "notes.txt"}},
+                {"type": "tool_use", "id": "toolu_2", "name": "Shot", "input": {}},
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "hello\n"},
+                {"type": "tool_result", "tool_use_id": "toolu_2", "is_error": true, "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+                ]},
+            ]},
+        ],
+        "tools": [
+            {"name": "Read", "description": "Read a file", "input_schema": {"type": "object"},
+             "cache_control": {"type": "ephemeral"}},
+            {"type": "web_search_20260209", "name": "web_search"},
+        ],
+        "metadata": {"user_id": "u_1"},
+    })
+}
+
+#[test]
+fn an_agents_request_is_read_into_tethers_form_and_loses_nothing() {
+    use tether_models::anthropic::endpoint::decode_request;
+
+    let sent = agent_request();
+    let request = decode_request(&sent).expect("decode");
+    let kept = |block: Value| Block::Provider {
+        provider: "anthropic".into(),
+        block,
+    };
+
+    assert_eq!(request.model, "claude-opus-5-5");
+    // Its tools are its own, and stay where it put them.
+    assert!(request.tools.is_empty());
+    assert_eq!(request.params["tools"], sent["tools"]);
+    assert_eq!(request.params["metadata"], sent["metadata"]);
+    assert_eq!(request.params["max_tokens"], 1024);
+    assert!(request.params.get("messages").is_none());
+    assert!(request.params.get("system").is_none());
+
+    assert_eq!(request.messages.len(), 4);
+    // A block that is more than its text is kept whole.
+    assert_eq!(request.messages[0].role, Role::System);
+    assert_eq!(
+        request.messages[0].content,
+        vec![kept(sent["system"][0].clone())]
+    );
+    assert_eq!(
+        request.messages[1],
+        Message::text(Role::User, "What is in notes.txt?")
+    );
+    assert_eq!(
+        request.messages[2].content,
+        vec![
+            thinking(),
+            Block::Text {
+                text: "Reading it.".into()
+            },
+            Block::ToolUse {
+                id: "toolu_1".into(),
+                name: "Read".into(),
+                arguments: json!({"file_path": "notes.txt"}),
+            },
+            Block::ToolUse {
+                id: "toolu_2".into(),
+                name: "Shot".into(),
+                arguments: json!({}),
+            },
+        ]
+    );
+    assert_eq!(
+        request.messages[3].content,
+        vec![
+            Block::ToolResult {
+                id: "toolu_1".into(),
+                content: json!("hello\n"),
+                is_error: false,
+            },
+            // A result that is not plain text is not taken apart.
+            kept(sent["messages"][2]["content"][1].clone()),
+        ]
+    );
+
+    // Written back out by the adapter, it is the request the agent made,
+    // with the one message that was a bare string now a list of one block.
+    let mut expected = sent.clone();
+    expected["messages"][0]["content"] = json!([{"type": "text", "text": "What is in notes.txt?"}]);
+    assert_eq!(request_body(&request, false).expect("body"), expected);
+
+    // A system prompt given as a string is one text block.
+    let mut plain = sent.clone();
+    plain["system"] = json!("Be brief.");
+    let request = decode_request(&plain).expect("decode");
+    assert_eq!(
+        request.messages[0],
+        Message::text(Role::System, "Be brief.")
+    );
+
+    for bad in [
+        json!([]),
+        json!({"messages": []}),
+        json!({"model": "m"}),
+        json!({"model": "m", "messages": [{"role": "robot", "content": "hi"}]}),
+        json!({"model": "m", "messages": [{"role": "user", "content": 7}]}),
+        json!({"model": "m", "messages": [], "system": 7}),
+    ] {
+        assert!(
+            matches!(decode_request(&bad), Err(ModelError::Provider(_))),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_completion_is_written_as_the_api_would_have_sent_it() {
+    use tether_models::anthropic::endpoint::{response_body, response_events};
+
+    let completion = parse_message(&response()).expect("parse");
+    let message = response_body(&completion, "msg_tether_1", "asked-for");
+    assert_eq!(message["id"], "msg_tether_1");
+    assert_eq!(message["type"], "message");
+    assert_eq!(message["role"], "assistant");
+    // The model that answered, not the one asked for.
+    assert_eq!(message["model"], response()["model"]);
+    assert_eq!(message["content"], response()["content"]);
+    assert_eq!(message["stop_reason"], response()["stop_reason"]);
+    assert_eq!(message["usage"], response()["usage"]);
+    // Read back, it is the completion it was written from.
+    assert_eq!(parse_message(&message).expect("parse"), completion);
+
+    // As a stream it collapses to the same message, however it is cut up.
+    let events = String::from_utf8(response_events(&message)).expect("text");
+    for chunk_size in [1, 7, 4096] {
+        assert_eq!(collect(&events, chunk_size).expect("collect"), message);
+    }
+
+    // A scripted reply says neither which model nor why it stopped.
+    let scripted = tether_models::Completion::tool_use("call_1", "exec", json!({"argv": ["ls"]}));
+    let message = response_body(&scripted, "msg_tether_2", "asked-for");
+    assert_eq!(message["model"], "asked-for");
+    assert_eq!(message["stop_reason"], "tool_use");
+    let said = response_body(&tether_models::Completion::text("Done."), "m", "asked-for");
+    assert_eq!(said["stop_reason"], "end_turn");
+    let events = String::from_utf8(response_events(&said)).expect("text");
+    assert_eq!(collect(&events, 16).expect("collect"), said);
+}
+
+/// The status and headers of a response that was handed on.
+type Head = (u16, Vec<(String, String)>);
+
+/// Everything `forward` handed on, in order: each head, and the body.
+fn handed_on(
+    mut from: tokio::sync::mpsc::UnboundedReceiver<tether_models::Forwarded>,
+) -> (Vec<Head>, Vec<u8>) {
+    let (mut heads, mut body) = (Vec::new(), Vec::new());
+    while let Ok(piece) = from.try_recv() {
+        match piece {
+            tether_models::Forwarded::Head { status, headers } => heads.push((status, headers)),
+            tether_models::Forwarded::Body(bytes) => body.extend(bytes),
+        }
+    }
+    (heads, body)
+}
+
+fn forward_of(
+    body: &Value,
+    headers: &[(&str, &str)],
+) -> (
+    tether_models::Forward,
+    tokio::sync::mpsc::UnboundedReceiver<tether_models::Forwarded>,
+) {
+    let (to, from) = tokio::sync::mpsc::unbounded_channel();
+    let call = tether_models::Forward {
+        body: body.to_string().into_bytes(),
+        stream: body["stream"] == true,
+        query: Some("beta=true".into()),
+        headers: headers
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        to,
+    };
+    (call, from)
+}
+
+#[tokio::test]
+async fn a_forwarded_request_goes_out_as_the_agent_wrote_it_and_comes_back_unchanged() {
+    let (url, received) = serve(vec![(200, "text/event-stream", STREAM.to_owned())]);
+    let adapter = AnthropicAdapter::new("sk-real").base_url(url).beta("mine");
+    let mut body = agent_request();
+    body["stream"] = json!(true);
+    let (call, from) = forward_of(
+        &body,
+        &[
+            ("anthropic-version", "2023-06-01"),
+            ("anthropic-beta", "theirs-2026-01-01"),
+            ("x-stainless-lang", "python"),
+            ("user-agent", "an-agent/1.0"),
+        ],
+    );
+
+    let completion = adapter.forward(call).await.expect("forward");
+
+    let sent = received.recv().expect("request");
+    assert!(
+        sent.head
+            .starts_with("POST /v1/messages?beta=true HTTP/1.1"),
+        "{}",
+        sent.head
+    );
+    // The body is the agent's. Nothing was added, not even `max_tokens`.
+    assert_eq!(sent.body, body);
+    // The credentials are the adapter's; the version and betas the agent's.
+    assert_eq!(header(&sent.head, "x-api-key"), Some("sk-real"));
+    assert_eq!(header(&sent.head, "anthropic-version"), Some("2023-06-01"));
+    assert_eq!(
+        header(&sent.head, "anthropic-beta"),
+        Some("mine,theirs-2026-01-01")
+    );
+    assert_eq!(header(&sent.head, "x-stainless-lang"), None);
+    assert!(
+        header(&sent.head, "user-agent").is_some_and(|agent| agent.starts_with("tether/")),
+        "{}",
+        sent.head
+    );
+
+    // What came back was handed on as it was: one head, then every byte.
+    let (heads, bytes) = handed_on(from);
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].0, 200);
+    assert!(heads[0]
+        .1
+        .contains(&("content-type".to_owned(), "text/event-stream".to_owned())));
+    assert!(heads[0]
+        .1
+        .contains(&("request-id".to_owned(), "req_test_200".to_owned())));
+    assert!(heads[0].1.iter().all(|(name, _)| name != "content-length"));
+    assert_eq!(bytes, STREAM.as_bytes());
+
+    // And the trace gets the same completion a call through `complete` has.
+    assert!(completion.stream);
+    assert_eq!(completion.stop_reason.as_deref(), Some("tool_use"));
+    assert_eq!(
+        completion.provider_request_id.as_deref(),
+        Some("req_test_200")
+    );
+    assert_eq!(completion.raw.as_deref(), Some(STREAM.as_bytes()));
+    assert_eq!(
+        completion.message,
+        parse_message(&response()).expect("parse").message
+    );
+
+    // Not streamed, and with no version of its own: the pinned one goes.
+    let (url, received) = serve(vec![(200, "application/json", response().to_string())]);
+    let adapter = AnthropicAdapter::new("sk-real").base_url(url);
+    let (mut call, from) = forward_of(&agent_request(), &[]);
+    call.query = None;
+    let completion = adapter.forward(call).await.expect("forward");
+    let sent = received.recv().expect("request");
+    assert!(sent.head.starts_with("POST /v1/messages HTTP/1.1"));
+    assert_eq!(header(&sent.head, "anthropic-version"), Some(API_VERSION));
+    assert_eq!(header(&sent.head, "anthropic-beta"), None);
+    assert!(!completion.stream);
+    assert_eq!(completion.ttft_ms, None);
+    let (heads, bytes) = handed_on(from);
+    assert_eq!(heads.len(), 1);
+    assert_eq!(bytes, response().to_string().into_bytes());
+}
+
+#[tokio::test]
+async fn a_forwarded_request_is_retried_quietly_and_a_refusal_is_handed_on_whole() {
+    let fast = |url: String| {
+        AnthropicAdapter::new("sk-real")
+            .base_url(url)
+            .retries(1, Duration::from_millis(1))
+    };
+    let overloaded = || {
+        (
+            529,
+            "application/json",
+            error_body("overloaded_error", "Overloaded"),
+        )
+    };
+
+    // Overloaded once, then fine: the agent sees only the answer.
+    let (url, received) = serve(vec![
+        overloaded(),
+        (200, "application/json", response().to_string()),
+    ]);
+    let (call, from) = forward_of(&agent_request(), &[]);
+    fast(url).forward(call).await.expect("forward");
+    assert_eq!(received.iter().count(), 2);
+    let (heads, bytes) = handed_on(from);
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].0, 200);
+    assert_eq!(bytes, response().to_string().into_bytes());
+
+    // Rejected: the agent gets the provider's own status and body.
+    let rejected = error_body("invalid_request_error", "max_tokens: must be positive");
+    let (url, received) = serve(vec![(400, "application/json", rejected.clone())]);
+    let (call, from) = forward_of(&agent_request(), &[]);
+    let err = fast(url).forward(call).await.expect_err("must fail");
+    assert!(
+        matches!(&err, ModelError::Api { status: 400, kind, .. } if kind == "invalid_request_error"),
+        "{err}"
+    );
+    assert_eq!(received.iter().count(), 1);
+    let (heads, bytes) = handed_on(from);
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].0, 400);
+    assert_eq!(bytes, rejected.into_bytes());
+
+    // Still overloaded when the retries run out: the last answer is handed on.
+    let (url, received) = serve(vec![overloaded(), overloaded()]);
+    let (call, from) = forward_of(&agent_request(), &[]);
+    let err = fast(url).forward(call).await.expect_err("must fail");
+    assert!(matches!(err, ModelError::Api { status: 529, .. }), "{err}");
+    assert_eq!(received.iter().count(), 2);
+    let (heads, _) = handed_on(from);
+    assert_eq!(heads.iter().map(|head| head.0).collect::<Vec<_>>(), [529]);
+
+    // A stream this build cannot read still reaches the agent whole.
+    let unknown = STREAM.replace("signature_delta", "hologram_delta");
+    let (url, _received) = serve(vec![(200, "text/event-stream", unknown.clone())]);
+    let mut body = agent_request();
+    body["stream"] = json!(true);
+    let (call, from) = forward_of(&body, &[]);
+    let err = fast(url).forward(call).await.expect_err("must fail");
+    assert!(err.to_string().contains("hologram_delta"), "{err}");
+    assert_eq!(handed_on(from).1, unknown.into_bytes());
+}
+
 /// Makes one real, billed API call. Run it on purpose:
 /// `ANTHROPIC_API_KEY=... cargo test -p tether-models --test anthropic -- --ignored`
 #[tokio::test]

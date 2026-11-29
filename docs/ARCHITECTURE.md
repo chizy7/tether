@@ -790,11 +790,13 @@ recorded figure, and timestamps jump from the recording's to now.
 One gRPC service (`proto/tether.proto`) on a Unix socket; Python and
 TypeScript SDKs are thin clients. The agent replaces two call sites: its
 provider SDK call becomes `Complete`, its tool dispatch becomes `CallTool`.
-`tetherd` starts on demand and exits after its last run.
+`tetherd` starts on demand and exits after its last run. An agent that
+cannot replace its call sites is pointed at the daemon over HTTP instead;
+see "Model endpoint" below.
 
 | RPC | What it does |
 | --- | --- |
-| `CreateRun` | Starts a run: policy file, provider, sandbox, where the trace goes. Returns the run id, trace path and tool list |
+| `CreateRun` | Starts a run: policy file, provider, sandbox, where the trace goes. Returns the run id, trace path and tool list, and the HTTP endpoint's address with the run's token for it |
 | `Complete` | One model turn. Messages are a JSON list in Tether's form; the reply comes back as JSON to append unchanged |
 | `CallTool` | One tool call, through policy and the sandbox. A denied call comes back as a result with `is_error` |
 | `Finish` | The agent is done: records `run.finished` |
@@ -874,6 +876,123 @@ limit between calls needs a larger one.
 
 Limits today: the daemon has only the `process` sandbox, and an ask from a
 run with no rules waits its full timeout unless something calls `Answer`.
+
+### Model endpoint
+
+The SDKs ask an agent to change two call sites. Some agents cannot be
+changed that far: a framework such as the Claude Agent SDK runs its loop in
+its own program and makes its own model calls. For those the daemon is also
+an HTTP server on the loopback address that stands where the provider
+stands. The agent is given a base URL and a key, and nothing else about it
+changes.
+
+| Request | What it is |
+| --- | --- |
+| `POST /v1/messages` | A model call in the Anthropic Messages shape |
+| `POST /v1/chat/completions` | A model call in the OpenAI Chat Completions shape |
+| `POST /v1/tool_calls` | An agent with a tool hook asking before it runs one of its own tools |
+| `POST /v1/tool_results` | The same agent saying how the tool came out |
+
+Every run has a token, returned by `CreateRun` beside the endpoint's
+address. The token names the run and is the only credential: it goes where
+the provider's key would go (`x-api-key`, or `Authorization: Bearer`), or in
+`x-tether-run`. A request without a run's token gets a 401 and reaches
+nothing. The provider's real key is the daemon's, read from its environment
+as for any run, and is never given to the agent.
+
+A model request goes through the run loop like a `Complete` does:
+
+1. The body is read into Tether's form, so the trace records the request the
+   way it records every other: the system prompt and each message as a blob,
+   the rest of the body as `params`. The agent's tool definitions are its
+   own and stay in `params.tools`; `tools`, which names tools Tether listed,
+   is empty. A block or message with anything in it that Tether's form does
+   not carry (`cache_control`, an image) is kept whole as a `provider` block.
+2. `model.request`, then policy and the budgets. A refused request is never
+   sent, and the agent gets a 403 that says why.
+3. The request goes to the provider **as the agent wrote it**, byte for
+   byte, with the daemon's credentials. It is not written again from
+   Tether's form. For Anthropic the agent's `anthropic-version` and
+   `anthropic-beta` headers and its query string go with it, since the body
+   was written for them.
+4. The response comes back to the agent as the provider sent it, status,
+   body and all, a streamed one piece by piece as it arrives. The same
+   bytes are collapsed into the one `model.response` the trace keeps, with
+   the whole body as `raw`.
+
+A rate limit or a server error is retried by the daemon as for any model
+call, and the agent sees only the answer. An error the provider stands by
+is handed to the agent unchanged, and halts the run, as a provider error
+always does. The agent's own retries then get a 403.
+
+Each provider is spoken to in its own shape: a run whose provider is
+`anthropic` answers `/v1/messages` only, and `openai_compat`
+`/v1/chat/completions` only. Nothing translates one provider's request into
+another's. The scripted model (`fake`) has no shape of its own and answers
+both, with a response written out in the shape asked for. Other paths of a
+provider's API, such as token counting, are not served and get a 404.
+
+The tools such an agent runs are its own, in its own process, and Tether
+does not see them. That leaves two kinds of run:
+
+- **Model-only.** The trace holds the model calls and nothing else, and
+  says so: `run.created.data.model_only` is `true`. Policy and budgets apply
+  to model calls alone. This is what an agent with no tool hook gets.
+- **With a tool hook.** A framework that can call out before and after a
+  tool reports each one. Before: `POST /v1/tool_calls` with `{id, name,
+  arguments}`, answered `{"decision": "allow"}` or `{"decision": "deny",
+  "reason"}`. After, for a call that was allowed: `POST /v1/tool_results`
+  with `{id, content, is_error}`. The call is recorded as a tool of the
+  server `agent`, marked `external`, so a rule names it `agent.<tool>` or
+  takes the whole server with `server = "agent"`. `argv0` and `path` match
+  only an agent whose tools happen to take `argv` and `path`.
+
+A denied call is enforced by the agent's hook doing as it is told. Tether
+cannot stop a tool it does not run; it can refuse, record the refusal, and
+give the hook the reason. An `ask` holds the `tool_calls` request open until
+it is answered.
+
+Nothing is held while the agent runs its tool. The agent can ask about
+another tool, or make its next model request, before the first result is
+in, as agents that run tools side by side and agents that start sub-agents
+do. The result is then written when it arrives, in the step of its call
+(see `TRACE_FORMAT.md`).
+
+`tether run --endpoint [--tool-hook] [--provider <name>] -- <command>` does
+the whole setup: it creates the run, starts the command with
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` set to the endpoint and the
+token (`OPENAI_BASE_URL` and `OPENAI_API_KEY` for `openai_compat`), and
+finishes the run when the command exits, with `{"exit_code": n}` as its
+outcome. `TETHER_ENDPOINT`, `TETHER_RUN_TOKEN`, `TETHER_RUN` and
+`TETHER_TRACE` are set too, for a tool hook. With `--script` the replies
+come from the script and no key is needed.
+
+`tether replay` of such a trace needs no agent: it re-issues the recorded
+model requests, the recorded tool questions and the results the agent
+reported, in the order they were recorded, and writes a trace that is equal
+event for event. Policy is evaluated again, so a changed policy shows which
+of the agent's tools it would have refused. Running the agent itself again
+against a recording, with the endpoint answering from the trace, is not
+built.
+
+Limits today:
+
+- A run is halted when its agent makes no call for `idle_timeout_secs`
+  (600 by default). A tool the daemon cannot see is not a call, so an agent
+  that works for longer than that between model requests needs a larger
+  value, or 0.
+- A streamed OpenAI-shaped response carries token counts only if the agent
+  asked for them with `stream_options.include_usage`. Tether adds nothing to
+  the request, so without it the call is recorded with no usage and does not
+  count toward `max_tokens`.
+- The tool definitions are in `params` of every `model.request`, inline. A
+  long tool list makes a long trace, and a request whose `params` pass the
+  1 MB cap on one event fails.
+- Request headers are not in a trace, so the agent's beta headers are not
+  recorded.
+- A model-only run, or one whose tools were the agent's, cannot be carried
+  on live after a divergence or resumed: Tether has neither the agent nor
+  its tools.
 
 ## Crate graph
 

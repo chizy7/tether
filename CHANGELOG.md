@@ -6,6 +6,7 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ### Added
 
+- Tether as the model endpoint: `tetherd` now also serves HTTP on a loopback port, answering `POST /v1/messages` (Anthropic shape) and `POST /v1/chat/completions` (OpenAI shape), so an agent that makes its own model calls is recorded by changing its base URL and nothing else. The request goes to the provider as the agent wrote it and the response comes back as the provider sent it, streamed as it arrives; the trace keeps the call as it keeps any other. `tether run --endpoint -- <command>` creates the run and sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY` (or the `OPENAI_` pair) for the command, with a per-run token in place of the key, which stays with Tether. An agent with a tool hook reports its own tools at `POST /v1/tool_calls` and `POST /v1/tool_results` (`--tool-hook`), so policy decides on them as `agent.<tool>` and the trace holds their results; without one the run is marked `model_only: true` in `run.created`. `tether replay` replays both kinds with no key and no agent. (#78)
 - `tether eval --json`: the suite's results as one JSON report on standard output, for CI. Each task has its status, steps, cost, failed checks with their reasons, and where it first diverged from the recording; the report also has totals and the directory the new traces were written to. Exit codes are unchanged. (#64, thanks @brendanboyle87)
 - `CODE_OF_CONDUCT.md`: the Contributor Covenant 3.0, with where to report a problem.
 

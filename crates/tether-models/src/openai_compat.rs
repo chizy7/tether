@@ -33,8 +33,10 @@ use tether_types::{Price, Usage};
 
 use crate::http::{self, env, provider, Failed, Sse};
 use crate::{
-    Block, Completion, CompletionRequest, Message, ModelAdapter, ModelError, Pricing, Role,
+    Block, Completion, CompletionRequest, Forward, Message, ModelAdapter, ModelError, Pricing, Role,
 };
+
+pub mod endpoint;
 
 /// Name on [`Block::Provider`] blocks this adapter makes and accepts back,
 /// and the provider recorded in the trace.
@@ -114,14 +116,48 @@ impl OpenAiCompatAdapter {
     }
 
     fn request(&self, body: Vec<u8>) -> reqwest::RequestBuilder {
+        self.request_to(body, None)
+    }
+
+    fn request_to(&self, body: Vec<u8>, query: Option<&str>) -> reqwest::RequestBuilder {
+        let mut url = format!("{}/chat/completions", self.base_url);
+        if let Some(query) = query.filter(|query| !query.is_empty()) {
+            url.push('?');
+            url.push_str(query);
+        }
         let mut request = self
             .http
-            .post(format!("{}/chat/completions", self.base_url))
+            .post(url)
             .header("content-type", "application/json");
         if let Some(key) = &self.api_key {
             request = request.bearer_auth(key);
         }
         request.body(body)
+    }
+
+    /// Send a request body the agent wrote, as it is, and hand the response
+    /// to `call.to` as it arrives. The completion returned is that response
+    /// collapsed, with the whole body as its `raw`.
+    ///
+    /// The credentials are this adapter's and none of the agent's headers go
+    /// on. Nothing is added to the body either, so a streamed response has
+    /// token counts only if the agent asked for them with
+    /// `stream_options.include_usage`. Retries are as for
+    /// [`ModelAdapter::complete`].
+    pub async fn forward(&self, call: Forward) -> Result<Completion, ModelError> {
+        let wire = http::Wire {
+            max_retries: self.max_retries,
+            retry_delay: self.retry_delay,
+            id_header: "x-request-id",
+            api_error,
+            parse: parse_response,
+        };
+        http::forward::<StreamCollector>(
+            wire,
+            || self.request_to(call.body.clone(), call.query.as_deref()),
+            &call,
+        )
+        .await
     }
 
     async fn attempt(&self, body: &[u8], started: Instant) -> Result<Completion, Failed> {
@@ -269,7 +305,10 @@ fn messages_to_api(message: &Message) -> Vec<Value> {
                 out.push(json!({"role": "tool", "tool_call_id": id, "content": text}));
             }
             Block::Provider { provider, block } if provider == PROVIDER => {
-                if let Some(text) = block["refusal"].as_str() {
+                if block.get("role").is_some() {
+                    // A whole message kept as the agent sent it.
+                    out.push(block.clone());
+                } else if let Some(text) = block["refusal"].as_str() {
                     refusal = Some(text);
                 }
             }
@@ -540,5 +579,19 @@ impl StreamCollector {
             }]),
         );
         Ok(Value::Object(self.head))
+    }
+}
+
+impl http::Collect for StreamCollector {
+    fn feed(&mut self, chunk: &[u8]) -> Result<(), ModelError> {
+        StreamCollector::feed(self, chunk)
+    }
+
+    fn saw_content(&self) -> bool {
+        StreamCollector::saw_content(self)
+    }
+
+    fn finish(self) -> Result<Value, ModelError> {
+        StreamCollector::finish(self)
     }
 }

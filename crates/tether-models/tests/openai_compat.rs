@@ -546,3 +546,199 @@ async fn a_rate_limit_is_retried_and_a_bad_request_is_not() {
     );
     assert_eq!(received.iter().count(), 1);
 }
+
+/// A request as an agent's own SDK writes it.
+fn agent_request() -> Value {
+    json!({
+        "model": "local-model",
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": "Be brief."},
+            {"role": "developer", "content": "Answer in English."},
+            {"role": "user", "content": [
+                {"type": "text", "text": "What is this?"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+            ]},
+            {"role": "assistant", "content": null, "tool_calls": [
+                {"id": "call_1", "type": "function",
+                 "function": {"name": "read_file", "arguments": "{\"path\": \"notes.txt\"}"}},
+            ]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "hello\n"},
+            {"role": "assistant", "content": "It says hello."},
+            {"role": "user", "name": "sam", "content": "Thanks."},
+        ],
+        "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object"}}}],
+    })
+}
+
+#[test]
+fn an_agents_request_is_read_into_tethers_form_and_loses_nothing() {
+    use tether_models::openai_compat::endpoint::decode_request;
+
+    let sent = agent_request();
+    let request = decode_request(&sent).expect("decode");
+    let kept = |message: usize| {
+        vec![Block::Provider {
+            provider: "openai_compat".into(),
+            block: sent["messages"][message].clone(),
+        }]
+    };
+
+    assert_eq!(request.model, "local-model");
+    assert!(request.tools.is_empty());
+    assert_eq!(
+        request.params,
+        json!({"temperature": 0, "tools": sent["tools"]})
+    );
+
+    let roles: Vec<Role> = request.messages.iter().map(|m| m.role).collect();
+    assert_eq!(
+        roles,
+        [
+            Role::System,
+            Role::System,
+            Role::User,
+            Role::Assistant,
+            Role::Tool,
+            Role::Assistant,
+            Role::User
+        ]
+    );
+    assert_eq!(
+        request.messages[0],
+        Message::text(Role::System, "Be brief.")
+    );
+    // A role, parts or a field this build does not model: kept whole.
+    assert_eq!(request.messages[1].content, kept(1));
+    assert_eq!(request.messages[2].content, kept(2));
+    assert_eq!(request.messages[6].content, kept(6));
+    assert_eq!(
+        request.messages[3].content,
+        vec![Block::ToolUse {
+            id: "call_1".into(),
+            name: "read_file".into(),
+            arguments: json!({"path": "notes.txt"}),
+        }]
+    );
+    assert_eq!(
+        request.messages[4].content,
+        vec![Block::ToolResult {
+            id: "call_1".into(),
+            content: json!("hello\n"),
+            is_error: false,
+        }]
+    );
+    assert_eq!(
+        request.messages[5],
+        Message::text(Role::Assistant, "It says hello.")
+    );
+
+    // Written back out by the adapter it is the same conversation: the
+    // messages kept whole go back whole, and the tool call's arguments are
+    // the same JSON, written without the agent's spacing.
+    let mut expected = sent.clone();
+    expected["messages"][3]["tool_calls"][0]["function"]["arguments"] =
+        json!("{\"path\":\"notes.txt\"}");
+    assert_eq!(request_body(&request, false).expect("body"), expected);
+
+    // Arguments that are not a JSON object leave the message as it came.
+    let mut odd = sent.clone();
+    odd["messages"][3]["tool_calls"][0]["function"]["arguments"] = json!("{\"path\": ");
+    let request = decode_request(&odd).expect("decode");
+    assert_eq!(
+        request.messages[3].content,
+        vec![Block::Provider {
+            provider: "openai_compat".into(),
+            block: odd["messages"][3].clone(),
+        }]
+    );
+
+    for bad in [json!("x"), json!({"messages": []}), json!({"model": "m"})] {
+        assert!(
+            matches!(decode_request(&bad), Err(ModelError::Provider(_))),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn a_completion_is_written_as_the_server_would_have_sent_it() {
+    use tether_models::openai_compat::endpoint::{response_body, response_events};
+
+    let completion = parse_response(&response()).expect("parse");
+    let body = response_body(&completion, "chatcmpl-tether-1", "asked-for");
+    assert_eq!(body["id"], "chatcmpl-tether-1");
+    assert_eq!(body["object"], "chat.completion");
+    assert_eq!(body["model"], response()["model"]);
+    assert_eq!(body["choices"][0]["finish_reason"], "tool_calls");
+    // Read back, it is the completion it was written from.
+    assert_eq!(parse_response(&body).expect("parse"), completion);
+
+    // As a stream it collapses to the same body, however it is cut up.
+    let events = String::from_utf8(response_events(&body, true)).expect("text");
+    assert!(events.ends_with("data: [DONE]\n\n"));
+    for chunk_size in [1, 7, 4096] {
+        assert_eq!(collect(&events, chunk_size).expect("collect"), body);
+    }
+    // Token counts are in the stream only for a request that asked for them.
+    let events = String::from_utf8(response_events(&body, false)).expect("text");
+    assert!(collect(&events, 64)
+        .expect("collect")
+        .get("usage")
+        .is_none());
+
+    let said = response_body(&tether_models::Completion::text("Done."), "c", "asked-for");
+    assert_eq!(said["model"], "asked-for");
+    assert_eq!(said["choices"][0]["message"]["content"], "Done.");
+    assert_eq!(said["choices"][0]["finish_reason"], "stop");
+}
+
+#[tokio::test]
+async fn a_forwarded_request_goes_out_as_the_agent_wrote_it_and_comes_back_unchanged() {
+    use tether_models::{Forward, Forwarded};
+
+    let (url, received) = serve(vec![(200, "text/event-stream", STREAM.to_owned())]);
+    let adapter = OpenAiCompatAdapter::new(url).api_key("sk-real");
+    let mut body = agent_request();
+    body["stream"] = json!(true);
+    let (to, mut from) = tokio::sync::mpsc::unbounded_channel();
+    let call = Forward {
+        body: body.to_string().into_bytes(),
+        stream: true,
+        query: None,
+        headers: vec![("openai-organization".into(), "org_theirs".into())],
+        to,
+    };
+
+    let completion = adapter.forward(call).await.expect("forward");
+
+    let sent = received.recv().expect("request");
+    assert!(
+        sent.head.starts_with("POST /v1/chat/completions HTTP/1.1"),
+        "{}",
+        sent.head
+    );
+    // The body is the agent's: no `stream_options` was added to it.
+    assert_eq!(sent.body, body);
+    assert_eq!(header(&sent.head, "authorization"), Some("Bearer sk-real"));
+    assert_eq!(header(&sent.head, "openai-organization"), None);
+
+    let mut heads = Vec::new();
+    let mut bytes = Vec::new();
+    while let Ok(piece) = from.try_recv() {
+        match piece {
+            Forwarded::Head { status, .. } => heads.push(status),
+            Forwarded::Body(piece) => bytes.extend(piece),
+        }
+    }
+    assert_eq!(heads, [200]);
+    assert_eq!(bytes, STREAM.as_bytes());
+
+    assert!(completion.stream);
+    assert_eq!(completion.raw.as_deref(), Some(STREAM.as_bytes()));
+    assert_eq!(
+        completion.message,
+        parse_response(&response()).expect("parse").message
+    );
+    assert_eq!(completion.usage.output_tokens, 57);
+}

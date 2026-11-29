@@ -18,11 +18,13 @@ use tether_mcp::sandbox_server::{SandboxServer, SERVER};
 use tether_mcp::McpClient;
 use tether_models::anthropic::AnthropicAdapter;
 use tether_models::fake::FakeAdapter;
-use tether_models::{Block, Completion, CompletionRequest, Message, ModelAdapter, ToolDef};
+use tether_models::{
+    Block, Completion, CompletionRequest, Forward, Message, ModelAdapter, ModelError, ToolDef,
+};
 use tether_policy::{KillSwitch, RulePolicy};
 use tether_sandbox::process::ProcessSandbox;
 use tether_sandbox::{Sandbox, SandboxSpec};
-use tether_types::{Payload, RunId, RunState};
+use tether_types::{Payload, Price, RunId, RunState, Usage};
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -30,7 +32,7 @@ use tonic::{Request, Response, Status};
 use crate::proto;
 use crate::proto::tether_server::Tether;
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -91,9 +93,101 @@ impl Answerer for Asks {
     }
 }
 
-struct Entry {
+/// The provider a run's model calls go to.
+enum Provider {
+    Anthropic(AnthropicAdapter),
+    #[cfg(feature = "openai_compat")]
+    OpenAi(tether_models::openai_compat::OpenAiCompatAdapter),
+    /// The scripted model, which answers whatever it is asked.
+    Scripted(FakeAdapter),
+}
+
+/// The API shapes the HTTP endpoint speaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// `POST /v1/messages`.
+    Anthropic,
+    /// `POST /v1/chat/completions`.
+    #[cfg(feature = "openai_compat")]
+    OpenAi,
+}
+
+/// A run's model adapter: its provider, plus one more way to reach it.
+///
+/// A request that came in over the HTTP endpoint is already written in the
+/// provider's shape. The endpoint leaves it here with [`Upstream::carry`]
+/// just before it asks the run for the completion, and it then goes out as
+/// the agent wrote it instead of being written again from Tether's form.
+/// The run loop sees one adapter either way, and policy has decided before
+/// either is sent.
+pub(crate) struct Upstream {
+    provider: Provider,
+    carried: Mutex<Option<Forward>>,
+}
+
+impl Upstream {
+    fn new(provider: Provider) -> Arc<Self> {
+        Arc::new(Self {
+            provider,
+            carried: Mutex::default(),
+        })
+    }
+
+    fn adapter(&self) -> &dyn ModelAdapter {
+        match &self.provider {
+            Provider::Anthropic(adapter) => adapter,
+            #[cfg(feature = "openai_compat")]
+            Provider::OpenAi(adapter) => adapter,
+            Provider::Scripted(adapter) => adapter,
+        }
+    }
+
+    /// The one shape this run's provider is spoken to in. `None` for the
+    /// scripted model, which has no shape and is answered for in either.
+    pub(crate) fn shape(&self) -> Option<Shape> {
+        match &self.provider {
+            Provider::Anthropic(_) => Some(Shape::Anthropic),
+            #[cfg(feature = "openai_compat")]
+            Provider::OpenAi(_) => Some(Shape::OpenAi),
+            Provider::Scripted(_) => None,
+        }
+    }
+
+    /// Leave a request to be sent as it is by the next completion, or take
+    /// back one that was not sent. Only while holding the run.
+    pub(crate) fn carry(&self, request: Option<Forward>) {
+        *lock(&self.carried) = request;
+    }
+}
+
+#[async_trait]
+impl ModelAdapter for Upstream {
+    fn id(&self) -> &str {
+        self.adapter().id()
+    }
+
+    async fn complete(&self, req: CompletionRequest) -> Result<Completion, ModelError> {
+        let carried = lock(&self.carried).take();
+        match (&self.provider, carried) {
+            (Provider::Anthropic(adapter), Some(request)) => adapter.forward(request).await,
+            #[cfg(feature = "openai_compat")]
+            (Provider::OpenAi(adapter), Some(request)) => adapter.forward(request).await,
+            _ => self.adapter().complete(req).await,
+        }
+    }
+
+    fn price(&self, model: &str, usage: &Usage) -> Option<Price> {
+        self.adapter().price(model, usage)
+    }
+}
+
+pub(crate) struct Entry {
+    pub(crate) run_id: String,
     /// `None` once the run has finished. One call at a time per run.
-    run: tokio::sync::Mutex<Option<Run>>,
+    pub(crate) run: tokio::sync::Mutex<Option<Run>>,
+    pub(crate) upstream: Arc<Upstream>,
+    /// The agent runs its own tools and reports none of them.
+    pub(crate) model_only: bool,
     trace: PathBuf,
     kill: KillSwitch,
     asks: Arc<Asks>,
@@ -108,13 +202,13 @@ struct Entry {
 impl Entry {
     /// Note a call on the run now, and again when the returned guard is
     /// dropped: a long model call or tool call is not idleness.
-    fn touch(self: &Arc<Self>) -> Touch {
+    pub(crate) fn touch(self: &Arc<Self>) -> Touch {
         *lock(&self.last_call) = Instant::now();
         Touch(Arc::clone(self))
     }
 }
 
-struct Touch(Arc<Entry>);
+pub(crate) struct Touch(Arc<Entry>);
 
 impl Drop for Touch {
     fn drop(&mut self) {
@@ -124,8 +218,21 @@ impl Drop for Touch {
 
 struct Inner {
     runs: Mutex<HashMap<String, Arc<Entry>>>,
+    /// The run each endpoint token names.
+    tokens: Mutex<HashMap<String, Arc<Entry>>>,
+    /// Where the HTTP endpoint listens, if it does: `http://127.0.0.1:<port>`.
+    endpoint: Option<String>,
     activity: Activity,
     next_run: AtomicU64,
+}
+
+/// A token for one run: 128 bits from the system, in hex.
+fn new_token() -> Result<String, Status> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| Status::internal(format!("no randomness for the run's token: {e}")))?;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("tether-{hex}"))
 }
 
 #[derive(Clone)]
@@ -155,6 +262,7 @@ fn run_error(e: RunError) -> Status {
         RunError::Halted { .. } | RunError::NotRunning(_) | RunError::Model(_) => {
             Status::failed_precondition(e.to_string())
         }
+        RunError::NoSuchCall(_) => Status::not_found(e.to_string()),
         RunError::Tools(_) => Status::unavailable(e.to_string()),
         RunError::Trace(_) => Status::internal(e.to_string()),
     }
@@ -203,10 +311,14 @@ impl Inner {
 }
 
 impl Daemon {
-    pub(crate) fn new() -> Self {
+    /// A daemon with no runs. `endpoint` is where its HTTP endpoint
+    /// listens, for telling the runs it creates.
+    pub(crate) fn new(endpoint: Option<String>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 runs: Mutex::default(),
+                tokens: Mutex::default(),
+                endpoint,
                 activity: Activity {
                     busy: AtomicUsize::new(0),
                     idle_since: Mutex::new(Instant::now()),
@@ -237,6 +349,11 @@ impl Daemon {
             .ok_or_else(|| Status::not_found(format!("no such run: {run_id}")))
     }
 
+    /// The run an endpoint token names.
+    pub(crate) fn entry_for(&self, token: &str) -> Option<Arc<Entry>> {
+        lock(&self.inner.tokens).get(token).cloned()
+    }
+
     /// Note that a run is over, once.
     fn ended(&self, entry: &Entry) {
         if entry.in_progress.swap(false, Ordering::SeqCst) {
@@ -244,17 +361,27 @@ impl Daemon {
         }
     }
 
-    /// Turn a failed call into a status, noting the run's end if it halted.
-    fn failed(&self, entry: &Entry, run: &Run, e: RunError) -> Status {
+    /// Note the run's end if a failed call left it halted.
+    pub(crate) fn settle(&self, entry: &Entry, run: &Run, e: &RunError) {
         // A run whose trace cannot be written is over as well: nothing more
         // can be recorded, so nothing more will be done.
         if run.state() != RunState::Running || matches!(e, RunError::Trace(_)) {
             self.ended(entry);
         }
+    }
+
+    /// Turn a failed call into a status, noting the run's end if it halted.
+    fn failed(&self, entry: &Entry, run: &Run, e: RunError) -> Status {
+        self.settle(entry, run, &e);
         run_error(e)
     }
 
-    fn model(req: &proto::CreateRunRequest) -> Result<Arc<dyn ModelAdapter>, Status> {
+    fn model(req: &proto::CreateRunRequest) -> Result<Arc<Upstream>, Status> {
+        let provider = Self::provider(req)?;
+        Ok(Upstream::new(provider))
+    }
+
+    fn provider(req: &proto::CreateRunRequest) -> Result<Provider, Status> {
         match req.provider.as_str() {
             "" | "anthropic" => {
                 let mut adapter = AnthropicAdapter::from_env()
@@ -262,13 +389,13 @@ impl Daemon {
                 for beta in &req.betas {
                     adapter = adapter.beta(beta);
                 }
-                Ok(Arc::new(adapter))
+                Ok(Provider::Anthropic(adapter))
             }
             #[cfg(feature = "openai_compat")]
             "openai_compat" => {
                 let adapter = tether_models::openai_compat::OpenAiCompatAdapter::from_env()
                     .map_err(|e| Status::failed_precondition(e.to_string()))?;
-                Ok(Arc::new(adapter))
+                Ok(Provider::OpenAi(adapter))
             }
             "fake" => {
                 let text = std::fs::read_to_string(&req.script_path)
@@ -276,7 +403,7 @@ impl Daemon {
                 let script: Value = json("script", &text)?;
                 let replies: Vec<Vec<Block>> = serde_json::from_value(script["replies"].clone())
                     .map_err(|e| invalid("script replies", e))?;
-                Ok(Arc::new(FakeAdapter::new(
+                Ok(Provider::Scripted(FakeAdapter::new(
                     replies.into_iter().map(Completion::new),
                 )))
             }
@@ -354,7 +481,7 @@ impl Tether for Daemon {
             .await
             .map_err(|e| Status::failed_precondition(format!("connecting MCP servers: {e}")))?;
         let deps = RunDeps {
-            model,
+            model: model.clone(),
             tools: Arc::new(registry),
             policy: Arc::new(policy),
             sandbox: Some(SandboxRef { sandbox, handle }),
@@ -369,6 +496,7 @@ impl Tether for Daemon {
             } else {
                 req.agent
             },
+            model_only: req.model_only,
             ..RunConfig::new(RunId(run_id.clone()), &trace)
         };
         let run = Run::start(config, deps).await.map_err(run_error)?;
@@ -383,8 +511,12 @@ impl Tether for Daemon {
                 input_schema_json: tool.input_schema.to_string(),
             })
             .collect();
+        let token = new_token()?;
         let entry = Arc::new(Entry {
+            run_id: run_id.clone(),
             run: tokio::sync::Mutex::new(Some(run)),
+            upstream: model,
+            model_only: req.model_only,
             trace: trace.clone(),
             kill,
             asks,
@@ -394,11 +526,14 @@ impl Tether for Daemon {
         });
         // The run now holds the activity this call began.
         starting.1 = false;
-        lock(&self.inner.runs).insert(run_id.clone(), entry);
+        lock(&self.inner.runs).insert(run_id.clone(), entry.clone());
+        lock(&self.inner.tokens).insert(token.clone(), entry);
         Ok(Response::new(proto::Run {
             run_id,
             trace_path: trace.to_string_lossy().into_owned(),
             tools,
+            endpoint: self.inner.endpoint.clone().unwrap_or_default(),
+            token,
         }))
     }
 

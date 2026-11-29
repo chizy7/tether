@@ -59,10 +59,18 @@ enum Cmd {
     /// says `ask`. With a command after `--`, the agent is that program: the
     /// daemon is started if it is not running and the program is told where
     /// to find it, in TETHER_SOCKET, TETHER_DIR and TETHER_POLICY.
+    ///
+    /// With `--endpoint` the program need not know Tether at all: a run is
+    /// created for it, and it is given Tether as its model provider, in
+    /// ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY (or the OPENAI_ pair). Every
+    /// model call it makes is then recorded on its way to the real provider,
+    /// whose key stays with Tether.
     Run {
         /// JSON script: `{"task": "...", "replies": [[<content block>, ...], ...]}`,
-        /// one list of blocks per model turn.
-        #[arg(long, conflicts_with = "command")]
+        /// one list of blocks per model turn. With `--endpoint` and a
+        /// command, the replies stand in for the provider and there is no
+        /// task.
+        #[arg(long)]
         script: Option<PathBuf>,
         /// Policy file. Without one there are no rules, so every call asks.
         #[arg(long)]
@@ -70,6 +78,21 @@ enum Cmd {
         /// Where the trace and the sandbox workspace go.
         #[arg(long, default_value = ".tether")]
         dir: PathBuf,
+        /// Create a run for the command and point it at Tether as its model
+        /// provider, by the environment variables its provider's SDK reads.
+        #[arg(long, requires = "command")]
+        endpoint: bool,
+        /// With `--endpoint`: the provider the command's requests go on to,
+        /// `anthropic` or `openai_compat`. Its key is read from this
+        /// command's environment and is not passed to the command.
+        #[arg(long, requires = "endpoint", default_value = "anthropic")]
+        provider: String,
+        /// With `--endpoint`: the command reports the tools it runs, asking
+        /// at POST /v1/tool_calls before each and reporting at POST
+        /// /v1/tool_results after, so policy decides on them and the trace
+        /// holds them. Without this the run is model-only.
+        #[arg(long, requires = "endpoint")]
+        tool_hook: bool,
         /// The agent program and its arguments.
         #[arg(last = true)]
         command: Vec<String>,
@@ -81,6 +104,9 @@ enum Cmd {
         socket: PathBuf,
         #[arg(long, default_value_t = tetherd::DEFAULT_IDLE.as_secs())]
         idle_secs: u64,
+        /// The loopback port of the HTTP endpoint. 0 takes any free port.
+        #[arg(long, default_value_t = 0)]
+        http_port: u16,
     },
     /// Re-run a recorded trace, answering it from the recording: no network
     /// and no cost. Policy is evaluated again, so `--policy` shows what a
@@ -245,20 +271,43 @@ async fn main() -> anyhow::Result<()> {
             script: Some(script),
             policy,
             dir,
+            endpoint: false,
+            command,
             ..
-        } => run::run(&script, policy.as_deref(), &dir).await,
+        } => {
+            if !command.is_empty() {
+                anyhow::bail!(
+                    "--script plays the agent itself, so it takes no command. \
+                     Add --endpoint to run the command with the script as its model"
+                );
+            }
+            run::run(&script, policy.as_deref(), &dir).await
+        }
         Cmd::Run {
-            script: None,
+            script,
             policy,
             dir,
+            endpoint,
+            provider,
+            tool_hook,
             command,
         } => {
-            let status = run::run_command(&command, policy.as_deref(), &dir).await?;
+            let endpoint = endpoint.then_some(run::Endpoint {
+                provider,
+                script,
+                tool_hook,
+            });
+            let status = run::run_command(&command, policy.as_deref(), &dir, endpoint).await?;
             // The agent's exit status is this command's.
             std::process::exit(status)
         }
-        Cmd::Daemon { socket, idle_secs } => {
-            tetherd::serve(&socket, std::time::Duration::from_secs(idle_secs)).await
+        Cmd::Daemon {
+            socket,
+            idle_secs,
+            http_port,
+        } => {
+            let idle = std::time::Duration::from_secs(idle_secs);
+            tetherd::serve_on(&socket, idle, http_port).await
         }
         Cmd::Tools { policy, json } => run::tools(policy.as_deref(), json).await,
         Cmd::Inspect { run } => pack::open(&run).and_then(|trace| inspect(trace.path())),

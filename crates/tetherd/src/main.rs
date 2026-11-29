@@ -9,7 +9,7 @@ use clap::Parser;
 #[command(
     name = "tetherd",
     version,
-    about = "The Tether daemon: gRPC on a Unix socket."
+    about = "The Tether daemon: gRPC on a Unix socket, and a model endpoint over HTTP on the loopback address."
 )]
 struct Args {
     /// The Unix socket to listen on. Default: `$TETHER_SOCKET`, else
@@ -19,6 +19,10 @@ struct Args {
     /// Exit after this many seconds with no run in progress.
     #[arg(long, default_value_t = tetherd::DEFAULT_IDLE.as_secs())]
     idle_secs: u64,
+    /// The loopback port of the HTTP endpoint agents are pointed at in
+    /// place of their provider. 0 takes any free port.
+    #[arg(long, default_value_t = 0)]
+    http_port: u16,
 }
 
 #[tokio::main]
@@ -35,5 +39,5 @@ async fn main() -> anyhow::Result<()> {
         .socket
         .or_else(|| std::env::var_os("TETHER_SOCKET").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(tetherd::DEFAULT_SOCKET));
-    tetherd::serve(&socket, Duration::from_secs(args.idle_secs)).await
+    tetherd::serve_on(&socket, Duration::from_secs(args.idle_secs), args.http_port).await
 }

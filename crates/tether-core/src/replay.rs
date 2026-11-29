@@ -188,6 +188,12 @@ impl Recording {
             .collect()
     }
 
+    /// Whether the run was model-only: its agent ran its own tools and
+    /// reported none of them.
+    pub fn model_only(&self) -> bool {
+        self.created()["model_only"].as_bool().unwrap_or(false)
+    }
+
     /// How often the run wrote checkpoints: the step of its first one, or 0
     /// if it wrote none.
     pub fn checkpoint_every(&self) -> u64 {
@@ -328,42 +334,54 @@ impl Recording {
         (decision.map(|d| d.0), decision.and_then(|d| d.1), answer)
     }
 
+    /// Whether the tool call recorded at `seq` ran: it was allowed, or
+    /// asked about and answered yes.
+    pub fn ran(&self, seq: u64) -> bool {
+        let (decision, _, answer) = self.decision_on(seq);
+        match decision {
+            Some(Decision::Allow) => true,
+            Some(Decision::Ask { .. }) => answer.is_some_and(|(allow, _)| allow),
+            _ => false,
+        }
+    }
+
+    /// A recorded result with its content in full, read back from the blob
+    /// store if it had spilled there.
+    pub fn whole(&self, result: &ToolResult) -> Result<ToolResult, ReplayError> {
+        Ok(ToolResult {
+            content: match &result.content {
+                Payload::Blob { blob, .. } => {
+                    let bytes = self.blobs.get(blob)?;
+                    Payload::Inline(
+                        serde_json::from_slice(&bytes).map_err(|e| {
+                            invalid(format!("blob {blob} is not a tool result: {e}"))
+                        })?,
+                    )
+                }
+                inline => inline.clone(),
+            },
+            ..result.clone()
+        })
+    }
+
     fn tool_calls(&self) -> Result<Vec<ToolCallRecord>, ReplayError> {
         let mut calls = Vec::new();
         for event in &self.events {
             let EventType::ToolCall(call) = &event.body else {
                 continue;
             };
-            let (decision, _, answer) = self.decision_on(event.seq);
-            let dispatched = match decision {
-                Some(Decision::Allow) => true,
-                Some(Decision::Ask { .. }) => answer.is_some_and(|(allow, _)| allow),
-                _ => false,
-            };
             let result = self.answer_to(event.seq, |e| match &e.body {
                 EventType::ToolResult(r) if e.parent == Some(event.seq) => Some(r),
                 _ => None,
             });
             let result = match result {
-                Some(result) => Some(ToolResult {
-                    // A spilled result goes back to the agent whole.
-                    content: match &result.content {
-                        Payload::Blob { blob, .. } => {
-                            let bytes = self.blobs.get(blob)?;
-                            Payload::Inline(serde_json::from_slice(&bytes).map_err(|e| {
-                                invalid(format!("blob {blob} is not a tool result: {e}"))
-                            })?)
-                        }
-                        inline => inline.clone(),
-                    },
-                    ..result.clone()
-                }),
+                Some(result) => Some(self.whole(result)?),
                 None => None,
             };
             calls.push(ToolCallRecord {
                 seq: event.seq,
                 call: call.clone(),
-                dispatched,
+                dispatched: self.ran(event.seq),
                 result,
                 used: false,
             });
