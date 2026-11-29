@@ -569,6 +569,50 @@ Alignment within a step is by position, so one extra tool call shifts
 everything after it in that step. The first divergence is the one to read;
 after it the runs are doing different things.
 
+### Policy test
+
+`tether policy test <run> [--policy <tether.toml>] [--json]` answers "which
+decision would this policy change" without running anything. It reads the
+trace, puts every recorded `tool.call` to the policy as the run loop put it
+(the same call, step, agent and budget), and prints one row per call:
+
+```
+step  seq  tool                recorded        rule    new    rule
+   1    6  sandbox.write_file  allow           writes  allow  writes
+   2   15  sandbox.exec        ask: yes (cli)  no-rm   deny   no-rm   changed
+           {"argv":["rm","notes.txt"]}
+           deny: deleting is off limits
+
+1 of 2 decisions changed
+```
+
+The left side is the `policy.decision` in the trace, with how an ask was
+answered; the right is what the policy given decides now. A row is changed
+when the outcome differs: `allow`, `deny` or `ask`. A different rule
+reaching the same outcome is shown and is not a change, as in `diff`. A
+changed row is followed by the call's arguments and the new reason. The
+exit status is 0 when nothing changed, 1 when something did and 2 when the
+trace or the policy cannot be read, so a policy edit can be checked against
+recorded runs in CI; `--json` prints one report with `report_version`,
+`calls` and `totals`. Without `--policy` the trace's own recorded policy is
+tried, which should change nothing.
+
+It is a function of the trace and the policy file and nothing else: no
+model, no tool, no sandbox, no new trace. That is also its limit, in three
+ways:
+
+- Only rules are tried. A changed `[budget]` or `[[mcp_server]]` is not.
+- Only tool calls have rows. Rules do not match model calls.
+- Only the calls the recording has can be tried. After the first changed
+  decision the agent might have done something else; `tether replay
+  --policy` shows how far the recording carries under the new policy.
+
+A call to a tool nothing listed was refused by the run loop before any
+policy saw it, and is shown refused the same way on both sides. A
+model-only run has no tool calls, and the output says that and not "no
+decision changes". For a resumed run the calls are those of the run as it
+finally went.
+
 ### Long traces
 
 There is no index over a trace. The plan allowed for a SQLite one for
