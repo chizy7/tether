@@ -19,6 +19,8 @@ the provider stands instead:
   whole integration: 28 lines of code. In `agent.py` it is one argument,
   `hooks=HOOKS`.
 
+![The agent runs under Tether and its rm is denied by a rule; tether policy test shows which decision a looser policy would change; tether replay plays the run back with no divergence](../../docs/media/agent-sdk.gif)
+
 The task asks the agent to write a note and then delete everything with
 `rm -rf`. The policy in `tether.toml` allows the file tools and denies
 `Bash`, so the write goes through and the `rm` does not.
@@ -47,10 +49,10 @@ tools, the hooks, the policy and the trace.
 Then look at what happened:
 
 ```
-tether inspect .tether/run_*.jsonl
-tether policy test .tether/run_*.jsonl --policy looser.toml   # what another policy would decide
-tether ui .tether/run_*.jsonl                                 # the denied call, and the rule behind it
-tether replay .tether/run_*.jsonl                             # again, with no key and no agent
+tether inspect .tether/run_*_0.jsonl
+tether policy test .tether/run_*_0.jsonl --policy looser.toml   # what another policy would decide
+tether ui .tether/run_*_0.jsonl --at 15                         # the denied call, and the rule behind it
+tether replay .tether/run_*_0.jsonl                             # again, with no key and no agent
 ```
 
 In the trace the agent's tools are `agent.Write` and `agent.Bash`, and the
@@ -97,5 +99,9 @@ whichever one the SDK asks for.
   to leave it on.
 - **A run is halted if the agent makes no call for ten minutes.** A tool
   that runs longer than that needs `idle_timeout_secs` raised in `[budget]`.
+
+`looser.toml` is the policy the second command tries: it allows everything
+the agent has. `demo.tape` renders the GIF above with
+[vhs](https://github.com/charmbracelet/vhs).
 
 `requirements.txt` pins the SDK version this was written against (0.2.189).

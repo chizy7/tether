@@ -1,0 +1,11 @@
+# A looser policy than tether.toml, to try against a recorded run:
+#
+#   tether policy test .tether/run_*_0.jsonl --policy looser.toml
+#
+# It allows every tool the agent has, the shell included. Nothing runs when
+# a policy is tested, so this is a safe question to ask.
+
+[[rule]]
+name = "anything"
+match = { server = "agent" }
+action = "allow"

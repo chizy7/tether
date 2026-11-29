@@ -89,7 +89,7 @@ Items in dependency order; each is one PR.
 - [x] **Replay hardening from the 0.5 review**: #61 (hold each blob once, bound what the reader will read) and #44 (resume under a different policy), both of which the endpoint mode will exercise harder
 - [x] **Daemon security before more people point agents at it**: #60 (socket closed to other users from the start) and #63 (per-run secrets so an ask cannot be answered by just anyone). The endpoint mode makes `tetherd` the thing every agent talks to, so these stop being hygiene
 - [x] **Docs**: README leads with record, replay, diff; `REPLAY.md` gains a section on model-only runs and what they can and cannot replay; `TRACE_FORMAT.md` notes `model_only` inside `run.created.data` (no envelope change)
-- [ ] **Demo**: GIF of the Claude Agent SDK example under Tether, a denied call, `policy test` naming the rule, `ui` on the step, replay offline
+- [x] **Demo**: GIF of the Claude Agent SDK example under Tether, a denied call, `policy test` naming the rule, `ui` on the step, replay offline
 
 Not in this phase: Firecracker, the policy plugin API, anything hosted. The
 hosted shape is now clear (a shared, steppable replay) and is written up in
