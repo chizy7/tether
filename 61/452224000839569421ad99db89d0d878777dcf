@@ -1,0 +1,75 @@
+README.md
+  s_f6fc03da4a1f5e::t_4cb8615166c2af 13-29,32-33,36-37,41-55,58-59,67,71-97,114-121,141-142,236-237,239-240,259-263
+  s_f6fc03da4a1f5e::t_f1e519e396769a 30-31,34-35,38-40
+docs/PLAN.md
+  s_f6fc03da4a1f5e::t_f1e519e396769a 91
+docs/REPLAY.md
+  s_f6fc03da4a1f5e::t_f1e519e396769a 240-314
+docs/TRACE_FORMAT.md
+  s_f6fc03da4a1f5e::t_f1e519e396769a 165-186
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "61452224000839569421ad99db89d0d878777dcf",
+  "branch": "docs/replay-front-door",
+  "prompts": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b15cbe79a823eba24b9c4828edb9b5410590974deb88481263e110977ec2c7e7",
+      "total_additions": 194,
+      "total_deletions": 35,
+      "accepted_lines": 190,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_f6fc03da4a1f5e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b0d637d-a1fd-4365-8a97-c052af3cbb94",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b15cbe79a823eba24b9c4828edb9b5410590974deb88481263e110977ec2c7e7",
+      "stats": {
+        "total_additions": 194,
+        "total_deletions": 35,
+        "accepted_lines": 190,
+        "overriden_lines": 0,
+        "files": {
+          "README.md": {
+            "total_additions": 96,
+            "total_deletions": 34,
+            "accepted_lines": 92,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/REPLAY.md": {
+            "total_additions": 75,
+            "total_deletions": 0,
+            "accepted_lines": 75,
+            "overriden_lines": 0
+          },
+          "docs/TRACE_FORMAT.md": {
+            "total_additions": 22,
+            "total_deletions": 0,
+            "accepted_lines": 22,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"61452224000839569421ad99db89d0d878777dcf","tree":"2f7512dd5b3c75a9225d45f0710787ca3cbad528","files":{"README.md":"1486cbc89afae97a434d0c75cb97c48a2c2f780a","docs/PLAN.md":"9344da7060365bf512899756fe736872fac0eb0d","docs/REPLAY.md":"bd481ae7e7944d254f4de9736d6d2da671b19c71","docs/TRACE_FORMAT.md":"653ad11e36e3d8fbe619aa0e377763147bed25fd"},"digest":"ebfd329a58b570db95af386e88b7d2ca7ed11387b69a526f7c0470920f1207f2"}
+}
