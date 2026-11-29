@@ -151,10 +151,20 @@ A separate kernel per run. It does not exist yet.
 - **The hash chain detects accidents, not attackers.** `tether verify` shows
   that a trace has not been truncated or edited in place. Someone who can
   rewrite the whole file can rewrite the chain. It is not a signature.
-- **The daemon trusts its socket.** `tetherd` listens on a Unix socket and
-  does not authenticate clients. Anyone who can open the socket can start
-  runs under their own policy. The socket file is created readable and
-  writable by its owner only.
+- **The socket is its owner's, and a run is its creator's.** `tetherd`
+  listens on a Unix socket that is readable and writable by its owner only
+  from the moment it exists, in a directory made for its owner only when
+  the daemon makes it. Anyone who can open the socket can start a run under
+  a policy of their own choosing. They cannot touch a run they did not
+  start: every call about a run needs that run's token, which only its
+  creator was given, and a run id is not one.
+- **Approving a call takes a second secret.** An ask is answered with the
+  run's answer token and not with its run token, and the trace records the
+  answer as `operator`, in the daemon's words. Whether the agent can approve
+  its own calls therefore depends on who holds the answer token.
+  `tether run --endpoint` keeps it from the command it runs. A program that
+  creates its own run through an SDK holds both secrets, and Tether cannot
+  tell that program's agent from its approver.
 - **The model endpoint is open to the machine and closed by a token.**
   `tetherd` also listens for HTTP on a loopback port, so that an agent can
   be pointed at it in place of its provider. Any local process can connect.

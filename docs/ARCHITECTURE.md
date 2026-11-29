@@ -971,27 +971,61 @@ see "Model endpoint" below.
 
 | RPC | What it does |
 | --- | --- |
-| `CreateRun` | Starts a run: policy file, provider, sandbox, where the trace goes. Returns the run id, trace path and tool list, and the HTTP endpoint's address with the run's token for it |
+| `CreateRun` | Starts a run: policy file, provider, sandbox, where the trace goes. Returns the run id, trace path and tool list, the HTTP endpoint's address, and the run's two secrets: its token and its answer token |
 | `Complete` | One model turn. Messages are a JSON list in Tether's form; the reply comes back as JSON to append unchanged |
 | `CallTool` | One tool call, through policy and the sandbox. A denied call comes back as a result with `is_error` |
 | `Finish` | The agent is done: records `run.finished` |
 | `Events` | Streams the trace: every event so far, then each new one until the run ends |
-| `Answer` | Resolves a `policy.ask`. The `Complete` or `CallTool` that asked is waiting on it |
+| `Answer` | Resolves a `policy.ask`, for a caller with the run's answer token. The `Complete` or `CallTool` that asked is waiting on it |
 | `Halt` | Trips the run's kill switch; with no call in flight the run halts at once |
 
 An SDK holds no logic beyond mapping types. Messages, params, tool arguments
 and results cross as JSON strings, so the proto does not have to follow every
 provider's message shape. Errors are gRPC statuses: `NOT_FOUND` for an
-unknown run, `INVALID_ARGUMENT` for bad JSON or an unknown tool,
-`FAILED_PRECONDITION` for a run that is halted or finished, with the reason
-in the message.
+unknown run, `UNAUTHENTICATED` for a call without the run's secret,
+`INVALID_ARGUMENT` for bad JSON or an unknown tool, `FAILED_PRECONDITION`
+for a run that is halted or finished, with the reason in the message.
+
+A run has two secrets, each 128 random bits, made when it is created and
+returned to its creator and to nobody else. A run id is not a credential:
+it is a time and a counter, and easy to guess.
+
+- **The run token** goes with every call about the run: `Complete`,
+  `CallTool`, `Finish`, `Halt` and `Events`, as `x-tether-run` metadata.
+  It is the same token the HTTP endpoint takes as the API key. Without it
+  a call is refused, so a process that can open the socket still cannot
+  act on, stop or read a run it did not make.
+- **The answer token** goes with `Answer`, as `x-tether-answer` metadata,
+  and with nothing else. `Answer` is refused with the run token, so making
+  a run's calls and approving them are two different things to hold. The
+  trace records such an answer as given by `operator`, a word the daemon
+  writes: the name a caller gives itself is not recorded.
+
+Who ends up holding which is the creator's choice, and it is what decides
+whether an agent can approve its own calls. `tether run --endpoint` creates
+the run itself, gives the command the run token and keeps the answer token,
+so the command cannot answer an ask about its own tool. A program that
+creates its run through an SDK holds both, which is as it must be: it also
+chose the policy. It can hand the answer token to whatever approves calls,
+a terminal or a web page, which answers with the SDK's `answer` function
+and needs nothing else of the run.
 
 The daemon (`tetherd --socket <path> [--idle-secs N]`):
 
 - **Socket.** `$TETHER_SOCKET`, else `.tether/tetherd.sock`, readable and
-  writable by its owner only, since whoever can reach it can run tools as
-  that user. A leftover socket file nobody answers is replaced; if a daemon
-  already answers there, a second one exits and leaves it to the first.
+  writable by its owner only, since whoever can reach it can start runs as
+  that user. It is so from the moment it exists: a socket is made with the
+  mode the umask gives and can only be closed afterwards, so the daemon
+  binds it inside a new directory nobody else can enter, sets its mode
+  there, and then gives it its name with a hard link. The link fails if
+  the name is taken, so two daemons started at once cannot both come up.
+  The process umask is not touched; it belongs to every thread. A leftover
+  socket file nobody answers is replaced; if a daemon already answers
+  there, a second one exits and leaves it to the first.
+- **Directories.** The daemon's directory and the one its traces go to are
+  made for their owner only (mode 0700) when the daemon, the CLI or an SDK
+  has to make them, since a trace holds whatever a tool read. One that is
+  already there is left as it is.
 - **Lifetime.** It exits, and removes its socket, once it has had no run in
   progress and no event stream open for the idle period (10 s by default).
   That covers both a daemon started and never used and one whose last run is
@@ -1051,6 +1085,11 @@ limit between calls needs a larger one.
 
 Limits today: the daemon has only the `process` sandbox, and an ask from a
 run with no rules waits its full timeout unless something calls `Answer`.
+Nothing ships that answers the asks of a run `tether run --endpoint` made:
+that command holds the answer token and has no prompt of its own, because
+the command it runs has the terminal. Under `tether run -- <command>`
+without `--endpoint` the program creates its own run through an SDK and so
+holds both secrets.
 
 ### Model endpoint
 

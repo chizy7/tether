@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
     AskAnswer, CreateRunRequest, FinishRequest, ModelRequest, Run, RunRef, ToolCall,
     ToolCallRequest,
 };
+
 use tokio::task::JoinHandle;
+use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Channel;
-use tonic::Code;
+use tonic::{Code, Request, Status};
 
 const SCRIPT: &str = r#"{
   "replies": [
@@ -36,11 +39,38 @@ match = { tool = "sandbox.exec", argv0 = "rm" }
 action = "ask"
 "#;
 
+/// The secrets of the run a test is driving. Its client sends them with
+/// every call, as an SDK does for the run it made.
+#[derive(Clone, Default)]
+struct Keys(Arc<Mutex<Option<(String, String)>>>);
+
+impl Keys {
+    /// From here on, send the tokens of `run`.
+    fn hold(&self, run: &Run) {
+        let keys = (run.token.clone(), run.answer_token.clone());
+        *self.0.lock().expect("lock") = Some(keys);
+    }
+}
+
+impl tonic::service::Interceptor for Keys {
+    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
+        if let Some((token, answer_token)) = &*self.0.lock().expect("lock") {
+            let headers = request.metadata_mut();
+            headers.insert(tetherd::RUN_TOKEN, token.parse().expect("header"));
+            headers.insert(tetherd::ANSWER_TOKEN, answer_token.parse().expect("header"));
+        }
+        Ok(request)
+    }
+}
+
+type Client = TetherClient<InterceptedService<Channel, Keys>>;
+
 /// A daemon serving in this process, and where its files are.
 struct Served {
     dir: tempfile::TempDir,
     socket: PathBuf,
     daemon: JoinHandle<anyhow::Result<()>>,
+    keys: Keys,
 }
 
 impl Served {
@@ -49,17 +79,17 @@ impl Served {
     }
 }
 
-async fn wait_for(socket: &Path) -> TetherClient<Channel> {
+async fn wait_for(socket: &Path, keys: &Keys) -> Client {
     for _ in 0..200 {
-        if let Ok(client) = tetherd::connect(socket).await {
-            return client;
+        if let Ok(channel) = tetherd::channel(socket).await {
+            return TetherClient::with_interceptor(channel, keys.clone());
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("no daemon on {}", socket.display());
 }
 
-async fn serve(idle: Duration) -> (Served, TetherClient<Channel>) {
+async fn serve(idle: Duration) -> (Served, Client) {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket = dir.path().join("d.sock");
     std::fs::write(dir.path().join("script.json"), SCRIPT).expect("write script");
@@ -68,12 +98,14 @@ async fn serve(idle: Duration) -> (Served, TetherClient<Channel>) {
         let socket = socket.clone();
         async move { tetherd::serve(&socket, idle).await }
     });
-    let client = wait_for(&socket).await;
+    let keys = Keys::default();
+    let client = wait_for(&socket, &keys).await;
     (
         Served {
             dir,
             socket,
             daemon,
+            keys,
         },
         client,
     )
@@ -141,6 +173,7 @@ async fn an_agent_runs_end_to_end_over_the_socket_and_the_daemon_then_exits() {
         .await
         .expect("create")
         .into_inner();
+    served.keys.hold(&run);
     let names: Vec<&str> = run.tools.iter().map(|tool| tool.name.as_str()).collect();
     assert_eq!(names, ["exec", "read_file", "write_file", "list_dir"]);
     assert!(run.tools[0].input_schema_json.contains("argv"));
@@ -255,7 +288,10 @@ async fn an_agent_runs_end_to_end_over_the_socket_and_the_daemon_then_exits() {
     assert_eq!(streamed, on_disk.lines().collect::<Vec<_>>());
     assert_eq!(seen[0].r#type, "run.created");
     assert_eq!(seen.last().expect("last").r#type, "run.finished");
-    assert!(on_disk.contains(r#""answered_by":"tester""#));
+    // Who answered is what the daemon knows, the holder of the answer
+    // token, and not the name the caller gave itself.
+    assert!(on_disk.contains(r#""answered_by":"operator""#));
+    assert!(!on_disk.contains("tester"));
 
     // Its last run over and nothing listening, the daemon exits by itself
     // and takes its socket with it.
@@ -276,6 +312,7 @@ async fn an_ask_answered_no_fails_the_call_and_halt_stops_the_run() {
         .await
         .expect("create")
         .into_inner();
+    served.keys.hold(&run);
     client
         .complete(ask(&run, json!([user("Tidy up.")])))
         .await
@@ -310,7 +347,7 @@ async fn an_ask_answered_no_fails_the_call_and_halt_stops_the_run() {
     client.answer(no).await.expect("answer");
     let refused = pending.await.expect("join").expect("call").into_inner();
     assert!(refused.is_error);
-    assert_eq!(refused.content_json, r#""denied by sdk""#);
+    assert_eq!(refused.content_json, r#""denied by operator""#);
 
     // Halt, with no call in flight: the run halts now and takes nothing more.
     let run_ref = RunRef {
@@ -412,6 +449,7 @@ async fn bad_requests_are_refused_with_a_status_that_says_why() {
         .await
         .expect("create")
         .into_inner();
+    served.keys.hold(&run);
     let garbled = ModelRequest {
         messages_json: "not json".into(),
         ..ask(&run, json!([]))
@@ -476,7 +514,7 @@ async fn the_binary_starts_on_a_socket_exits_when_idle_and_yields_to_one_already
             .expect("spawn tetherd")
     };
     let mut first = start("1");
-    let mut client = wait_for(&socket).await;
+    let mut client = wait_for(&socket, &Keys::default()).await;
     assert_eq!(
         client
             .halt(RunRef { run_id: "x".into() })
@@ -524,6 +562,7 @@ async fn a_run_whose_agent_goes_quiet_is_halted_and_the_daemon_can_leave() {
         .await
         .expect("create")
         .into_inner();
+    served.keys.hold(&run);
     // The agent asks the model once, then is never heard from again: it
     // crashed, or was killed. No Finish, no Halt.
     client
@@ -550,4 +589,210 @@ async fn a_run_whose_agent_goes_quiet_is_halted_and_the_daemon_can_leave() {
             .contains("no call from the agent for 1 s"),
         "{last}"
     );
+}
+
+#[tokio::test]
+async fn a_run_takes_calls_only_with_its_token_and_answers_only_with_its_answer_token() {
+    let (served, mut owner) = serve(Duration::from_secs(30)).await;
+    let run = owner
+        .create_run(create(&served))
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    // Two secrets, each 128 bits, and not the same one.
+    for secret in [&run.token, &run.answer_token] {
+        assert!(
+            secret.starts_with("tether-") && secret.len() == 39,
+            "{secret}"
+        );
+    }
+    assert_ne!(run.token, run.answer_token);
+    let other = owner
+        .create_run(create(&served))
+        .await
+        .expect("create")
+        .into_inner();
+
+    // A stranger: it can reach the socket and knows the run's id, which is
+    // easy to guess, and nothing more.
+    let mut stranger = tetherd::connect(&served.socket).await.expect("connect");
+    let run_ref = RunRef {
+        run_id: run.run_id.clone(),
+    };
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: String::new(),
+    };
+    let rm = ToolCall {
+        id: "call_x".into(),
+        name: "exec".into(),
+        arguments_json: r#"{"argv": ["rm", "notes.txt"]}"#.into(),
+    };
+    let refused = |status: Result<(), tonic::Status>, what: &str| {
+        let status = status.expect_err(what);
+        assert_eq!(status.code(), Code::Unauthenticated, "{what}: {status}");
+    };
+    let model = ask(&run, json!([user("Tidy up.")]));
+    refused(stranger.complete(model.clone()).await.map(drop), "complete");
+    refused(
+        stranger.call_tool(call(&run, &rm)).await.map(drop),
+        "call_tool",
+    );
+    refused(stranger.events(run_ref.clone()).await.map(drop), "events");
+    refused(stranger.halt(run_ref.clone()).await.map(drop), "halt");
+    refused(stranger.finish(finish.clone()).await.map(drop), "finish");
+    // Another run's token is no better than none.
+    let borrowed = tetherd::for_run(model.clone(), &other.token);
+    refused(
+        stranger.complete(borrowed).await.map(drop),
+        "another run's token",
+    );
+    // Nothing a stranger tried reached the run.
+    assert_eq!(types(&run.trace_path), ["run.created", "run.state"]);
+
+    // The agent: it holds the run's token and makes the run's calls.
+    let mut agent = stranger.clone();
+    let turn = tetherd::for_run(model, &run.token);
+    let first = agent.complete(turn).await.expect("complete").into_inner();
+    agent
+        .call_tool(tetherd::for_run(
+            call(&run, &first.tool_calls[0]),
+            &run.token,
+        ))
+        .await
+        .expect("write");
+    // Its second call is one the policy asks a person about.
+    let mut asking = agent.clone();
+    let asked = tetherd::for_run(call(&run, &rm), &run.token);
+    let pending = tokio::spawn(async move { asking.call_tool(asked).await });
+    let mut subject = None;
+    for _ in 0..200 {
+        let text = std::fs::read_to_string(&run.trace_path).expect("read trace");
+        subject = text.lines().find_map(|line| {
+            let event: Value = serde_json::from_str(line).ok()?;
+            (event["type"] == "policy.ask").then(|| event["data"]["subject"].as_u64())?
+        });
+        if subject.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let yes = AskAnswer {
+        run_id: run.run_id.clone(),
+        subject_seq: subject.expect("the ask in the trace"),
+        allow: true,
+        answered_by: "a person, honest".into(),
+    };
+
+    // It cannot answer that itself: not with no token, not with the run's
+    // token under either name, and not with another run's answer token.
+    refused(
+        agent.answer(yes.clone()).await.map(drop),
+        "an answer with no token",
+    );
+    let own = tetherd::for_run(yes.clone(), &run.token);
+    refused(
+        agent.answer(own).await.map(drop),
+        "an answer with the run token",
+    );
+    let as_answer = tetherd::answering(yes.clone(), &run.token);
+    refused(
+        agent.answer(as_answer).await.map(drop),
+        "the run token as an answer token",
+    );
+    let borrowed = tetherd::answering(yes.clone(), &other.answer_token);
+    refused(
+        agent.answer(borrowed).await.map(drop),
+        "another run's answer token",
+    );
+    assert!(!pending.is_finished());
+
+    // Whoever was given the answer token can, and the answer token does
+    // nothing else: it makes no calls.
+    let mut operator = stranger.clone();
+    let with_answer_token = tetherd::for_run(run_ref.clone(), &run.answer_token);
+    refused(
+        operator.halt(with_answer_token).await.map(drop),
+        "halt with the answer token",
+    );
+    operator
+        .answer(tetherd::answering(yes, &run.answer_token))
+        .await
+        .expect("answer");
+    let removed = pending.await.expect("join").expect("call").into_inner();
+    assert!(!removed.is_error, "{}", removed.content_json);
+
+    // The trace says who answered in the daemon's words, not the caller's.
+    let trace = std::fs::read_to_string(&run.trace_path).expect("read trace");
+    assert!(trace.contains(r#""answered_by":"operator""#), "{trace}");
+    assert!(!trace.contains("honest"));
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn the_socket_and_the_directories_the_daemon_makes_are_its_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| {
+        let meta = std::fs::metadata(path).expect("stat");
+        meta.permissions().mode() & 0o777
+    };
+
+    // A directory that is not there yet is made for this user only, and so
+    // is each one above it that had to be made.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("a/b");
+    let socket = home.join("d.sock");
+    let daemon = tokio::spawn({
+        let socket = socket.clone();
+        async move { tetherd::serve(&socket, Duration::from_secs(30)).await }
+    });
+    let keys = Keys::default();
+    let mut client = wait_for(&socket, &keys).await;
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(&home), 0o700);
+    assert_eq!(mode(&dir.path().join("a")), 0o700);
+    // The socket was made somewhere private and given its name. Nothing of
+    // that place is left behind.
+    let left: Vec<_> = std::fs::read_dir(&home)
+        .expect("read dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["d.sock"]);
+
+    // Where the traces go is made the same way.
+    std::fs::write(dir.path().join("script.json"), SCRIPT).expect("write script");
+    let runs = dir.path().join("runs/here");
+    let run = client
+        .create_run(CreateRunRequest {
+            provider: "fake".into(),
+            script_path: dir
+                .path()
+                .join("script.json")
+                .to_string_lossy()
+                .into_owned(),
+            dir: runs.to_string_lossy().into_owned(),
+            ..CreateRunRequest::default()
+        })
+        .await
+        .expect("create")
+        .into_inner();
+    assert_eq!(mode(&runs), 0o700);
+    assert!(Path::new(&run.trace_path).starts_with(&runs));
+    daemon.abort();
+
+    // A directory that was there already is its owner's to decide: left as
+    // it is.
+    let open = dir.path().join("open");
+    std::fs::create_dir(&open).expect("mkdir");
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let socket = open.join("d.sock");
+    let daemon = tokio::spawn({
+        let socket = socket.clone();
+        async move { tetherd::serve(&socket, Duration::from_secs(30)).await }
+    });
+    wait_for(&socket, &keys).await;
+    assert_eq!(mode(&open), 0o755);
+    assert_eq!(mode(&socket), 0o600);
+    daemon.abort();
 }

@@ -71,6 +71,10 @@ impl Activity {
     }
 }
 
+/// What the trace records as `answered_by` for an answer given over the
+/// socket: whoever holds the run's answer token.
+const ANSWERED_BY: &str = "operator";
+
 /// Asks waiting for an `Answer` call, by the seq they are about.
 #[derive(Default)]
 struct Asks {
@@ -183,6 +187,10 @@ impl ModelAdapter for Upstream {
 
 pub(crate) struct Entry {
     pub(crate) run_id: String,
+    /// What a call about this run must carry.
+    token: String,
+    /// What an answer to one of this run's asks must carry.
+    answer_token: String,
     /// `None` once the run has finished. One call at a time per run.
     pub(crate) run: tokio::sync::Mutex<Option<Run>>,
     pub(crate) upstream: Arc<Upstream>,
@@ -224,6 +232,21 @@ struct Inner {
     endpoint: Option<String>,
     activity: Activity,
     next_run: AtomicU64,
+}
+
+/// Whether `request` carries `secret` under `key`. Compared without
+/// stopping at the first byte that differs, so the time taken says nothing
+/// about how much of a guess was right.
+fn carries<T>(request: &Request<T>, key: &str, secret: &str) -> bool {
+    let Some(given) = request.metadata().get(key) else {
+        return false;
+    };
+    let (given, secret) = (given.as_bytes(), secret.as_bytes());
+    let differing = given
+        .iter()
+        .zip(secret)
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    given.len() == secret.len() && differing == 0
 }
 
 /// A token for one run: 128 bits from the system, in hex.
@@ -349,6 +372,20 @@ impl Daemon {
             .ok_or_else(|| Status::not_found(format!("no such run: {run_id}")))
     }
 
+    /// The run a call is about, if the call carries that run's token. A
+    /// run id is easy to guess and says nothing about who is calling.
+    fn authorized<T>(&self, request: &Request<T>, run_id: &str) -> Result<Arc<Entry>, Status> {
+        let entry = self.entry(run_id)?;
+        if !carries(request, crate::RUN_TOKEN, &entry.token) {
+            return Err(Status::unauthenticated(format!(
+                "this call needs the token of {run_id} as `{}` metadata; CreateRun gave it to \
+                 the run's creator. An SDK that does not send it is older than this daemon",
+                crate::RUN_TOKEN
+            )));
+        }
+        Ok(entry)
+    }
+
     /// The run an endpoint token names.
     pub(crate) fn entry_for(&self, token: &str) -> Option<Arc<Entry>> {
         lock(&self.inner.tokens).get(token).cloned()
@@ -448,7 +485,8 @@ impl Tether for Daemon {
         } else {
             &req.dir
         });
-        std::fs::create_dir_all(&dir).map_err(|e| invalid("dir", e))?;
+        // Traces go here. Made for this user alone if it is not there yet.
+        crate::create_private_dir(&dir).map_err(|e| invalid("dir", e))?;
         let clock = Arc::new(SystemClock);
         let run_id = format!(
             "run_{}_{}",
@@ -511,9 +549,11 @@ impl Tether for Daemon {
                 input_schema_json: tool.input_schema.to_string(),
             })
             .collect();
-        let token = new_token()?;
+        let (token, answer_token) = (new_token()?, new_token()?);
         let entry = Arc::new(Entry {
             run_id: run_id.clone(),
+            token: token.clone(),
+            answer_token: answer_token.clone(),
             run: tokio::sync::Mutex::new(Some(run)),
             upstream: model,
             model_only: req.model_only,
@@ -534,6 +574,7 @@ impl Tether for Daemon {
             tools,
             endpoint: self.inner.endpoint.clone().unwrap_or_default(),
             token,
+            answer_token,
         }))
     }
 
@@ -541,8 +582,8 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::ModelRequest>,
     ) -> Result<Response<proto::ModelResponse>, Status> {
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
         let req = request.into_inner();
-        let entry = self.entry(&req.run_id)?;
         // A call from the agent: the run is not abandoned.
         let _call = entry.touch();
         let messages: Vec<Message> = json("messages_json", &req.messages_json)?;
@@ -613,8 +654,8 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::ToolCallRequest>,
     ) -> Result<Response<proto::ToolResult>, Status> {
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
         let req = request.into_inner();
-        let entry = self.entry(&req.run_id)?;
         // A call from the agent: the run is not abandoned.
         let _call = entry.touch();
         let call = req
@@ -653,8 +694,8 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::FinishRequest>,
     ) -> Result<Response<proto::Empty>, Status> {
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
         let req = request.into_inner();
-        let entry = self.entry(&req.run_id)?;
         // A call from the agent: the run is not abandoned.
         let _call = entry.touch();
         let outcome = json_or("outcome_json", &req.outcome_json, Value::Null)?;
@@ -675,7 +716,8 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::RunRef>,
     ) -> Result<Response<Self::EventsStream>, Status> {
-        let entry = self.entry(&request.into_inner().run_id)?;
+        // A trace holds what the agent saw and said: not for any caller.
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
         let (tx, rx) = mpsc::channel(64);
         let daemon = self.clone();
         daemon.inner.activity.begin();
@@ -714,10 +756,19 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::AskAnswer>,
     ) -> Result<Response<proto::Empty>, Status> {
+        // Answering takes the answer token and nothing else. The run's own
+        // token is what its agent holds, and an agent is not the one to
+        // approve its own call.
+        let entry = self.entry(&request.get_ref().run_id)?;
+        if !carries(&request, crate::ANSWER_TOKEN, &entry.answer_token) {
+            return Err(Status::unauthenticated(format!(
+                "an answer needs the answer token of {} as `{}` metadata; CreateRun gave it \
+                 to the run's creator, and the run's own token does not stand in for it",
+                entry.run_id,
+                crate::ANSWER_TOKEN
+            )));
+        }
         let req = request.into_inner();
-        let entry = self.entry(&req.run_id)?;
-        // A call from the agent: the run is not abandoned.
-        let _call = entry.touch();
         let waiting = lock(&entry.asks.pending).remove(&req.subject_seq);
         let Some(waiting) = waiting else {
             return Err(Status::not_found(format!(
@@ -725,13 +776,10 @@ impl Tether for Daemon {
                 req.subject_seq
             )));
         };
-        let answered_by = if req.answered_by.is_empty() {
-            "sdk".to_owned()
-        } else {
-            req.answered_by
-        };
+        // Who answered is what the daemon knows, not what the caller says:
+        // the holder of the run's answer token.
         // The ask may have timed out in the instant before; nothing to do then.
-        let _ = waiting.send((req.allow, answered_by));
+        let _ = waiting.send((req.allow, ANSWERED_BY.to_owned()));
         Ok(Response::new(proto::Empty {}))
     }
 
@@ -739,7 +787,7 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::RunRef>,
     ) -> Result<Response<proto::Empty>, Status> {
-        let entry = self.entry(&request.into_inner().run_id)?;
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
         const REASON: &str = "halt requested";
         // A call in flight sees the switch at its next event boundary.
         entry.kill.trip(REASON);

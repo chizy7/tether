@@ -305,11 +305,12 @@ async fn an_agent_pointed_at_the_daemon_gets_a_trace_of_its_model_calls_and_its_
         json!({"decision": "deny", "reason": "denied by policy: no shell here"})
     );
 
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: r#"{"exit_code": 0}"#.into(),
+    };
     client
-        .finish(FinishRequest {
-            run_id: run.run_id.clone(),
-            outcome_json: r#"{"exit_code": 0}"#.into(),
-        })
+        .finish(tetherd::for_run(finish, &run.token))
         .await
         .expect("finish");
     // A finished run answers nothing more, with a status no client retries.
@@ -470,10 +471,11 @@ async fn the_openai_shape_is_answered_too_and_a_model_only_run_takes_no_tool_rep
     );
 
     // Halted from outside, the run refuses the next request and says why.
+    let halt = RunRef {
+        run_id: run.run_id.clone(),
+    };
     client
-        .halt(RunRef {
-            run_id: run.run_id.clone(),
-        })
+        .halt(tetherd::for_run(halt, &run.token))
         .await
         .expect("halt");
     let refused = chat(json!({"model": "local-model", "messages": [user("Still there?")]}))

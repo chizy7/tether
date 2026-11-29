@@ -57,6 +57,8 @@ itself a few seconds after its last run.
 | `run.finish(outcome)` | The agent is done |
 | `run.halt()` | Trip the run's kill switch |
 | `run.answer(subjectSeq, allow)` | Answer a policy ask, while the call that asked is pending |
+| `run.answerToken` | The secret that answers this run's asks. Give it to whatever approves calls |
+| `answer({ runId, answerToken, subjectSeq, allow })` | Answer an ask of a run made elsewhere, with its answer token and nothing else |
 | `run.events()` | Iterate the trace as it is written, with `for await` |
 | `run.id`, `run.tracePath` | The run's id and where its trace is |
 | `run.close()` | Close the connection |

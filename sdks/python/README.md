@@ -59,6 +59,8 @@ itself a few seconds after its last run.
 | `run.finish(outcome)` | The agent is done |
 | `run.halt()` | Trip the run's kill switch |
 | `run.answer(subject_seq, allow)` | Answer a policy ask, from another thread |
+| `run.answer_token` | The secret that answers this run's asks. Give it to whatever approves calls |
+| `tether.answer(run_id, answer_token, subject_seq, allow)` | Answer an ask of a run made elsewhere, with its answer token and nothing else |
 | `run.events()` | Iterate the trace as it is written |
 | `run.id`, `run.trace_path` | The run's id and where its trace is |
 
