@@ -1,0 +1,8 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "6c5765ffc4aba67ce856b4244637875b50ab59d7",
+  "prompts": {},
+  "integrity": {"v":1,"commit":"6c5765ffc4aba67ce856b4244637875b50ab59d7","tree":"d215a30a428be9c801b975c343876375f72d9a48","files":{},"digest":"520f6ff4286b74ce5d0f3ccad0b55691ded4bf1415dbcae983ce00e3280a4468"}
+}
