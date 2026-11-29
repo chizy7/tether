@@ -93,9 +93,15 @@ impl Drop for Server {
 }
 
 fn serve(traces: &[&Path]) -> Server {
+    serve_with(traces, &[])
+}
+
+/// The same, with more arguments.
+fn serve_with(traces: &[&Path], args: &[&str]) -> Server {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tether"))
         .arg("ui")
         .args(traces)
+        .args(args)
         .arg("--no-open")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -312,4 +318,142 @@ fn two_runs_are_compared_and_a_damaged_trace_says_so() {
         .as_array()
         .expect("events")
         .is_empty());
+}
+
+#[test]
+fn a_runs_decisions_are_listed_with_their_rules_and_the_policy_says_where_each_rule_is() {
+    let trace = record("ui_decisions", "y\n");
+    let server = serve(&[&trace]);
+
+    let decisions = json(&server, "/api/run/a/decisions");
+    let decisions = decisions.as_array().expect("decisions");
+    // Three model calls and two tool calls, in order.
+    let kinds: Vec<&str> = decisions
+        .iter()
+        .map(|decision| decision["kind"].as_str().expect("kind"))
+        .collect();
+    assert_eq!(kinds, ["model", "tool", "model", "tool", "model"]);
+
+    let write = &decisions[1];
+    assert_eq!(write["outcome"], "allow");
+    assert_eq!(write["rule"], "writes");
+    assert_eq!(write["step"], 1);
+    assert_eq!(
+        write["about"],
+        r#"sandbox.write_file {"content":"keep me\n","path":"notes.txt"}"#
+    );
+    // The decision answers the call it names.
+    assert_eq!(
+        write["subject"].as_u64().expect("subject") + 1,
+        write["seq"].as_u64().expect("seq")
+    );
+    let rm = &decisions[3];
+    assert_eq!(rm["outcome"], "ask");
+    assert_eq!(rm["rule"], "no-rm");
+    assert_eq!(
+        rm["answer"],
+        serde_json::json!({"allow": true, "answered_by": "cli"})
+    );
+    assert!(rm["why"].as_str().expect("prompt").contains("rm"), "{rm}");
+    // Rules match tools, so a model call has none.
+    assert_eq!(decisions[0]["rule"], Value::Null);
+    assert_eq!(decisions[0]["about"], "model request to fake-1");
+
+    // The policy the run recorded, whole, and the lines of each rule in it.
+    let policy = json(&server, "/api/run/a/policy");
+    assert_eq!(policy["text"], POLICY);
+    let lines: Vec<&str> = POLICY.lines().collect();
+    let rules = policy["rules"].as_array().expect("rules");
+    assert_eq!(rules.len(), 2);
+    for (rule, name) in rules.iter().zip(["writes", "no-rm"]) {
+        assert_eq!(rule["name"], name);
+        let first = rule["first"].as_u64().expect("first") as usize;
+        let last = rule["last"].as_u64().expect("last") as usize;
+        assert_eq!(lines[first - 1], "[[rule]]");
+        assert_eq!(lines[first], format!("name = \"{name}\""));
+        // The rule ends on its last setting, not on the blank line after.
+        assert!(
+            lines[last - 1].starts_with("action = "),
+            "{}",
+            lines[last - 1]
+        );
+    }
+
+    assert_eq!(get(&server, "/api/run/b/decisions").0, 404);
+    assert_eq!(get(&server, "/api/run/b/policy").0, 404);
+    // Nothing was asked for, so the page opens where it chooses to.
+    assert_eq!(json(&server, "/api/runs")["a"].get("at"), None);
+}
+
+#[test]
+fn at_opens_on_an_event_and_refuses_one_that_is_not_there() {
+    let trace = record("ui_at", "y\n");
+    let decisions = {
+        let server = serve(&[&trace]);
+        json(&server, "/api/run/a/decisions")
+    };
+    let rm = decisions[3]["seq"].as_u64().expect("seq").to_string();
+
+    let server = serve_with(&[&trace], &["--at", &rm]);
+    let at = &json(&server, "/api/runs")["a"]["at"];
+    assert_eq!(at["seq"].to_string(), rm);
+    assert_eq!(at["step"], 2);
+    drop(server);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("ui")
+        .arg(&trace)
+        .args(["--no-open", "--at", "9999"])
+        .output()
+        .expect("run tether ui");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("has no event 9999"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_comparison_carries_each_differing_decision_in_its_parts() {
+    // One run where the ask was answered yes, one where it was answered no.
+    let yes = record("ui_flip_a", "y\n");
+    let no = record("ui_flip_b", "n\n");
+    let server = serve(&[&yes, &no]);
+
+    let diff = json(&server, "/api/diff");
+    let flipped: Vec<&Value> = diff["divergences"]
+        .as_array()
+        .expect("divergences")
+        .iter()
+        .filter(|d| !d["a"]["decision"].is_null() && !d["b"]["decision"].is_null())
+        .collect();
+    assert_eq!(flipped.len(), 1, "{diff}");
+    let (a, b) = (&flipped[0]["a"]["decision"], &flipped[0]["b"]["decision"]);
+    assert_eq!(a["outcome"], "ask");
+    assert_eq!(a["rule"], "no-rm");
+    assert_eq!(a["answer"]["allow"], true);
+    assert_eq!(b["answer"]["allow"], false);
+    assert_eq!(a["about"], b["about"]);
+    // The page finds the run's own decision by this seq.
+    let seq = flipped[0]["a"]["seq"].clone();
+    let mine = json(&server, "/api/run/a/decisions");
+    assert!(mine
+        .as_array()
+        .expect("decisions")
+        .iter()
+        .any(|d| d["seq"] == seq));
+    assert!(
+        diff["decisions_same"].as_u64().expect("count") >= 3,
+        "{diff}"
+    );
+
+    // The page has what it needs to show them: the tab and the rule text.
+    let (_, _, page) = get(&server, "/");
+    for needed in [
+        "id=\"modes\"",
+        "Decisions that differ",
+        "Show it in the whole policy",
+    ] {
+        assert!(page.contains(needed), "{needed}");
+    }
 }
