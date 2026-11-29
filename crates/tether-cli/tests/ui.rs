@@ -42,10 +42,15 @@ action = "ask"
 /// Record the scripted run in a fresh directory, answering asks with
 /// `stdin`, and return the trace.
 fn record(test: &str, stdin: &str) -> PathBuf {
+    record_script(test, SCRIPT, stdin)
+}
+
+/// The same, for a script other than [`SCRIPT`].
+fn record_script(test: &str, script: &str, stdin: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create test dir");
-    fs::write(dir.join("script.json"), SCRIPT).expect("write script");
+    fs::write(dir.join("script.json"), script).expect("write script");
     fs::write(dir.join("tether.toml"), POLICY).expect("write policy");
     let mut child = Command::new(env!("CARGO_BIN_EXE_tether"))
         .args([
@@ -456,4 +461,243 @@ fn the_comparison_carries_each_differing_decision_in_its_parts() {
     ] {
         assert!(page.contains(needed), "{needed}");
     }
+}
+
+/// `tether ui <trace> --export` with more arguments: the status, what it
+/// printed, and the data the file it wrote carries.
+fn export(trace: &Path, out: &Path, args: &[&str]) -> (bool, String, String, Value) {
+    let done = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("ui")
+        .arg(trace)
+        .arg("--export")
+        .arg("--out")
+        .arg(out)
+        .args(args)
+        .output()
+        .expect("run tether ui --export");
+    let said = String::from_utf8_lossy(&done.stdout).into_owned();
+    let html = fs::read_to_string(out).unwrap_or_default();
+    let data = html
+        .split_once("<script type=\"application/json\" id=\"embedded\">")
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .map_or(Value::Null, |(data, _)| {
+            serde_json::from_str(data).expect("the embedded data is JSON")
+        });
+    (done.status.success(), said, html, data)
+}
+
+fn kinds(data: &Value) -> Vec<&str> {
+    let blobs = data["blobs"].as_object().expect("blobs");
+    blobs
+        .values()
+        .map(|blob| blob["kind"].as_str().expect("kind"))
+        .collect()
+}
+
+#[test]
+fn export_writes_one_file_that_holds_the_page_and_everything_it_would_ask_for() {
+    let trace = record("ui_export", "y\n");
+    let dir = trace.parent().expect("dir");
+
+    // With no --out, the file goes beside the trace, and is not replaced.
+    let beside = trace.with_extension("html");
+    let run = |trace: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+            .arg("ui")
+            .arg(trace)
+            .arg("--export")
+            .output()
+            .expect("run tether ui --export");
+        out.status.success()
+    };
+    assert!(run(&trace));
+    assert!(beside.is_file());
+    assert!(!run(&trace), "an existing file must not be replaced");
+
+    let out = dir.join("whole.html");
+    let (ok, said, html, data) = export(&trace, &out, &["--at", "16"]);
+    assert!(ok, "{said}");
+    assert!(fs::read_to_string(&beside).expect("read").len() > 1000);
+
+    // One file: the page, with nothing to fetch and nothing to load.
+    assert!(html.contains("<title>Tether trace</title>"));
+    for left in ["__NONCE__", "__EXPORTED_HEAD__", "__EXPORTED_DATA__"] {
+        assert!(!html.contains(left), "{left}");
+    }
+    assert!(!html.contains("src="), "the file must load nothing");
+    // The policy a server would send in a header is in the file, and lets
+    // only the page's own script and style run.
+    let policy = html
+        .split_once("http-equiv=\"Content-Security-Policy\" content=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .expect("a content security policy")
+        .0;
+    assert!(policy.starts_with("default-src 'none'"), "{policy}");
+    let nonce = policy
+        .split("script-src 'nonce-")
+        .nth(1)
+        .and_then(|rest| rest.split('\'').next())
+        .expect("a nonce");
+    assert!(html.contains(&format!("<script nonce=\"{nonce}\">")));
+    assert!(html.contains(&format!("<style nonce=\"{nonce}\">")));
+
+    // Every answer the page would have asked a server for.
+    let paths = data["paths"].as_object().expect("paths");
+    let run = &paths["/api/runs"]["a"];
+    assert_eq!(run["state"]["state"], "finished");
+    assert_eq!(run["at"], serde_json::json!({"seq": 16, "step": 2}));
+    for step in run["steps"].as_array().expect("steps") {
+        let events = &paths[&format!("/api/run/a/step/{}", step["step"])];
+        assert_eq!(
+            events.as_array().expect("events").len() as u64,
+            step["events"]
+        );
+    }
+    assert_eq!(
+        paths["/api/run/a/decisions"]
+            .as_array()
+            .expect("decisions")
+            .len(),
+        5
+    );
+    assert_eq!(paths["/api/run/a/policy"]["text"], POLICY);
+    assert!(!paths.contains_key("/api/diff"));
+
+    // The trace is named by its file, not by where it is on this machine.
+    assert_eq!(
+        run["path"],
+        trace.file_name().expect("name").to_str().expect("utf-8")
+    );
+    assert!(
+        !html.contains(path(dir)),
+        "the file must not hold a local path"
+    );
+
+    // The messages are in it, each under its hash.
+    assert_eq!(data["redacted"], false);
+    assert!(
+        kinds(&data).iter().all(|kind| *kind == "json"),
+        "{:?}",
+        kinds(&data)
+    );
+    let first = &paths["/api/run/a/step/1"][0]["event"]["data"]["messages"][0];
+    let message = &data["blobs"][first.as_str().expect("hash")];
+    assert_eq!(message["value"]["content"][0]["text"], "Tidy up.");
+    assert!(said.contains("--redact-messages"), "{said}");
+}
+
+#[test]
+fn export_can_leave_the_messages_out_and_keeps_to_its_cap() {
+    let trace = record("ui_export_less", "y\n");
+    let dir = trace.parent().expect("dir");
+
+    // Redacted: no message is in the file, in any form.
+    let (ok, said, html, data) = export(&trace, &dir.join("redacted.html"), &["--redact-messages"]);
+    assert!(ok, "{said}");
+    assert_eq!(data["redacted"], true);
+    assert!(!kinds(&data).is_empty());
+    assert!(
+        kinds(&data).iter().all(|kind| *kind == "redacted"),
+        "{:?}",
+        kinds(&data)
+    );
+    assert!(
+        !html.contains("Tidy up."),
+        "the prompt is still in the file"
+    );
+    assert!(!html.contains("Done."), "the reply is still in the file");
+    // What a tool was asked to do is not a message, and the output says so.
+    assert!(html.contains("keep me"));
+    assert!(said.contains("were redacted"), "{said}");
+    assert!(said.contains("Tool calls"), "{said}");
+
+    // Capped: the smallest pieces go in until the cap, and each piece left
+    // out says where it is beside the trace.
+    let (ok, said, _, data) = export(&trace, &dir.join("capped.html"), &["--inline-cap", "200"]);
+    assert!(ok, "{said}");
+    let blobs = data["blobs"].as_object().expect("blobs");
+    let size = |blob: &Value| blob["bytes"].as_u64().expect("bytes");
+    let inside: Vec<u64> = blobs
+        .values()
+        .filter(|b| b["kind"] == "json")
+        .map(size)
+        .collect();
+    let outside: Vec<&Value> = blobs.values().filter(|b| b["kind"] == "left_out").collect();
+    assert!(!inside.is_empty() && !outside.is_empty(), "{blobs:?}");
+    assert!(inside.iter().sum::<u64>() <= 200);
+    let largest_inside = inside.iter().max().expect("one");
+    for blob in &outside {
+        assert!(size(blob) >= *largest_inside);
+        let href = blob["href"].as_str().expect("where it is");
+        assert!(href.contains(".blobs/blake3/"), "{href}");
+        assert_eq!(
+            fs::metadata(dir.join(href)).expect("the blob").len(),
+            size(blob)
+        );
+    }
+    assert!(said.contains("left out"), "{said}");
+
+    // The options are for an export.
+    let alone = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("ui")
+        .arg(&trace)
+        .args(["--no-open", "--redact-messages"])
+        .output()
+        .expect("run tether ui");
+    assert!(!alone.status.success());
+}
+
+#[test]
+fn export_of_two_runs_and_of_content_that_looks_like_markup() {
+    // A tool is asked to write something that would end a script element.
+    let hostile = r#"{
+  "task": "Write it.",
+  "replies": [
+    [{"type": "tool_use", "id": "call_1", "name": "write_file",
+      "arguments": {"path": "x.html", "content": "</script><script>window.pwned = 1</script><!-- & -->"}}],
+    [{"type": "text", "text": "Done."}]
+  ]
+}"#;
+    let a = record_script("ui_export_two_a", hostile, "");
+    let b = record_script("ui_export_two_b", hostile, "");
+    let out = a.parent().expect("dir").join("two.html");
+    let done = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("ui")
+        .args([&a, &b])
+        .arg("--export")
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .expect("run tether ui --export");
+    assert!(done.status.success(), "{done:?}");
+    let html = fs::read_to_string(&out).expect("read");
+
+    // Still two script elements and no more: the data and the page's own.
+    assert_eq!(html.matches("</script>").count(), 2);
+    assert_eq!(html.matches("<script").count(), 2);
+    let data = html
+        .split_once("id=\"embedded\">")
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .expect("the data")
+        .0;
+    assert!(!data.contains('<') && !data.contains('>') && !data.contains('&'));
+    // And the content reads back as it was written.
+    let data: Value = serde_json::from_str(data).expect("JSON");
+    let paths = data["paths"].as_object().expect("paths");
+    let call = paths["/api/run/a/step/1"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .find(|event| event["type"] == "tool.call")
+        .expect("the call");
+    assert_eq!(
+        call["event"]["data"]["arguments"]["content"],
+        "</script><script>window.pwned = 1</script><!-- & -->"
+    );
+    // Both runs and their comparison are in the one file.
+    assert!(paths.contains_key("/api/run/b/decisions"));
+    assert!(paths["/api/diff"]["divergences"]
+        .as_array()
+        .expect("list")
+        .is_empty());
 }

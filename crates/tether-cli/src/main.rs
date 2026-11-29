@@ -233,6 +233,24 @@ enum Cmd {
         /// `inspect`, `diff` and `policy test` print.
         #[arg(long)]
         at: Option<u64>,
+        /// Write the page and the trace as one static HTML file and exit,
+        /// in place of serving it. The file opens with no server and no
+        /// network, so a run can be attached to an issue or posted.
+        #[arg(long)]
+        export: bool,
+        /// With `--export`: where to write. Default: `<run>.html` beside
+        /// the first trace. An existing file is not replaced.
+        #[arg(long, requires = "export")]
+        out: Option<PathBuf>,
+        /// With `--export`: the most stored content, in bytes, to put in
+        /// the file. Smaller pieces go in first; a piece left out is named
+        /// in the file by where it is beside the trace.
+        #[arg(long, requires = "export", default_value_t = ui::DEFAULT_INLINE_CAP)]
+        inline_cap: u64,
+        /// With `--export`: leave every model message out of the file,
+        /// prompts and replies both. Tool calls and their results stay.
+        #[arg(long, requires = "export")]
+        redact_messages: bool,
     },
     /// Send a trace somewhere else in another format.
     Export {
@@ -422,6 +440,10 @@ async fn main() -> anyhow::Result<()> {
             port,
             no_open,
             at,
+            export,
+            out,
+            inline_cap,
+            redact_messages,
         } => {
             let options = ui::Options {
                 runs: std::iter::once(run).chain(run_b).collect(),
@@ -429,7 +451,16 @@ async fn main() -> anyhow::Result<()> {
                 open: !no_open,
                 at,
             };
-            ui::ui(options).await
+            if export {
+                let export = ui::Export {
+                    out,
+                    inline_cap,
+                    redact_messages,
+                };
+                ui::export(&options, &export)
+            } else {
+                ui::ui(options).await
+            }
         }
         Cmd::Resume {
             run,
