@@ -4,11 +4,11 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::Context;
-use tether_trace::diff::{diff, Counts, Divergence, Side};
+use tether_trace::diff::{diff, Counts, DecisionSide, Divergence, Side, TraceDiff};
 use tether_trace::{BlobStore, TraceReader};
 use tether_types::Event;
 
-use crate::clip;
+use crate::{clip, printable};
 
 fn read(path: &str) -> anyhow::Result<Vec<Event>> {
     let reader = TraceReader::open(path).with_context(|| format!("opening {path}"))?;
@@ -74,8 +74,106 @@ fn first(out: &mut impl Write, a: &str, b: &str, first: &Divergence) -> io::Resu
     Ok(())
 }
 
-/// Print the diff. `Ok(true)` when the traces agree.
-pub fn diff_traces(a: &str, b: &str) -> anyhow::Result<bool> {
+/// A decision in a few words: what was decided, how an ask came out, and
+/// the rule that decided, with the reason of a deny.
+fn decided(decision: &DecisionSide) -> String {
+    let mut line = decision.outcome.to_owned();
+    match &decision.answer {
+        Some((true, by)) => line.push_str(&format!(", answered yes by {by}")),
+        Some((false, by)) => line.push_str(&format!(", answered no by {by}")),
+        None if decision.outcome == "ask" => line.push_str(", not answered"),
+        None => {}
+    }
+    match &decision.rule {
+        Some(rule) => line.push_str(&format!(", rule {rule}")),
+        None => line.push_str(", no rule"),
+    }
+    if let Some(reason) = &decision.reason {
+        line.push_str(&format!(": {reason}"));
+    }
+    printable(&clip(&line))
+}
+
+fn decision_of(side: &Option<Side>) -> Option<(u64, &DecisionSide)> {
+    let side = side.as_ref()?;
+    Some((side.seq, side.decision.as_ref()?))
+}
+
+/// Every decision that differs, with the rule on each side, and then the
+/// decisions only one of the runs made.
+fn decisions(out: &mut impl Write, result: &TraceDiff) -> io::Result<()> {
+    let about = |decision: &DecisionSide| printable(&clip(&decision.about));
+    let mut differing = Vec::new();
+    let mut one_sided = Vec::new();
+    for divergence in result.decisions() {
+        match (decision_of(&divergence.a), decision_of(&divergence.b)) {
+            (Some(a), Some(b)) => differing.push((divergence.step, a, b)),
+            (Some(a), None) => one_sided.push((divergence.step, "a", a)),
+            (None, Some(b)) => one_sided.push((divergence.step, "b", b)),
+            (None, None) => {}
+        }
+    }
+
+    let mut counted = match differing.len() {
+        0 => "no decision differs".to_owned(),
+        1 => "1 decision differs".to_owned(),
+        n => format!("{n} decisions differ"),
+    };
+    counted.push_str(&format!(", {} the same", result.decisions_same));
+    if !one_sided.is_empty() {
+        counted.push_str(&format!(", {} in one run only", one_sided.len()));
+    }
+    writeln!(out, "\n{counted}")?;
+
+    for (step, (seq_a, a), (seq_b, b)) in &differing {
+        if a.about == b.about {
+            writeln!(out, "\nstep {step}  {}", about(a))?;
+        } else {
+            // Lined up by position, the two decisions are about different
+            // calls: say so, and show both.
+            writeln!(out, "\nstep {step}, about different calls")?;
+            writeln!(out, "  a's call: {}", about(a))?;
+            writeln!(out, "  b's call: {}", about(b))?;
+        }
+        writeln!(out, "  a (seq {seq_a}): {}", decided(a))?;
+        writeln!(out, "  b (seq {seq_b}): {}", decided(b))?;
+    }
+
+    if !one_sided.is_empty() {
+        writeln!(out, "\nin one run only, with nothing to set beside it:")?;
+        for (step, name, (seq, decision)) in &one_sided {
+            writeln!(
+                out,
+                "  step {step}, {name} (seq {seq}): {}  {}",
+                decided(decision),
+                about(decision)
+            )?;
+        }
+    }
+
+    // Decisions are lined up by position, like everything in a diff. Once
+    // the runs do different things, the ones after are not the same calls.
+    let elsewhere = result.divergences.iter().find(|divergence| {
+        decision_of(&divergence.a).is_none() && decision_of(&divergence.b).is_none()
+    });
+    if let Some(other) = elsewhere {
+        writeln!(
+            out,
+            "\nThe runs also differ in what they did, first at step {} ({}: {}). \
+             From there on decisions are lined up by position and may not be about the same call; \
+             `tether diff` without --decisions shows where.",
+            other.step,
+            other.what.name(),
+            other.detail
+        )?;
+    }
+    Ok(())
+}
+
+/// Print the diff. `Ok(true)` when the traces agree. With `only_decisions`,
+/// what is printed is every decision that differs in place of the steps
+/// and the first divergence.
+pub fn diff_traces(a: &str, b: &str, only_decisions: bool) -> anyhow::Result<bool> {
     let (events_a, events_b) = (read(a)?, read(b)?);
     let result = diff(&events_a, &events_b);
 
@@ -84,6 +182,10 @@ pub fn diff_traces(a: &str, b: &str) -> anyhow::Result<bool> {
     writeln!(out, "b: {} ({} events)", run_of(&events_b), events_b.len())?;
     if result.policy_differs {
         writeln!(out, "the two runs were held to different policies")?;
+    }
+    if only_decisions {
+        decisions(&mut out, &result)?;
+        return Ok(result.is_empty());
     }
 
     writeln!(out, "\nstep  requests  tool calls  decisions  (a/b)")?;

@@ -1774,3 +1774,120 @@ hook /v1/tool_calls '{"id": "t2", "name": "Bash", "arguments": {"command": "rm -
         "{said}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn diff_decisions_lists_every_decision_that_differs_with_the_rule_on_each_side() {
+    // Recorded: a write that was allowed, and an `rm` asked about and
+    // answered yes.
+    let (dir, out) = tether_run("cli_diff_decisions", POLICY, "y\n");
+    assert!(out.status.success(), "{out:?}");
+    let original = trace_in(&dir);
+    let replay_under = |name: &str, policy: &str| {
+        let file = dir.join(format!("{name}.toml"));
+        fs::write(&file, policy).expect("write policy");
+        let replayed = dir.join(format!("{name}.jsonl"));
+        let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+            .args(["replay", &original, "--policy"])
+            .arg(&file)
+            .arg("--out")
+            .arg(&replayed)
+            .output()
+            .expect("run tether");
+        assert!(out.status.success(), "{out:?}");
+        replayed.to_str().expect("utf-8 path").to_owned()
+    };
+    let decisions = |other: &str| {
+        let out = tether(&["diff", &original, other, "--decisions"]);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+
+    // Replayed under a policy that denies everything: both tool decisions
+    // flip, and both are listed, not only the first.
+    let strict = replay_under(
+        "strict",
+        "[[rule]]\nname = \"nothing\"\naction = \"deny\"\nreason = \"locked down\"\n",
+    );
+    let (code, said) = decisions(&strict);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("held to different policies"), "{said}");
+    assert!(said.contains("2 decisions differ, 3 the same"), "{said}");
+    assert!(
+        said.contains(
+            "  a (seq 7): allow, rule writes\n  b (seq 7): deny, rule nothing: locked down"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "step 2  exec {\"argv\":[\"rm\",\"notes.txt\"]}\n  a (seq 16): ask, answered yes by cli, rule no-rm\n  b (seq 16): deny, rule nothing: locked down"
+        ),
+        "{said}"
+    );
+    // The runs did the same things, so there is nothing else to point at.
+    assert!(!said.contains("also differ"), "{said}");
+    // Without the flag the same diff shows the first and counts the rest.
+    let plain = tether(&["diff", &original, &strict]);
+    let plain = String::from_utf8_lossy(&plain.stdout);
+    assert!(
+        plain.contains("first divergence: step 1, policy.decision"),
+        "{plain}"
+    );
+    assert!(plain.contains("1 more after it"), "{plain}");
+
+    // The same rules under other names decide the same: nothing differs.
+    let renamed = replay_under("renamed", &POLICY.replace("writes", "write-anything"));
+    let (code, said) = decisions(&renamed);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("no decision differs, 5 the same"), "{said}");
+
+    // A trace and itself.
+    let (code, said) = decisions(&original);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(!said.contains("different policies"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn diff_decisions_sets_apart_what_only_one_run_decided() {
+    // The recording denies the `rm`; the replay allows it, has no result
+    // for it and stops, so the rest of the run is in the recording alone.
+    let (dir, _) = tether_run(
+        "cli_diff_decisions_short",
+        &POLICY.replace("action = \"ask\"", "action = \"deny\""),
+        "",
+    );
+    let original = trace_in(&dir);
+    let allow = dir.join("allow.toml");
+    fs::write(
+        &allow,
+        "[[rule]]\nname = \"anything\"\naction = \"allow\"\n",
+    )
+    .expect("write");
+    let (_, replayed, out) =
+        tether_replay(&dir, &["--policy", allow.to_str().expect("utf-8 path")], "");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+
+    let out = tether(&["diff", &original, &replayed, "--decisions"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("1 decision differs, 3 the same, 1 in one run only"),
+        "{said}"
+    );
+    assert!(
+        said.contains("  a (seq 16): deny, rule no-rm: denied by rule no-rm\n  b (seq 16): allow, rule anything"),
+        "{said}"
+    );
+    assert!(
+        said.contains("in one run only, with nothing to set beside it:\n  step 3, a (seq 21): allow, no rule  model request to fake-1"),
+        "{said}"
+    );
+    assert!(
+        said.contains("The runs also differ in what they did, first at step 3"),
+        "{said}"
+    );
+}
