@@ -21,6 +21,8 @@ Tether records an agent run, replays it, and shows where two runs differ.
 - **Diff.** Two runs are lined up step by step, down to the message that
   differs and the rule that decided.
 
+![An unmodified Claude Agent SDK agent runs under Tether and its rm is denied by a rule; tether policy test shows which decision a looser policy would change; tether replay plays the run back with no divergence](docs/media/agent-sdk.gif)
+
 The agent does not have to be written for Tether. This is an agent built on
 the Claude Agent SDK, started with one command and no change to its model
 calls:
@@ -51,8 +53,11 @@ the `rm`. The second played it back with nothing live. The third asked what
 another policy would have decided about the same calls, and named the rule
 on each side. `tether diff a b --decisions` answers the same question for
 two runs that happened, and `tether ui <run> --at 15` opens the trace on
-that call, with the rule's text beside it. This is the
-[Claude Agent SDK example](examples/claude-agent-sdk), and
+that call, with the rule's text beside it:
+
+![The trace viewer open on the denied Bash call of that run, with the decision, the reason and the text of the rule that refused it](docs/media/agent-sdk-ui.jpg)
+
+This is the [Claude Agent SDK example](examples/claude-agent-sdk), and
 [How replay works](docs/REPLAY.md) is the long version.
 
 Replay is also what the rest is built on. An eval is a replay of many runs:
