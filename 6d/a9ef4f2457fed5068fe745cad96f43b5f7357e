@@ -1,0 +1,85 @@
+.github/workflows/docs.yml
+  s_830eda70c48de9::t_12b806bf0851f1 11-18,23-24,26-27,33-35,46,54-56
+CLAUDE.md
+  s_830eda70c48de9::t_12b806bf0851f1 67
+docs/cli.md
+  s_830eda70c48de9::t_12b806bf0851f1 3
+docs/concepts.md
+  s_830eda70c48de9::t_12b806bf0851f1 25-27,72,75-79
+  s_830eda70c48de9::t_27210a07ba1858 73-74
+docs/getting-started.md
+  s_830eda70c48de9::t_12b806bf0851f1 77-79,86-89
+docs/policy-reference.md
+  s_830eda70c48de9::t_12b806bf0851f1 45-48,59-74
+scripts/cli_docs.py
+  s_830eda70c48de9::t_27210a07ba1858 7
+  s_830eda70c48de9::t_12b806bf0851f1 44-45,49-50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "6da9ef4f2457fed5068fe745cad96f43b5f7357e",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:623d71cbc1edac2f121348101fa4e64cc607e0a11a819b77db87e95e70d0d528",
+      "stats": {
+        "total_additions": 67,
+        "total_deletions": 27,
+        "accepted_lines": 64,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/docs.yml": {
+            "total_additions": 19,
+            "total_deletions": 7,
+            "accepted_lines": 19,
+            "overriden_lines": 0
+          },
+          "CLAUDE.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/cli.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/concepts.md": {
+            "total_additions": 13,
+            "total_deletions": 7,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          },
+          "docs/getting-started.md": {
+            "total_additions": 8,
+            "total_deletions": 2,
+            "accepted_lines": 7,
+            "overriden_lines": 0
+          },
+          "docs/policy-reference.md": {
+            "total_additions": 20,
+            "total_deletions": 5,
+            "accepted_lines": 20,
+            "overriden_lines": 0
+          },
+          "scripts/cli_docs.py": {
+            "total_additions": 5,
+            "total_deletions": 4,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"6da9ef4f2457fed5068fe745cad96f43b5f7357e","tree":"ceab63789ad24d3131fd351bddeebd304699e247","files":{".github/workflows/docs.yml":"9cbdfc4f896254789086f50cc1ad9979a355f52e","CLAUDE.md":"426c24377530ef32e1980bbe9106b824eddb577d","docs/cli.md":"9901a7dabeacf1ed16ee60029f264af3947ad0e0","docs/concepts.md":"3ae7687e0c91963d1a561ffee4e1b7173027b247","docs/getting-started.md":"1a058f672cfe803a79c321b030a96cdadd1c2090","docs/policy-reference.md":"5298c576caed434032c4426288f0cc94f6689b9d","scripts/cli_docs.py":"6e13b89d4bc4badd9f23b49146186b970c0dd4b4"},"digest":"48a4f58e406a839d84cda617b081c46fac8c16f33c4f6d1adce342c2d64b44bc"}
+}
