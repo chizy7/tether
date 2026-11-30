@@ -1,11 +1,14 @@
 {
   "name": "tether-pi-example",
   "private": true,
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "description": "A Pi coding agent, recorded by Tether through its model endpoint.",
   "scripts": {
     "start": "./run.sh"
   },
   "dependencies": {
-    "@mariozechner/pi-coding-agent": "0.73.1"
+    "@earendil-works/pi-coding-agent": "1.7.0"
   }
 }

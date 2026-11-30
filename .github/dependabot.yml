@@ -30,6 +30,7 @@ updates:
     directories:
       - /sdks/typescript
       - /examples/raw-loop-ts
+      - /examples/pi
     schedule:
       interval: weekly
     groups:
