@@ -83,3 +83,13 @@ typescript-fmt:
 # Regenerate the Python gRPC stubs after changing proto/tether.proto.
 proto:
     sh sdks/python/scripts/gen_proto.sh
+
+# Regenerate the command reference from the binary, then build the docs site into target/book.
+docs:
+    cargo build -p tether-cli
+    python3 scripts/cli_docs.py target/debug/tether
+    mdbook build
+
+# Serve the docs site locally and rebuild on change.
+docs-serve:
+    mdbook serve --open

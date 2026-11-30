@@ -10,6 +10,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/chizy7/tether" alt="License: Apache-2.0"></a>
 </p>
 
+<p align="center">
+  <a href="https://chizy7.github.io/tether/getting-started.html">Getting started</a> ·
+  <a href="https://chizy7.github.io/tether/wrapping-your-agent.html">Wrapping your agent</a> ·
+  <a href="https://chizy7.github.io/tether/policy-reference.html">Policy reference</a> ·
+  <a href="https://chizy7.github.io/tether/cli.html">Commands</a>
+</p>
+
 Tether records an agent run, replays it, and shows where two runs differ.
 
 - **Record.** Every model call, tool call and policy decision an agent makes

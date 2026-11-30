@@ -1,0 +1,50 @@
+name: docs
+
+# Builds the docs site from docs/ with mdBook and publishes it to GitHub
+# Pages on every push to master. The command reference is regenerated from
+# the binary first, so it cannot drift from the code.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths: ["docs/**", "book.toml", "scripts/cli_docs.py", ".github/workflows/docs.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p tether-cli
+      - run: python3 scripts/cli_docs.py target/debug/tether
+      - name: Command reference is current
+        run: git diff --exit-code -- docs/cli.md
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook
+      - run: mdbook build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/book
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
