@@ -1,0 +1,83 @@
+.github/dependabot.yml
+  s_830eda70c48de9::t_fa51ca1fd5a0db 33
+.github/workflows/ci.yml
+  s_830eda70c48de9::t_fa51ca1fd5a0db 128-132
+examples/pi/README.md
+  s_830eda70c48de9::t_fa51ca1fd5a0db 3,24,77-78
+examples/pi/package.json
+  s_830eda70c48de9::t_fa51ca1fd5a0db 4-6
+  s_830eda70c48de9::t_54f50d71cef212 12
+examples/pi/tether.ts
+  s_830eda70c48de9::t_54f50d71cef212 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "f1ac465b8286de899672ea35a9d9b8ad09354ed8",
+  "branch": "chore/pi-example-renamed-package",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b66d56da4dc1b3d084219c4ba6df8ecb5c9648f58ed6bc73f227f98548ebdc1f",
+      "total_additions": 15,
+      "total_deletions": 5,
+      "accepted_lines": 15,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b66d56da4dc1b3d084219c4ba6df8ecb5c9648f58ed6bc73f227f98548ebdc1f",
+      "stats": {
+        "total_additions": 15,
+        "total_deletions": 5,
+        "accepted_lines": 15,
+        "overriden_lines": 0,
+        "files": {
+          ".github/dependabot.yml": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          ".github/workflows/ci.yml": {
+            "total_additions": 5,
+            "total_deletions": 0,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "examples/pi/README.md": {
+            "total_additions": 4,
+            "total_deletions": 3,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "examples/pi/package.json": {
+            "total_additions": 4,
+            "total_deletions": 1,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "examples/pi/tether.ts": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"f1ac465b8286de899672ea35a9d9b8ad09354ed8","tree":"d260053b35879b967d9c418cd8c3ff38376c2758","files":{".github/dependabot.yml":"c3f6280e58d553660b53d103c571a4618ed095b2",".github/workflows/ci.yml":"12ca5cf260eca7cfe9ecf5d9f94e63b0dfaad17c","examples/pi/README.md":"c09e27aa92e3afa873bd3d599cddec57af86a860","examples/pi/package.json":"3c9f3848e883b4efed2c3827e93821258b4fc797","examples/pi/tether.ts":"d4fb992cb08c1c47508eafb0453431c7f1f03a88"},"digest":"0e98618b88a6672c191a1514b1c5e99fb53a4d677e75368727c9e27610c8db84"}
+}
