@@ -74,13 +74,19 @@ tether policy test .tether/run_<id>.jsonl --policy looser.toml
 
 One row per tool call: the decision that was recorded and its rule, beside
 the decision the new policy makes and its rule. The `rm` row is marked
-`changed`, with its arguments under it, and the command exits 1 to say so. To see the same thing as a
-run, replay under the new policy and diff the decisions:
+`changed`, with its arguments under it, and the command exits 1 to say so.
+To see the same thing as a run, replay under the new policy and diff the
+decisions:
 
 ```sh
 tether replay .tether/run_<id>.jsonl --policy looser.toml --out looser.jsonl
 tether diff --decisions .tether/run_<id>.jsonl looser.jsonl
 ```
+
+This replay stops early, and says so: `left the recording and stopped`. The
+new policy lets the `rm` run, the recording has no result for it, and a
+replay never runs a tool to find out. The diff shows the one decision that
+differs, `deny` under `no-rm` in the first run and `allow` in the second.
 
 That is the whole idea: record once, then ask what a different policy or
 prompt would have done, without running anything again.

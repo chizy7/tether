@@ -22,7 +22,9 @@ task in steps, and a checkpoint is written at the end of each one.
 ## Trace
 
 The record of a run: one JSONL file, one event per line, append-only, with a
-BLAKE3 hash chain so a tampered or truncated trace fails `verify`. Every
+BLAKE3 hash chain so a trace that was truncated or edited in place fails
+`verify`. The chain is not a signature: it catches accidents, not someone
+who rewrites the whole file. Every
 model request and response, every tool call and result, every policy
 decision and every budget tick is in it. Large payloads live beside it in a
 content-addressed blob store, one blob per message, so a growing
@@ -67,8 +69,12 @@ It is not a framework. It has no opinion about how your agent loops, what
 it is prompted with or how it remembers. The agent emits model requests and
 tool requests; Tether answers them.
 
-And the default `process` sandbox is not a security boundary. It jails the
-working directory, scrubs the environment, applies rlimits and a seccomp
-filter on Linux, and that is all. The `docker` backend adds namespaces; a
-separate kernel comes with the Firecracker backend in v1.0. The README and
+And the default `process` sandbox is not a security boundary. It starts
+commands in the workspace with only `PATH` in the environment, keeps the
+file tools inside the workspace, applies resource limits and, on Linux, a system call
+filter, and that is all: a command can still reach any file you can, by its
+absolute path. The `docker` backend mounts only the workspace and has its
+own network namespace; a separate kernel comes with the Firecracker backend
+in v1.0.
+[SECURITY.md](https://github.com/chizy7/tether/blob/master/SECURITY.md) and
 [ARCHITECTURE.md](ARCHITECTURE.md) say exactly what each one isolates.

@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from `tether 0.6.0` by `scripts/cli_docs.py`. Do not edit by hand; the text is each command's own `--help`.
+Generated from the `tether` binary by `scripts/cli_docs.py`. Do not edit by hand; the text is each command's own `--help`.
 
 ## `tether`
 

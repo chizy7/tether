@@ -4,7 +4,7 @@ reference cannot drift from the code. Run from the repo root:
 
     python3 scripts/cli_docs.py [path/to/tether]
 """
-import re
+
 import subprocess
 import sys
 from pathlib import Path
@@ -41,12 +41,13 @@ def section(path, text, depth):
     return f"{'#' * depth} `{title}`\n\n```text\n{text}\n```\n"
 
 
+# No version in the page: a release would then make it stale without any
+# command having changed.
 top = help_text()
-version = subprocess.run([binary, "--version"], capture_output=True, text=True).stdout.strip()
 parts = [
     "# Command reference\n",
-    f"Generated from `{version}` by `scripts/cli_docs.py`. Do not edit by hand; "
-    "the text is each command's own `--help`.\n",
+    "Generated from the `tether` binary by `scripts/cli_docs.py`. Do not edit by "
+    "hand; the text is each command's own `--help`.\n",
     section([], top, 2),
 ]
 for name in subcommands(top):

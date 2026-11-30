@@ -8,23 +8,31 @@ on:
   push:
     branches: [master]
   pull_request:
-    paths: ["docs/**", "book.toml", "scripts/cli_docs.py", ".github/workflows/docs.yml"]
+    # crates/tether-cli is where every command's --help is written, so a
+    # change there can make docs/cli.md stale.
+    paths:
+      - "docs/**"
+      - "book.toml"
+      - "scripts/cli_docs.py"
+      - "crates/tether-cli/**"
+      - ".github/workflows/docs.yml"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
+# One build per branch. A newer push to a pull request replaces the build
+# under way; a deploy from master is left to finish.
 concurrency:
-  group: pages
-  cancel-in-progress: true
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      # The toolchain rust-toolchain.toml names.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p tether-cli
       - run: python3 scripts/cli_docs.py target/debug/tether
@@ -35,6 +43,7 @@ jobs:
           tool: mdbook
       - run: mdbook build
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'push'
         with:
           path: target/book
 
@@ -42,6 +51,9 @@ jobs:
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

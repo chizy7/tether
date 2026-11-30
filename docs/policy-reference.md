@@ -42,8 +42,10 @@ rule fits: `ask`. The rule's `name` is recorded in `policy.decision.rule`.
 
 ### `match` keys
 
-Each takes one glob or a list of globs. `*` matches within one path
-segment, `**` across segments, `?` one character.
+Each takes one glob or a list of globs. In `argv0` and `path`, `*` matches
+within one path segment, `**` across segments and `?` one character. In
+`tool` and `server`, which are names and not paths, `*` and `?` match a `/`
+as well, so `fs.*` covers every tool of `fs`.
 
 | Key | Matched against | Example |
 | --- | --- | --- |
@@ -54,9 +56,22 @@ segment, `**` across segments, `?` one character.
 
 The built-in server is `sandbox` with `exec`, `read_file`, `write_file` and
 `list_dir`. A program under `tether run --endpoint --tool-hook` reports its
-own tools under `agent`. External servers use their `id`; where one of
-their tool names collides with a sandbox tool, the agent sees it as
-`<id>.<tool>` and rules see the same.
+own tools under `agent`. External servers use their `id`. Where a server's
+tool has the name of one already in the list, a sandbox tool's or an earlier
+server's, the agent sees it as `<id>__<tool>`. Rules see `<id>.<tool>`
+either way.
+
+A `deny` or an `ask` errs toward matching, and an `allow` toward not
+matching:
+
+- In `argv0` and `path`, a `deny` or an `ask` ignores letter case, since
+  many filesystems do: `RM` and `SECRETS/` are caught. An `allow` matches as
+  written.
+- A `path` that climbs out with `..` matches every `deny` and `ask` that has
+  a `path`, and no `allow`.
+- A rule matches a command by its name. It does not see through `sh -c`,
+  `env` or a renamed copy of the program, so a policy that has to hold
+  allows narrowly and denies the rest.
 
 ```toml
 [[rule]]
