@@ -1,0 +1,312 @@
+# Command reference
+
+Generated from the `tether` binary by `scripts/cli_docs.py`. Do not edit by hand; the text is each command's own `--help`.
+
+## `tether`
+
+```text
+Run agents you don't trust on infrastructure you do.
+
+Usage: tether <COMMAND>
+
+Commands:
+  run      Run an agent under a policy
+  replay   Re-run a recorded trace, answering it from the recording: no network and no cost. Policy is evaluated again, so `--policy` shows what a changed policy would have decided. Writes a new trace to compare with `tether diff`. Exits 1 if the replay left the recording and stopped
+  diff     Align two traces by step and report where they diverge. Takes the paths of two `<run>.jsonl`. Exits 0 if they agree, 1 if they diverge and 2 if either cannot be read
+  eval     Replay every recorded task in a suite and check each against the assertions in the suite's `eval.toml`. With `--system` or `--model` each task is asked again under the change, live from the first request that differs, so this makes real, billed model calls. Exits 0 if every task passes, 1 if any fails and 2 if the suite cannot be run
+  ui       Look at a trace in the browser: steps down the side, the events of each, and any stored message or result on a click. Policy refusals, asks and halts stand out. With two traces, also where they diverge. Serves on this machine only, until Ctrl-C
+  export   Send a trace somewhere else in another format
+  tools    List the tools an agent would see under a policy, by server, without starting a run. Connects every `[[mcp_server]]` the policy names, so a server that cannot be reached shows up here first
+  policy   Work with a policy file
+  inspect  Print a trace in readable form. Takes the path of a `<run>.jsonl`
+  resume   Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
+  verify   Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
+  pack     Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`
+  unpack   Unpack a packed trace and verify what comes out
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+```
+
+## `tether run`
+
+```text
+Run an agent under a policy.
+
+With `--script`, the agent is a script: a task and the model's replies, played by tether itself, asking at the terminal when policy says `ask`. With a command after `--`, the agent is that program: the daemon is started if it is not running and the program is told where to find it, in TETHER_SOCKET, TETHER_DIR and TETHER_POLICY.
+
+With `--endpoint` the program need not know Tether at all: a run is created for it, and it is given Tether as its model provider, in ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY (or the OPENAI_ pair). Every model call it makes is then recorded on its way to the real provider, whose key stays with Tether.
+
+Usage: tether run [OPTIONS] [-- <COMMAND>...]
+
+Arguments:
+  [COMMAND]...
+          The agent program and its arguments
+
+Options:
+      --script <SCRIPT>
+          JSON script: `{"task": "...", "replies": [[<content block>, ...], ...]}`, one list of blocks per model turn. With `--endpoint` and a command, the replies stand in for the provider and there is no task
+
+      --policy <POLICY>
+          Policy file. Without one there are no rules, so every call asks
+
+      --dir <DIR>
+          Where the trace and the sandbox workspace go
+          
+          [default: .tether]
+
+      --endpoint
+          Create a run for the command and point it at Tether as its model provider, by the environment variables its provider's SDK reads
+
+      --provider <PROVIDER>
+          With `--endpoint`: the provider the command's requests go on to, `anthropic` or `openai_compat`. Its key is read from this command's environment and is not passed to the command
+          
+          [default: anthropic]
+
+      --tool-hook
+          With `--endpoint`: the command reports the tools it runs, asking at POST /v1/tool_calls before each and reporting at POST /v1/tool_results after, so policy decides on them and the trace holds them. Without this the run is model-only
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `tether replay`
+
+```text
+Re-run a recorded trace, answering it from the recording: no network and no cost. Policy is evaluated again, so `--policy` shows what a changed policy would have decided. Writes a new trace to compare with `tether diff`. Exits 1 if the replay left the recording and stopped
+
+Usage: tether replay [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Path of the `<run>.jsonl` to replay
+
+Options:
+      --out <OUT>               Where to write the new trace. Default: `<run>.replay.jsonl`
+      --policy <POLICY>         Hold the replay to this policy instead of the recorded one
+      --system <SYSTEM>         Replace the system prompt of every replayed request
+      --model <MODEL>           Ask this model instead of the recorded one, through the same provider. The recording has no answer from it, so this needs `--live-after-divergence`
+      --live-after-divergence   When the replay asks for something the recording does not have, carry on live: the real model, and real tools in a fresh workspace beside the new trace
+      --script <SCRIPT>         A script to stand in for the live model, as in `tether run`
+      --trust-recorded-servers  When carrying on live, start the MCP servers named by the policy recorded in the trace. Without this only the servers in a `--policy` file are started, because a trace can come from anyone and a stdio server is a command to run
+  -h, --help                    Print help
+```
+
+## `tether diff`
+
+```text
+Align two traces by step and report where they diverge. Takes the paths of two `<run>.jsonl`. Exits 0 if they agree, 1 if they diverge and 2 if either cannot be read.
+
+With `--decisions`, lists every policy decision that differs between the two, with the rule on each side, in place of the first divergence. The exit status is the same.
+
+Usage: tether diff [OPTIONS] <A> <B>
+
+Arguments:
+  <A>
+          
+
+  <B>
+          
+
+Options:
+      --decisions
+          List every decision that differs, not only the first divergence
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `tether eval`
+
+```text
+Replay every recorded task in a suite and check each against the assertions in the suite's `eval.toml`. With `--system` or `--model` each task is asked again under the change, live from the first request that differs, so this makes real, billed model calls. Exits 0 if every task passes, 1 if any fails and 2 if the suite cannot be run
+
+Usage: tether eval [OPTIONS] <SUITE>
+
+Arguments:
+  <SUITE>  A directory of recorded traces (`.jsonl` or packed `.tar`) and an `eval.toml`
+
+Options:
+      --json                    Print one JSON report when the suite finishes
+      --system <SYSTEM>         Replace the system prompt of every request
+      --model <MODEL>           Ask this model instead of the recorded one, through the same provider
+      --policy <POLICY>         Hold every task to this policy instead of its recorded one
+      --out <OUT>               Where the new traces go. Default: `<suite>/.eval`, replaced on each run
+      --scripts <SCRIPTS>       A directory of scripts, `<task>.json` each, to stand in for the live model, as in `tether run --script`. For tests and demos
+      --trust-recorded-servers  For tasks asked again live, start the MCP servers named by each recording's own policy. Without this only the servers in a `--policy` file are started
+  -h, --help                    Print help
+```
+
+## `tether ui`
+
+```text
+Look at a trace in the browser: steps down the side, the events of each, and any stored message or result on a click. Policy refusals, asks and halts stand out. With two traces, also where they diverge. Serves on this machine only, until Ctrl-C
+
+Usage: tether ui [OPTIONS] <RUN> [RUN_B]
+
+Arguments:
+  <RUN>    Path of a `<run>.jsonl` or a packed `<run>.tar`
+  [RUN_B]  A second trace, to compare the first with
+
+Options:
+      --port <PORT>              The port to serve on. Default: one that is free [default: 0]
+      --no-open                  Do not open a browser; just print the address
+      --at <AT>                  Open on this event of the first trace, by its `seq`: the number `inspect`, `diff` and `policy test` print
+      --export                   Write the page and the trace as one static HTML file and exit, in place of serving it. The file opens with no server and no network, so a run can be attached to an issue or posted
+      --out <OUT>                With `--export`: where to write. Default: `<run>.html` beside the first trace. An existing file is not replaced
+      --inline-cap <INLINE_CAP>  With `--export`: the most stored content, in bytes, to put in the file. Smaller pieces go in first; a piece left out is named in the file by where it is beside the trace [default: 8388608]
+      --redact-messages          With `--export`: leave every model message out of the file, prompts and replies both. Tool calls and their results stay
+  -h, --help                     Print help
+```
+
+## `tether export`
+
+```text
+Send a trace somewhere else in another format
+
+Usage: tether export <COMMAND>
+
+Commands:
+  otlp  Export a trace as OpenTelemetry spans: one trace per run, a span per step, and under it a span for each model call, tool call and policy decision. Sent as OTLP over HTTP in JSON to a collector, by default the one at `http://localhost:4318`. The standard variables `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME` are read. No message or tool content is sent
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+### `tether export otlp`
+
+```text
+Export a trace as OpenTelemetry spans: one trace per run, a span per step, and under it a span for each model call, tool call and policy decision. Sent as OTLP over HTTP in JSON to a collector, by default the one at `http://localhost:4318`. The standard variables `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME` are read. No message or tool content is sent
+
+Usage: tether export otlp [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Path of the `<run>.jsonl`, or a packed `<run>.tar`
+
+Options:
+      --follow               Keep reading the trace as it is written and export each span as it completes, until the run finishes or halts, or Ctrl-C
+      --endpoint <ENDPOINT>  The collector's address; `/v1/traces` is added to it
+      --out <OUT>            Write the OTLP requests to this file, one JSON document per line, and send nothing
+  -h, --help                 Print help
+```
+
+## `tether tools`
+
+```text
+List the tools an agent would see under a policy, by server, without starting a run. Connects every `[[mcp_server]]` the policy names, so a server that cannot be reached shows up here first
+
+Usage: tether tools [OPTIONS]
+
+Options:
+      --policy <POLICY>  Policy file. Without one, only the built-in sandbox tools
+      --json             Print the full tool list as JSON instead of a table
+  -h, --help             Print help
+```
+
+## `tether policy`
+
+```text
+Work with a policy file
+
+Usage: tether policy <COMMAND>
+
+Commands:
+  test  Try a policy against a recorded run without running anything: one row per tool call, with the decision that was recorded and its rule beside the decision this policy makes and its rule. Exits 0 if no decision changes, 1 if any does and 2 if the trace or the policy cannot be read
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+### `tether policy test`
+
+```text
+Try a policy against a recorded run without running anything: one row per tool call, with the decision that was recorded and its rule beside the decision this policy makes and its rule. Exits 0 if no decision changes, 1 if any does and 2 if the trace or the policy cannot be read
+
+Usage: tether policy test [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Path of a `<run>.jsonl` or a packed `<run>.tar`
+
+Options:
+      --policy <POLICY>  The policy to try. Without one, the policy recorded in the trace
+      --json             Print one JSON report in place of the table, for CI
+  -h, --help             Print help
+```
+
+## `tether inspect`
+
+```text
+Print a trace in readable form. Takes the path of a `<run>.jsonl`
+
+Usage: tether inspect <RUN>
+
+Arguments:
+  <RUN>  
+
+Options:
+  -h, --help  Print help
+```
+
+## `tether resume`
+
+```text
+Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
+
+Usage: tether resume [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Path of the `<run>.jsonl` to resume
+
+Options:
+      --policy <POLICY>         Hold the run to this policy from here on, in place of the one in the trace: a raised budget after a budget halt, or changed rules. The trace records the change. The MCP servers it names must be the ones the run already has
+      --script <SCRIPT>         A script to stand in for the live model, as in `tether run`. Its replies are the ones still to come
+      --trust-recorded-servers  Start the MCP servers the run's recorded policy names. Needed to resume a run that used any, and only right for a trace you made: a stdio server is a command to run
+  -h, --help                    Print help
+```
+
+## `tether verify`
+
+```text
+Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
+
+Usage: tether verify <RUN>
+
+Arguments:
+  <RUN>  
+
+Options:
+  -h, --help  Print help
+```
+
+## `tether pack`
+
+```text
+Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`
+
+Usage: tether pack [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  Path of the `<run>.jsonl` to pack
+
+Options:
+      --out <OUT>  Where to write the tar. Default: `<run>.tar` beside the trace
+  -h, --help       Print help
+```
+
+## `tether unpack`
+
+```text
+Unpack a packed trace and verify what comes out
+
+Usage: tether unpack [OPTIONS] <TAR>
+
+Arguments:
+  <TAR>  Path of the `<run>.tar`
+
+Options:
+      --dir <DIR>  Directory to unpack into. Default: beside the tar
+  -h, --help       Print help
+```

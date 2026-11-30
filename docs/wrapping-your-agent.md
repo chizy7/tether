@@ -1,0 +1,117 @@
+# Wrapping your agent
+
+Tether does not run your agent's loop. It answers two things the loop asks
+for, a model turn and a tool call, and records both. There are three ways to
+hand it those two things, from least to most code.
+
+| Route | Code change | What the trace holds | Replay |
+| --- | --- | --- | --- |
+| `tether run --endpoint` | None; an environment variable | Every model call. Tool calls too, with `--tool-hook` and a hook in the framework | Model calls from the recording; tools from the recording when hooked |
+| SDK, two call sites | Two lines, where you called the provider and where you ran a tool | Everything, and the tools run in Tether's sandbox | Everything |
+| Rust, in process | `tether_core::Run` | Everything | Everything |
+
+Pick the first when the agent is a framework you do not control. Pick the
+second when the loop is yours.
+
+## Route 1: Tether as the model endpoint
+
+```sh
+tether run --endpoint --policy tether.toml -- python agent.py
+```
+
+Tether creates a run, starts the program, and gives it Tether as its model
+provider through the environment variables the provider's SDK already reads:
+`ANTHROPIC_BASE_URL` and `ANTHROPIC_API_KEY`, or with `--provider
+openai_compat` the `OPENAI_` pair. The key the program sees is a per-run
+token; the real key stays with Tether. Every request is recorded on its way
+to the provider and the response comes back unchanged, streaming included.
+
+That records model calls. Tool calls happen inside the program, where Tether
+cannot see them, so a run made this way is `model_only` unless the framework
+has a tool hook. With `--tool-hook`, the program asks `POST /v1/tool_calls`
+before each tool and reports `POST /v1/tool_results` after, so policy
+decides on them and the trace holds them. Two frameworks are wired up as
+examples:
+
+- [Claude Agent SDK](https://github.com/chizy7/tether/tree/master/examples/claude-agent-sdk):
+  `PreToolUse` and `PostToolUse` hooks, 28 lines, one `hooks=` argument.
+- [Pi](https://github.com/chizy7/tether/tree/master/examples/pi): an
+  extension on Pi's `tool_call` event.
+
+In the trace, the program's tools appear under the server `agent`, so rules
+name them `agent.Bash`, `agent.Write` and so on. Tether refuses and records;
+the hook carries the refusal out, since the tool is the program's own.
+
+A model-only run still replays: every model request is answered from the
+recording, which is enough to re-ask "what would this prompt have done" with
+`replay --system`.
+
+## Route 2: the SDK
+
+Keep your loop. Replace the provider call with `run.complete` and the tool
+dispatch with `run.call_tool`. Tools then run in Tether's sandbox, or on an
+MCP server the policy names, and every call goes through policy.
+
+Python (`pip install tether-agents`):
+
+```python
+import tether
+
+with tether.Run(policy="tether.toml") as run:
+    messages = [tether.user("Write hello.txt, then show me what is in it.")]
+    while True:
+        reply = run.complete(model="claude-opus-5-5", messages=messages)
+        messages.append(reply.message)
+        if not reply.tool_calls:
+            run.finish(reply.text)
+            break
+        results = [run.call_tool(call) for call in reply.tool_calls]
+        messages.append(tether.tool_results(results))
+```
+
+TypeScript (`npm install tether-agents`):
+
+```ts
+import { Run, toolResults, user } from "tether-agents";
+
+const run = await Run.start({ policy: "tether.toml" });
+const messages = [user("Write hello.txt, then show me what is in it.")];
+for (;;) {
+  const reply = await run.complete({ model: "claude-opus-5-5", messages });
+  messages.push(reply.message);
+  if (reply.toolCalls.length === 0) {
+    await run.finish(reply.text);
+    break;
+  }
+  const results = [];
+  for (const call of reply.toolCalls) results.push(await run.callTool(call));
+  messages.push(toolResults(results));
+}
+run.close();
+```
+
+Both are thin clients for the daemon, `tetherd`, over gRPC on a Unix
+socket. `Run` starts the daemon if none answers; it exits a few seconds
+after its last run. `run.tools` is the merged list the policy produced,
+each entry with the server that owns it. The provider key comes from the
+daemon's environment (`ANTHROPIC_API_KEY`, or `OPENAI_BASE_URL` and
+`OPENAI_API_KEY` with `provider="openai_compat"`); a `script=` stands in for
+the model so tests need no key.
+
+The [OpenAI Agents SDK example](https://github.com/chizy7/tether/tree/master/examples/openai-agents-sdk)
+shows the same two call sites inside a framework that exposes them: its
+`Model` interface and function tools, about forty lines.
+
+## Route 3: Rust, in process
+
+`tether_core::Run` is what the daemon wraps. An agent written in Rust links
+it directly; the [raw-loop example](https://github.com/chizy7/tether/tree/master/examples/raw-loop)
+is the whole pattern in one file.
+
+## What the agent sees
+
+Whichever route, the agent is never told it is being watched. A denied tool
+call comes back as an ordinary failed result with the reason; an `ask` that
+nobody answers halts the run, which can be resumed once someone does. The
+policy, the sandbox backend and the tool list are all recorded in the
+trace's first event, so a trace is its own explanation.

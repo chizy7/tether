@@ -129,7 +129,11 @@ in `sdks/typescript/biome.json`.
 - **No em dashes** in prose, docs or comments. `just check` and CI fail on
   one anywhere in the repository.
 - **Docs change with the code.** If behaviour a document describes changes,
-  the document changes in the same PR.
+  the document changes in the same PR. `docs/` is also the site at
+  https://chizy7.github.io/tether, built by mdBook on every push to master;
+  `docs/cli.md` is generated from the binary by `scripts/cli_docs.py`, so a
+  new command or flag means running it and committing the result. The
+  `docs` check fails when it is stale.
 - **The changelog changes with the code.** See below.
 
 ## The changelog

@@ -48,17 +48,17 @@ the maintainer has wrapped an agent with it.
 
 ## Shipped
 
-What each release contains is in [CHANGELOG.md](../CHANGELOG.md). The
+What each release contains is in [CHANGELOG.md](https://github.com/chizy7/tether/blob/master/CHANGELOG.md). The
 checklists the phases were built from are in this file's git history.
 
 | Phase | Released | Demo |
 | --- | --- | --- |
-| v0.1 it records | 2026-11-18, untagged | [raw-loop](../examples/raw-loop) |
-| v0.2 it refuses | 2026-11-18, untagged | [refuses](../examples/refuses) |
-| v0.3 it replays | 2026-11-21, v0.3.0 | [replays](../examples/replays) |
-| v0.4 it evals | 2026-11-22, v0.4.0 | [evals](../examples/evals) |
-| v0.5 it connects | 2026-11-22, v0.5.0 | [mcp-filesystem](../examples/mcp-filesystem) |
-| v0.6 it replays anything | 2026-11-29, v0.6.0 | [claude-agent-sdk](../examples/claude-agent-sdk) |
+| v0.1 it records | 2026-11-18, untagged | [raw-loop](https://github.com/chizy7/tether/tree/master/examples/raw-loop) |
+| v0.2 it refuses | 2026-11-18, untagged | [refuses](https://github.com/chizy7/tether/tree/master/examples/refuses) |
+| v0.3 it replays | 2026-11-21, v0.3.0 | [replays](https://github.com/chizy7/tether/tree/master/examples/replays) |
+| v0.4 it evals | 2026-11-22, v0.4.0 | [evals](https://github.com/chizy7/tether/tree/master/examples/evals) |
+| v0.5 it connects | 2026-11-22, v0.5.0 | [mcp-filesystem](https://github.com/chizy7/tether/tree/master/examples/mcp-filesystem) |
+| v0.6 it replays anything | 2026-11-29, v0.6.0 | [claude-agent-sdk](https://github.com/chizy7/tether/tree/master/examples/claude-agent-sdk) |
 
 0.4.1 was a correction and not a phase: the docs and package keywords had
 said Tether connected to MCP servers before any client existed. v0.5 built

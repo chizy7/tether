@@ -363,5 +363,5 @@ frozen at v0. The mechanics above are in
 
 One honest note to end on: the default sandbox runs commands as ordinary
 child processes and is not a security boundary. The
-[README](../README.md#honest-note-on-sandboxing) says exactly what it does
+[README](https://github.com/chizy7/tether/blob/master/README.md#honest-note-on-sandboxing) says exactly what it does
 and does not stop.

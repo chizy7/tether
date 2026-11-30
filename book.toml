@@ -1,0 +1,17 @@
+[book]
+title = "Tether"
+description = "Tether, a harness for agents: record every run, replay it exactly, diff what changed."
+authors = ["Chizy"]
+language = "en"
+src = "docs"
+
+[build]
+build-dir = "target/book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/chizy7/tether"
+edit-url-template = "https://github.com/chizy7/tether/edit/master/{path}"
+site-url = "/tether/"
+default-theme = "light"
+preferred-dark-theme = "navy"
