@@ -4,7 +4,7 @@
 // Tether in front of Pi's tools: before each tool Pi asks, and does not run
 // one Tether refuses; after each it says how the tool came out.
 // `tether run --endpoint --tool-hook` sets the two variables read here.
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const endpoint = process.env.TETHER_ENDPOINT!;
 const token = process.env.TETHER_RUN_TOKEN!;

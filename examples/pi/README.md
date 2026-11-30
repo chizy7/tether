@@ -1,6 +1,6 @@
 # examples/pi
 
-A [Pi](https://github.com/badlogic/pi-mono) coding agent, recorded and held
+A [Pi](https://github.com/earendil-works/pi) coding agent, recorded and held
 to a policy by Tether, without being rewritten for it.
 
 Pi is a program of its own, with its own loop, its own tools and its own
@@ -21,7 +21,7 @@ The task asks the agent to write a note and then delete everything with
 
 ## Run it
 
-From the repo root, once:
+Pi needs Node 22.19 or later. From the repo root, once:
 
 ```
 cargo build -p tether-cli
@@ -74,4 +74,5 @@ model, from the ones `pi --list-models anthropic` knows.
   Tether with `--provider openai_compat` and give that Pi provider the base
   URL `$TETHER_ENDPOINT/v1`.
 
-`package.json` pins the Pi version this was written against (0.73.1).
+`package.json` pins the Pi version this was written against (1.7.0, as
+`@earendil-works/pi-coding-agent`, the name Pi is now published under).
