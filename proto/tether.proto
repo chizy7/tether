@@ -23,6 +23,12 @@ service Tether {
   // Every run the daemon knows of, one summary each: the runs it holds, and
   // the traces in its own directory left by runs it does not.
   rpc ListRuns(ListRunsRequest) returns (RunList);
+  // Carry a halted run on from its last checkpoint, as `tether resume` does:
+  // in the same trace, in a fresh workspace, under the policy it was held
+  // to. Returns once the run is running again. Its agent is gone, so the
+  // daemon carries it on itself as a plain tool loop, to its end or its
+  // next halt. Takes the operator credential and nothing else.
+  rpc Resume(ResumeRequest) returns (RunSummary);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -33,6 +39,12 @@ service Tether {
 // included, so that whoever makes a run's calls cannot also approve them
 // unless its creator gave it both.
 //
+// The operator credential stands in for either on Answer, Halt and Events,
+// for any run, and is what Resume takes. The daemon makes it when it starts and writes it to
+// `operator.token` beside its socket, readable by its owner only; a call
+// carries it under `x-tether-operator`. It is for what watches and answers
+// runs it did not create. It creates nothing and makes no run's calls.
+//
 // ListRuns is about no one run and takes no token. It answers whoever can
 // reach the socket, which is this user alone, with summaries and no trace
 // content: no messages, no arguments, no results, and no run's token.
@@ -41,7 +53,8 @@ service Tether {
 //   NOT_FOUND            no such run
 //   UNAUTHENTICATED      the token is missing or is not this run's
 //   INVALID_ARGUMENT     a field that is not valid JSON, an unknown tool name
-//   FAILED_PRECONDITION  the run is halted or finished; the message says why
+//   FAILED_PRECONDITION  the run is halted or finished, or for Resume is not
+//                        halted or cannot be resumed; the message says why
 //   UNIMPLEMENTED        a sandbox or provider this build does not have
 //   INTERNAL             the trace could not be written
 
@@ -146,7 +159,30 @@ message AskAnswer {
   string run_id = 1;
   uint64 subject_seq = 2;    // seq of the tool.call or model.request asked about
   bool allow = 3;
-  string answered_by = 4;    // not used: the daemon records who answered, as "operator"
+  // Who answered, for policy.answer. Read only from a caller with the
+  // operator credential, and then it is `link:<device_id>`; left empty, and
+  // from every other caller whatever it holds, the daemon records "operator".
+  string answered_by = 4;
+  // What the person answering wrote; recorded as policy.answer's `note`,
+  // and on a deny it is part of the reason the agent is given.
+  string note = 5;
+  // The paired device that signed the answer, its signature and what the
+  // signature was made with (`ecdsa_p256_sha256` or `ed25519`). Recorded in
+  // policy.answer as they are given, the signature in hex; the daemon does
+  // not check it. Read only from a caller with the operator credential.
+  string device = 6;
+  bytes signature = 7;
+  string signature_alg = 8;
+}
+
+message ResumeRequest {
+  string run_id = 1;
+  // An answer to the ask the run halted on, if it halted on one nobody
+  // answered. `subject_seq` is that ask's. Resuming does the step again, so
+  // the call is made and asked about again under a new seq: the answer is
+  // given to that ask, if it is about the same call with the same arguments,
+  // and is recorded there. If the step goes another way it answers nothing.
+  AskAnswer answer = 2;
 }
 
 message ListRunsRequest {}

@@ -20,11 +20,12 @@ use tether_mcp::sandbox_server::{SandboxServer, SERVER};
 use tether_mcp::McpClient;
 use tether_models::anthropic::AnthropicAdapter;
 use tether_models::fake::FakeAdapter;
-use tether_models::{Block, Completion, CompletionRequest, Message, ModelAdapter, Role};
+use tether_models::{Completion, Message, ModelAdapter, Role};
 use tether_policy::{Policy, RulePolicy};
 use tether_sandbox::process::ProcessSandbox;
 use tether_sandbox::{Sandbox, SandboxSpec};
 use tether_types::{EventType, Payload, RunId, RunState};
+use tetherd::unattended::{carry_on, result_block, Turn};
 
 use crate::run::{read_policy, trip_on_sigint, Script, TerminalAnswerer};
 
@@ -158,70 +159,6 @@ fn set_system(messages: &mut Vec<Message>, system: &str) {
     match messages.first_mut() {
         Some(first) if first.role == Role::System => *first = prompt,
         _ => messages.insert(0, prompt),
-    }
-}
-
-/// Where a replay had got to when it left the recording: enough to carry on.
-pub(crate) struct Turn {
-    /// The last request made, to copy its model, tools and params.
-    pub(crate) request: CompletionRequest,
-    /// The reply to it.
-    pub(crate) reply: Completion,
-    /// Results of the tool calls the reply asked for that have been made.
-    pub(crate) results: Vec<Block>,
-}
-
-fn result_block(id: &str, result: &tether_types::ToolResult) -> Block {
-    Block::ToolResult {
-        id: id.to_owned(),
-        content: json!(result.content),
-        is_error: result.is_error,
-    }
-}
-
-/// Carry on from `turn` as a plain tool loop: run the tools the model asked
-/// for, feed the results back, stop when it asks for none.
-pub(crate) async fn carry_on(run: &mut Run, mut turn: Turn) -> Result<String, RunError> {
-    loop {
-        let mut said = String::new();
-        let mut asked = 0;
-        for block in &turn.reply.message.content {
-            match block {
-                Block::Text { text } => said.push_str(text),
-                Block::ToolUse {
-                    id,
-                    name,
-                    arguments,
-                } => {
-                    asked += 1;
-                    // Calls made before the divergence already have results.
-                    if asked > turn.results.len() {
-                        let result = run.call_tool(id, name, arguments.clone()).await?;
-                        turn.results.push(result_block(id, &result));
-                    }
-                }
-                Block::ToolResult { .. } | Block::Provider { .. } => {}
-            }
-        }
-        match turn.reply.stop_reason.as_deref() {
-            Some(reason @ ("refusal" | "max_tokens")) => {
-                return Ok(format!("stopped early ({reason}): {said}"));
-            }
-            _ if turn.results.is_empty() => return Ok(said),
-            _ => {}
-        }
-        let mut request = turn.request;
-        request.messages.push(turn.reply.message);
-        request.messages.push(Message {
-            role: Role::Tool,
-            content: turn.results,
-        });
-        let reply = run.complete(request.clone()).await?;
-        turn = Turn {
-            request,
-            reply,
-            results: Vec::new(),
-        };
     }
 }
 

@@ -133,3 +133,42 @@ fn a_resume_marker_carries_a_changed_policy_and_nothing_else_does() {
     let back: EventType = serde_json::from_str(&changed).expect("deserialize");
     assert_eq!(back, state(Some(toml)));
 }
+
+#[test]
+fn policy_answer_carries_an_optional_device_signature_and_note() {
+    // An answer written before 0.7 still reads, and is written back as it was.
+    let old = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":1,"agent":"main","parent":6,"hash":"blake3:00","type":"policy.answer","data":{"subject":6,"answered_by":"cli","allow":true}}"#;
+    let ev: Event = serde_json::from_str(old).expect("deserialize");
+    let EventType::PolicyAnswer {
+        device,
+        signature,
+        signature_alg,
+        note,
+        ..
+    } = &ev.body
+    else {
+        panic!("expected policy.answer, got {:?}", ev.body)
+    };
+    assert_eq!(
+        (device, signature, signature_alg, note),
+        (&None, &None, &None, &None)
+    );
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), old);
+
+    // One a paired device signed.
+    let signed = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":1,"agent":"main","parent":6,"hash":"blake3:00","type":"policy.answer","data":{"subject":6,"answered_by":"link:phone","allow":false,"device":"phone","signature":"3045","signature_alg":"ecdsa_p256_sha256","note":"not on a Friday"}}"#;
+    let ev: Event = serde_json::from_str(signed).expect("deserialize");
+    assert_eq!(
+        ev.body,
+        EventType::PolicyAnswer {
+            subject: 6,
+            answered_by: "link:phone".into(),
+            allow: false,
+            device: Some("phone".into()),
+            signature: Some("3045".into()),
+            signature_alg: Some("ecdsa_p256_sha256".into()),
+            note: Some("not on a Friday".into()),
+        }
+    );
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), signed);
+}

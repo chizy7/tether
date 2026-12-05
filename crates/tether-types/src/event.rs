@@ -78,6 +78,20 @@ pub enum EventType {
         subject: u64,
         answered_by: String,
         allow: bool,
+        /// From 0.7, on an answer a paired device signed: the device's id.
+        /// Absent on every other answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// The device's signature over the answer, in lowercase hex.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        /// What `signature` was made with: `ecdsa_p256_sha256` or `ed25519`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature_alg: Option<String>,
+        /// From 0.7: what the person answering wrote, if anything. On a no
+        /// it is part of the reason the agent is given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
 
     #[serde(rename = "sandbox.exec")]

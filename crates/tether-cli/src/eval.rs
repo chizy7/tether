@@ -168,6 +168,7 @@ fn check(events: &[&Event], asserted: &Assertions) -> Summary {
                 subject,
                 allow: false,
                 answered_by,
+                ..
             } => denials.push(format!("seq {subject} was refused by {answered_by}")),
             EventType::ToolCall(call) => calls.push((event.seq, call)),
             EventType::ToolResult(result) if result.is_error => {

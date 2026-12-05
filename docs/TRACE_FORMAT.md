@@ -86,7 +86,7 @@ history is never copied.
 | `tool.result` | id, content (inline or blob), `is_error`, `duration_ms` |
 | `policy.decision` | `subject` seq, `rule` (name of the rule that matched, null when none did), `decision` `{outcome: allow \| deny \| ask, ...}`, budget snapshot |
 | `policy.ask` | `subject`, prompt |
-| `policy.answer` | `subject`, `answered_by`, `allow` |
+| `policy.answer` | `subject`, `answered_by`, `allow`; from 0.7, each only when the answer had one: `note` (what the person answering wrote), and for an answer a paired device signed `device` (its id), `signature` (lowercase hex) and `signature_alg` (`ecdsa_p256_sha256` or `ed25519`) |
 | `sandbox.exec` | command, cwd, env hash |
 | `sandbox.exit` | exit code, stdout and stderr refs |
 | `budget.tick` | tokens, usd, wall seconds, tool calls: used and limit (null limit means unlimited); after a priced model call also `price` `{usd, table}`, the cost of that call and the version of the pricing table it came from |
@@ -130,7 +130,20 @@ the result: `policy.ask`, a `run.state` of `suspended`, `policy.answer`, and a
 `"cli"` for the terminal prompt, `"operator"` for an answer given to the
 daemon with the run's answer token (from 0.6; before that the daemon wrote
 whatever name the caller gave, `"sdk"` by default), and `"timeout"` when a
-rule's `on_timeout = "deny"` turned an unanswered ask into a denial. An ask that
+rule's `on_timeout = "deny"` turned an unanswered ask into a denial. From 0.7
+it is `link:<device_id>` for an answer a paired device gave through
+`tether-link`, which reaches the daemon with the operator credential; no
+other caller can have that written. Such an answer also has `device`,
+`signature` and `signature_alg`: the signature is the device's, checked by
+the link before the answer was passed on, and recorded as it was given. Any
+answer may have a `note`, and on a no the note is in what the agent is told:
+the `tool.result` reads `denied by <answered_by>: <note>`, and a halted model
+call's reason likewise. All four fields are absent when there is nothing to
+say, so an answer without them is written as every earlier version wrote it.
+An answer given with a resume, to the ask a run halted on, is recorded after
+the resume marker on the ask the step raises when it is done again: its
+`subject` is that new ask's, and the signature was made over the seq of the
+abandoned one, the last `policy.ask` before the marker. An ask that
 goes unanswered without that setting has no `policy.answer`: the `suspended`
 state is followed by `halted` with the reason `ask unanswered after <n> s`.
 

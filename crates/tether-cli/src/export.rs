@@ -296,6 +296,7 @@ impl Spans {
                 subject,
                 answered_by,
                 allow,
+                ..
             } => {
                 if let Some(mut span) = self.asks.remove(subject) {
                     span.set("tether.policy.answered_by", answered_by.as_str());

@@ -23,7 +23,7 @@ use tether_types::{
 };
 use time::OffsetDateTime;
 
-use crate::ask::{Answerer, AskOutcome, AskRequest};
+use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
 use crate::replay::Timeline;
 use crate::trace_task::TraceHandle;
 use crate::Clock;
@@ -153,7 +153,11 @@ fn failed(call: &ToolCall, why: String) -> ToolResult {
 /// How an ask came out, when the run goes on.
 enum Answer {
     Allow,
-    Deny { by: String },
+    /// `by` is who said no, with what they wrote after it if they wrote
+    /// anything: `operator`, or `link:phone: not on a Friday`.
+    Deny {
+        by: String,
+    },
 }
 
 pub struct Run {
@@ -891,20 +895,30 @@ impl Run {
             Err(why) => return Err(self.halt(format!("kill switch: {why}")).await),
         };
 
-        let (allow, answered_by) = match outcome {
-            AskOutcome::Answered { allow, answered_by } => (allow, answered_by),
+        let (allow, answered_by, detail) = match outcome {
+            AskOutcome::Answered {
+                allow,
+                answered_by,
+                detail,
+            } => (allow, answered_by, detail),
             AskOutcome::Unanswered { .. } if verdict.on_timeout == OnTimeout::Deny => {
-                (false, "timeout".to_owned())
+                (false, "timeout".to_owned(), AnswerDetail::default())
             }
             AskOutcome::Unanswered { waited_secs } => {
                 let reason = format!("ask unanswered after {waited_secs} s");
                 return Err(self.halt(reason).await);
             }
         };
+        // An empty note is no note.
+        let note = detail.note.filter(|note| !note.trim().is_empty());
         let body = EventType::PolicyAnswer {
             subject,
             answered_by: answered_by.clone(),
             allow,
+            device: detail.device,
+            signature: detail.signature,
+            signature_alg: detail.signature_alg,
+            note: note.clone(),
         };
         self.emit(Some(subject), body).await?;
         let reason = if allow { "ask allowed" } else { "ask denied" };
@@ -912,7 +926,12 @@ impl Run {
         Ok(if allow {
             Answer::Allow
         } else {
-            Answer::Deny { by: answered_by }
+            Answer::Deny {
+                by: match note {
+                    Some(note) => format!("{answered_by}: {note}"),
+                    None => answered_by,
+                },
+            }
         })
     }
 }

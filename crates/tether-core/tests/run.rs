@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use serde_json::json;
 use tether_core::{
-    AgentCall, Answerer, AskOutcome, AskRequest, Clock, Run, RunConfig, RunDeps, RunError,
-    SandboxRef, Unattended,
+    AgentCall, AnswerDetail, Answerer, AskOutcome, AskRequest, Clock, Run, RunConfig, RunDeps,
+    RunError, SandboxRef, Unattended,
 };
 use tether_mcp::{McpClient, McpError, ToolSpec};
 use tether_models::fake::FakeAdapter;
@@ -169,6 +169,7 @@ impl Scripted {
         Self::new(AskOutcome::Answered {
             allow,
             answered_by: "tester".into(),
+            detail: AnswerDetail::default(),
         })
     }
 
@@ -723,6 +724,7 @@ async fn an_ask_answered_yes_runs_the_call() {
         subject,
         answered_by,
         allow,
+        ..
     } = &events[10].body
     else {
         panic!("not a policy.answer")
@@ -739,6 +741,51 @@ async fn an_ask_answered_yes_runs_the_call() {
         }
     ));
     verify(&path).expect("verify");
+}
+
+#[tokio::test]
+async fn a_note_and_a_signature_on_an_answer_are_recorded_and_a_no_tells_the_agent_the_note() {
+    let signed = Scripted::new(AskOutcome::Answered {
+        allow: false,
+        answered_by: "link:phone".into(),
+        detail: AnswerDetail {
+            device: Some("phone".into()),
+            signature: Some("3045".into()),
+            signature_alg: Some("ecdsa_p256_sha256".into()),
+            note: Some("not on a Friday".into()),
+        },
+    });
+    let (path, _tools, _run, result) = ask_run("ask_note", ASK_ECHO, signed).await;
+    let result = result.expect("tool call");
+    assert!(result.is_error);
+    assert_eq!(
+        result.content,
+        Payload::Inline(json!("denied by link:phone: not on a Friday"))
+    );
+    let answer = read(&path)
+        .into_iter()
+        .find(|event| type_of(event) == "policy.answer")
+        .expect("a policy.answer");
+    let data = serde_json::to_value(&answer).expect("json")["data"].take();
+    assert_eq!(data["answered_by"], "link:phone");
+    assert_eq!(data["device"], "phone");
+    assert_eq!(data["signature"], "3045");
+    assert_eq!(data["signature_alg"], "ecdsa_p256_sha256");
+    assert_eq!(data["note"], "not on a Friday");
+    verify(&path).expect("verify");
+
+    // An answer with nothing more writes nothing more: the event is the
+    // one every earlier version wrote.
+    let (path, _tools, _run, _result) = ask_run("ask_plain", ASK_ECHO, Scripted::says(true)).await;
+    let answer = read(&path)
+        .into_iter()
+        .find(|event| type_of(event) == "policy.answer")
+        .expect("a policy.answer");
+    let data = serde_json::to_value(&answer).expect("json")["data"].take();
+    assert_eq!(
+        data,
+        json!({"subject": data["subject"], "answered_by": "tester", "allow": true})
+    );
 }
 
 #[tokio::test]

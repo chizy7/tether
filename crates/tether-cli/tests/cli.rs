@@ -2013,3 +2013,40 @@ fn resume_under_the_policy_it_already_has_records_no_change() {
     assert!(marker["data"].get("policy").is_none());
     assert_same_as_uninterrupted("cli_resume_same_policy_straight", &dir);
 }
+
+#[test]
+fn inspect_shows_who_answered_an_ask_and_what_came_with_the_answer() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("inspect_answer");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create test dir");
+    let path = dir.join("run.jsonl");
+    let mut w = TraceWriter::create(&path, RunId("run_test".into())).expect("create");
+    w.append(NewEvent {
+        ts: OffsetDateTime::UNIX_EPOCH,
+        step: 1,
+        agent: "main".into(),
+        parent: None,
+        body: EventType::PolicyAnswer {
+            subject: 6,
+            answered_by: "link:test-device".into(),
+            allow: false,
+            device: Some("test-device".into()),
+            signature: Some("304502ff".into()),
+            signature_alg: Some("ecdsa_p256_sha256".into()),
+            note: Some("not on a Friday".into()),
+        },
+    })
+    .expect("append");
+    drop(w);
+
+    let out = tether(&["inspect", &path.to_string_lossy()]);
+    assert!(out.status.success(), "{out:?}");
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        shown.contains(
+            "deny by link:test-device (seq 6), note \"not on a Friday\", device test-device, \
+             signed ecdsa_p256_sha256 304502ff"
+        ),
+        "{shown}"
+    );
+}

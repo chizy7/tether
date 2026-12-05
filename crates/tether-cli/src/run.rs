@@ -115,6 +115,7 @@ impl Answerer for TerminalAnswerer {
             return AskOutcome::Answered {
                 allow,
                 answered_by: "cli".into(),
+                detail: Default::default(),
             };
         }
     }

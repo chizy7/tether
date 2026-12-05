@@ -509,9 +509,30 @@ and its marker. `tether diff` compares that, so a resumed run and one that
 was never interrupted do not diverge.
 
 `Run::resume` in the core does steps 2 and 4 and reopens the trace;
-`Recording::resume_plan` works out the rest. As with replay, what asks is
-outside the core: with no agent attached, `tether resume` is a plain tool
-loop.
+`Recording::resume_plan` works out the rest, and `tether_core::resume` puts
+steps 1 to 4 together for the two callers there are. As with replay, what
+asks is outside the core: with no agent attached, step 5 is a plain tool
+loop, `tetherd::unattended`, which `tether resume` runs in the terminal.
+
+The daemon's `Resume` RPC is the same resume for a caller that is not at
+the terminal. It takes the operator credential, works on a run the daemon
+holds or on a trace in its directory, and returns when the marker is
+written; the daemon then carries the run on itself with that loop, to
+`run.finished` or to its next halt, and asks it raises on the way wait for
+`Answer` as any do. The run's agent is not brought back: whatever was
+driving it has had its call refused and is gone. Three things `tether
+resume` allows are refused here. A run whose tools were its agent's cannot
+be carried on by anyone but that agent. A trace the daemon did not hold is
+not trusted to start MCP servers. And a scripted model is only there for a
+run the daemon still holds.
+
+`Resume` may carry an answer to the ask the run halted on. Going back to
+the checkpoint abandons that ask with the rest of the step, and the step
+done again raises it under a new seq. The answer is given to that ask if it
+is about the same tool with the same arguments, and recorded there with who
+gave it. If the model does the step another way, the answer answers nothing
+and the new ask waits like any other: a person approved one call, not
+whatever came in its place.
 
 `--policy` holds the run to another policy from the resume on: a raised
 budget after a budget halt, or other rules. What the run had used of its
@@ -978,6 +999,7 @@ see "Model endpoint" below.
 | `Events` | Streams the trace: every event from `from_seq` on (0, the default, is the whole trace), then each new one until the run ends. `seq` is dense from 0, so a reader that stopped at seq N picks up again at N + 1 |
 | `Answer` | Resolves a `policy.ask`, for a caller with the run's answer token. The `Complete` or `CallTool` that asked is waiting on it |
 | `Halt` | Trips the run's kill switch; with no call in flight the run halts at once |
+| `Resume` | Carries a halted run on from its last checkpoint, as `tether resume` does, and returns its summary once it is running again. With `answer`, the ask the run halted on is answered when the step raises it again. Takes the operator credential only |
 | `ListRuns` | Every run the daemon knows of, one summary each, newest first: the runs it holds, and the traces in its own directory (the socket's) left by runs it does not hold. A summary is read from the trace each time, from `run.created`, the last `run.state` and the last `budget.tick`, and has no trace content. `live` says the daemon holds the run and it is in progress. Takes no token |
 
 An SDK holds no logic beyond mapping types. Messages, params, tool arguments
@@ -1003,6 +1025,19 @@ it is a time and a counter, and easy to guess.
   a run's calls and approving them are two different things to hold. The
   trace records such an answer as given by `operator`, a word the daemon
   writes: the name a caller gives itself is not recorded.
+
+- **The operator credential** is the daemon's and not a run's. The daemon
+  makes it when it starts, writes it to `operator.token` beside its socket
+  with mode 0600, and removes it when it exits; a call carries it as
+  `x-tether-operator` metadata. It stands in for the run token on `Halt`
+  and `Events` and for the answer token on `Answer`, for any run, and it is
+  what `Resume` takes. It is for what watches and answers runs it did not
+  create, which is `tether-link`. It makes no run's calls. With it, and
+  only with it, `AskAnswer.answered_by` is read, and only as
+  `link:<device_id>`: the answer is then recorded as that device's, with
+  the `device`, `signature` and `signature_alg` the caller passed. The
+  daemon does not check the signature; the link did, and the trace keeps
+  it. A `note` is recorded from any caller that may answer.
 
 Who ends up holding which is the creator's choice, and it is what decides
 whether an agent can approve its own calls. `tether run --endpoint` creates

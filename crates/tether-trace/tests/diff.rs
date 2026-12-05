@@ -317,6 +317,10 @@ fn an_ask_answered_differently_diverges() {
             subject: call,
             answered_by: "cli".into(),
             allow,
+            device: None,
+            signature: None,
+            signature_alg: None,
+            note: None,
         });
         trace.push(state(RunState::Running, "ask answered"));
         trace.finish("done")

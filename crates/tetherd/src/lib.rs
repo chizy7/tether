@@ -26,6 +26,7 @@ use tonic::transport::{Channel, Endpoint, Server, Uri};
 mod endpoint;
 mod service;
 mod summary;
+pub mod unattended;
 
 /// The generated service and message types.
 pub mod proto {
@@ -40,6 +41,22 @@ pub const RUN_TOKEN: &str = "x-tether-run";
 
 /// The metadata key `Answer` carries the run's answer token under.
 pub const ANSWER_TOKEN: &str = "x-tether-answer";
+
+/// The metadata key a call carries the operator credential under.
+pub const OPERATOR_TOKEN: &str = "x-tether-operator";
+
+/// The file the daemon writes the operator credential to, in its own
+/// directory, beside its socket. Each daemon makes its own and removes it
+/// when it exits. It is written just after the socket is bound, and a
+/// daemon that was killed leaves its file behind until the next replaces
+/// it, so a caller refused as unauthenticated reads the file again.
+pub const OPERATOR_FILE: &str = "operator.token";
+
+/// `message` as a call by the operator, carrying the credential read from
+/// the daemon's [`OPERATOR_FILE`].
+pub fn as_operator<T>(message: T, operator_token: &str) -> tonic::Request<T> {
+    carrying(message, OPERATOR_TOKEN, operator_token.trim())
+}
 
 /// `message` as a call about a run, carrying that run's token.
 pub fn for_run<T>(message: T, token: &str) -> tonic::Request<T> {
@@ -81,6 +98,32 @@ pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
+}
+
+/// Write `secret` to `path` so that nobody but this user can read it at any
+/// moment: made under another name with mode 0600, then given its name,
+/// replacing what a daemon before this one left there.
+fn write_private(path: &Path, secret: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut nonce = [0u8; 4];
+    getrandom::fill(&mut nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let making = path.with_extension(format!("token.{nonce}"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options
+        .open(&making)
+        .and_then(|mut file| writeln!(file, "{secret}"))
+        .and_then(|()| std::fs::rename(&making, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&making);
+    }
+    written
 }
 
 /// Bind a Unix socket at `socket` that no other user can connect to at any
@@ -212,7 +255,13 @@ pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::
         Some(dir) => dir.to_path_buf(),
         None => std::path::PathBuf::from("."),
     };
-    let daemon = service::Daemon::new(Some(endpoint), dir);
+    // After the socket is this daemon's, so a second daemon that yields to
+    // the first never replaces the credential the first is checking.
+    let operator = service::new_token().map_err(|e| anyhow::anyhow!("{}", e.message()))?;
+    let operator_file = dir.join(OPERATOR_FILE);
+    write_private(&operator_file, &operator)
+        .with_context(|| format!("writing {}", operator_file.display()))?;
+    let daemon = service::Daemon::new(Some(endpoint), dir, operator);
     let idle_for = daemon.idle_for(idle);
     let http = tokio::spawn({
         let router = endpoint::router(daemon.clone());
@@ -229,6 +278,8 @@ pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::
     // The two stop together: a run cannot be created without the socket.
     http.abort();
     let _ = std::fs::remove_file(socket);
+    // It opened nothing but this daemon.
+    let _ = std::fs::remove_file(&operator_file);
     served.context("serving")
 }
 
