@@ -1,0 +1,278 @@
+CHANGELOG.md
+  s_e966c5e032294a::t_30c3b2a6b9b73e 7-8,12
+  s_e966c5e032294a::t_0369d00b1844a8 9
+  s_e966c5e032294a::t_4cbc88de663766 10-11
+crates/tether-cli/src/eval.rs
+  s_e966c5e032294a::t_8000e70dc6152d 171
+crates/tether-cli/src/export.rs
+  s_e966c5e032294a::t_8000e70dc6152d 299
+crates/tether-cli/src/main.rs
+  s_e966c5e032294a::t_36f50bac008a48 125-127
+  s_e966c5e032294a::t_3f9361eed4d769 657-660,663-674
+crates/tether-cli/src/policy_test.rs
+  s_e966c5e032294a::t_8000e70dc6152d 141
+crates/tether-cli/src/replay.rs
+  s_e966c5e032294a::t_f55a8160e97083 23
+  s_e966c5e032294a::t_3d0b4ce71a62f4 28
+crates/tether-cli/src/resume.rs
+  s_e966c5e032294a::t_86b609672fe58c 6-8,15-18,20,29-30,33,41-42,46,52,73,79,83-84,87-88
+crates/tether-cli/src/run.rs
+  s_e966c5e032294a::t_3f9361eed4d769 118
+crates/tether-cli/src/ui.rs
+  s_e966c5e032294a::t_8000e70dc6152d 224
+crates/tether-cli/tests/cli.rs
+  s_e966c5e032294a::t_8eab85cc842f2e 2016-2052
+crates/tether-core/src/ask.rs
+  s_e966c5e032294a::t_86e635503ea3a0 21-34,41
+crates/tether-core/src/lib.rs
+  s_e966c5e032294a::t_86b609672fe58c 37
+  s_e966c5e032294a::t_8000e70dc6152d 42
+crates/tether-core/src/replay.rs
+  s_e966c5e032294a::t_86e635503ea3a0 36,319,413-430,890,903-908
+crates/tether-core/src/resume.rs
+  s_e966c5e032294a::t_c89eee6db164ae 1-65,68-81,83-148,150-178,180-204,206-232
+  s_e966c5e032294a::t_86b609672fe58c 66-67,82,149,179,205
+crates/tether-core/src/run.rs
+  s_e966c5e032294a::t_86e635503ea3a0 26,156-157,898-903,905,912-913,918-921,929-934
+  s_e966c5e032294a::t_8000e70dc6152d 158-160
+crates/tether-core/tests/run.rs
+  s_e966c5e032294a::t_161dc51d66652d 9-10
+  s_e966c5e032294a::t_3f9361eed4d769 172
+  s_e966c5e032294a::t_8000e70dc6152d 727
+  s_e966c5e032294a::t_8eab85cc842f2e 747-790
+crates/tether-trace/src/diff.rs
+  s_e966c5e032294a::t_8000e70dc6152d 270
+crates/tether-trace/tests/diff.rs
+  s_e966c5e032294a::t_b7caaa6b449a7d 320-323
+crates/tether-types/src/event.rs
+  s_e966c5e032294a::t_86e635503ea3a0 81-94
+crates/tether-types/tests/roundtrip.rs
+  s_e966c5e032294a::t_8eab85cc842f2e 136-174
+crates/tetherd/src/lib.rs
+  s_e966c5e032294a::t_36f50bac008a48 14-15,28,210-211,253-257
+  s_e966c5e032294a::t_86b609672fe58c 29
+  s_e966c5e032294a::t_3f9361eed4d769 45-48,53-60,103-128,258-264,281-282
+  s_e966c5e032294a::t_2f2ff0679ad5f1 49-52
+crates/tetherd/src/service.rs
+  s_e966c5e032294a::t_936ac9b2ff8a07 12,28,89-118,123-139,145-151,340-373,552-636,1001-1003,1006,1010,1083-1229
+  s_e966c5e032294a::t_3f9361eed4d769 15-16,77-78,81-88,122,157-161,305-306,327,449-450,457,506-522,943,985-987,989-990,992-994,996-997,1018
+  s_e966c5e032294a::t_36f50bac008a48 35-36,302-304,408-410,448,456,467-468,475-477,661,669,680-681,688-690,940,944,951,1040-1062,1068-1075,1077-1081
+  s_e966c5e032294a::t_30c3b2a6b9b73e 945-946,1063-1067,1076
+crates/tetherd/src/unattended.rs
+  s_e966c5e032294a::t_86b609672fe58c 1-23,26-104
+  s_e966c5e032294a::t_2950cbd5989812 24-25
+crates/tetherd/tests/daemon.rs
+  s_e966c5e032294a::t_18c8c7ebfdaf94 11-12,1233-1421
+  s_e966c5e032294a::t_669d0c301d0724 146-153,835-879,881,887,889-916,919-1025,1422
+  s_e966c5e032294a::t_30c3b2a6b9b73e 195-199,387-394,416-423,665-670
+  s_e966c5e032294a::t_8eab85cc842f2e 268,279,360,712,1027-1050,1064-1100,1102-1224,1226-1232
+  s_e966c5e032294a::t_2f2ff0679ad5f1 782-792,796-797,1051-1063,1101,1225
+  s_e966c5e032294a::t_81e81ef663aff6 880,882-886,888,917-918
+docs/ARCHITECTURE.md
+  s_e966c5e032294a::t_0369d00b1844a8 512-535,1002,1029-1040
+  s_e966c5e032294a::t_30c3b2a6b9b73e 999,1003,1021,1025,1070-1072,1105-1107
+  s_e966c5e032294a::t_9414e0ec461acc 1020,1022,1055-1057
+docs/PLAN.md
+  s_e966c5e032294a::t_30c3b2a6b9b73e 85
+  s_e966c5e032294a::t_0369d00b1844a8 86
+docs/TRACE_FORMAT.md
+  s_e966c5e032294a::t_0369d00b1844a8 89,133-146
+proto/tether.proto
+  s_e966c5e032294a::t_e43761ddad7588 16-18,23-25,48-51,61-72,78-85,187-236
+  s_e966c5e032294a::t_936ac9b2ff8a07 26-31,43,56-57,176-185
+  s_e966c5e032294a::t_3f9361eed4d769 42,44-47,162-175
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "f170cf1a4537ea1fc376dc8d6f1b5a23fec00ed7",
+  "prompts": {},
+  "sessions": {
+    "s_e966c5e032294a": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "1e5fcc19-f89e-4143-8657-7868ac73d9a1",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:ac4f65b2a5800dc3de6b9d7a62e533e5da1c0d3c24a5b4d4f8387c32c54b7f62",
+      "stats": {
+        "total_additions": 1580,
+        "total_deletions": 281,
+        "accepted_lines": 1530,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/eval.rs": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/export.rs": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/main.rs": {
+            "total_additions": 17,
+            "total_deletions": 5,
+            "accepted_lines": 16,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/policy_test.rs": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/replay.rs": {
+            "total_additions": 2,
+            "total_deletions": 65,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/resume.rs": {
+            "total_additions": 22,
+            "total_deletions": 119,
+            "accepted_lines": 21,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/run.rs": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/src/ui.rs": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-cli/tests/cli.rs": {
+            "total_additions": 37,
+            "total_deletions": 0,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/ask.rs": {
+            "total_additions": 15,
+            "total_deletions": 0,
+            "accepted_lines": 15,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/lib.rs": {
+            "total_additions": 2,
+            "total_deletions": 1,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/replay.rs": {
+            "total_additions": 27,
+            "total_deletions": 6,
+            "accepted_lines": 27,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/resume.rs": {
+            "total_additions": 238,
+            "total_deletions": 6,
+            "accepted_lines": 232,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/run.rs": {
+            "total_additions": 25,
+            "total_deletions": 6,
+            "accepted_lines": 25,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/tests/run.rs": {
+            "total_additions": 49,
+            "total_deletions": 2,
+            "accepted_lines": 48,
+            "overriden_lines": 0
+          },
+          "crates/tether-trace/src/diff.rs": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-trace/tests/diff.rs": {
+            "total_additions": 4,
+            "total_deletions": 0,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "crates/tether-types/src/event.rs": {
+            "total_additions": 14,
+            "total_deletions": 0,
+            "accepted_lines": 14,
+            "overriden_lines": 0
+          },
+          "crates/tether-types/tests/roundtrip.rs": {
+            "total_additions": 39,
+            "total_deletions": 0,
+            "accepted_lines": 39,
+            "overriden_lines": 0
+          },
+          "crates/tetherd/src/lib.rs": {
+            "total_additions": 53,
+            "total_deletions": 2,
+            "accepted_lines": 52,
+            "overriden_lines": 0
+          },
+          "crates/tetherd/src/service.rs": {
+            "total_additions": 412,
+            "total_deletions": 49,
+            "accepted_lines": 380,
+            "overriden_lines": 0
+          },
+          "crates/tetherd/src/unattended.rs": {
+            "total_additions": 105,
+            "total_deletions": 1,
+            "accepted_lines": 104,
+            "overriden_lines": 0
+          },
+          "crates/tetherd/tests/daemon.rs": {
+            "total_additions": 419,
+            "total_deletions": 10,
+            "accepted_lines": 414,
+            "overriden_lines": 0
+          },
+          "docs/ARCHITECTURE.md": {
+            "total_additions": 38,
+            "total_deletions": 3,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/TRACE_FORMAT.md": {
+            "total_additions": 15,
+            "total_deletions": 2,
+            "accepted_lines": 15,
+            "overriden_lines": 0
+          },
+          "proto/tether.proto": {
+            "total_additions": 39,
+            "total_deletions": 3,
+            "accepted_lines": 38,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"f170cf1a4537ea1fc376dc8d6f1b5a23fec00ed7","tree":"ae33033d980439ae75ee26eb124e37cf43db96b4","files":{"CHANGELOG.md":"db6ca3c33ab2f566ff745b30b69197ed0771eeed","crates/tether-cli/src/eval.rs":"d76dcbdc425086644aead8b8d98212b9aa4ef16e","crates/tether-cli/src/export.rs":"8725f4202658e8bdf882cabd7d146bbc483e23bd","crates/tether-cli/src/main.rs":"c3cd9f817064ff7837d2ce02e86fb9a45b2a72fe","crates/tether-cli/src/policy_test.rs":"b657d640f0a1dfc766d629f9aa85abcdb57f3b77","crates/tether-cli/src/replay.rs":"5034003d987b0f903c7e942891e2d8c99481fc0c","crates/tether-cli/src/resume.rs":"7b4f3ddc835c3217e9b5c75feab2f849a6d23e39","crates/tether-cli/src/run.rs":"413dd15936ecab21681522950fe883bab4a857f1","crates/tether-cli/src/ui.rs":"ba845e48a361063743a213ae8a3b3b73c0ab27b8","crates/tether-cli/tests/cli.rs":"d6408c88d6c1c754143983f64f3f6237a74d8b67","crates/tether-core/src/ask.rs":"59096f651427358b7724c9cbd6dc165722956f63","crates/tether-core/src/lib.rs":"08ea9244e4cd160a1e5a2856c87c8254b4d43276","crates/tether-core/src/replay.rs":"8f71e26a8f26569894506fb7571ca8053d00c6e5","crates/tether-core/src/resume.rs":"2e642d67baad8201fecaa0f936b4a582514766d8","crates/tether-core/src/run.rs":"e7378bdb583fa19b1ff937ea8f637ea9476a99c5","crates/tether-core/tests/run.rs":"c694bf9f9ea808774231c89ea8f2c6a8e0950d99","crates/tether-trace/src/diff.rs":"630182e24daea075f8ae9682e7ca54c2815a898c","crates/tether-trace/tests/diff.rs":"c5ad43b348682af8506b2b9c30cbc2ce8864086d","crates/tether-types/src/event.rs":"2327e0a8dc7065b9eb59c01492261fa6e66bd69d","crates/tether-types/tests/roundtrip.rs":"b541fa1d679f0621267847829529d6b0b47c9cfb","crates/tetherd/src/lib.rs":"e4043f75fd3608b74ff0186ef1d04c816570757a","crates/tetherd/src/service.rs":"6ca147f53968dfc6b2bf5c69c7212b1340977006","crates/tetherd/src/unattended.rs":"769b661981286f835f2e7773e6780eabbdee2c5d","crates/tetherd/tests/daemon.rs":"8cfbe3ce51839b45967540dc4d4043cb2971abec","docs/ARCHITECTURE.md":"c23d1de83e179d666cdcec0b344169dbbc49a37c","docs/PLAN.md":"2b1174451ae088f93fa39ad4eeb779d379e8edb6","docs/TRACE_FORMAT.md":"5d5e413b437af1e922d7ee2f21a106ce48726275","proto/tether.proto":"837d121a676d34f81562969caee8667ad647cda0"},"digest":"c3b83520faef3594010c4b87882cb36ed2f3af268695109cb0cf15d233001d13"}
+}
