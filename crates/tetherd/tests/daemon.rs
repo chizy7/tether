@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
-    AskAnswer, CreateRunRequest, FinishRequest, ModelRequest, Run, RunRef, ToolCall,
-    ToolCallRequest,
+    AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest, ModelRequest, Run,
+    RunRef, RunState, RunSummary, ToolCall, ToolCallRequest,
 };
 
 use tokio::task::JoinHandle;
@@ -143,6 +143,14 @@ fn call(run: &Run, call: &ToolCall) -> ToolCallRequest {
 }
 
 /// The types of the events in a trace file.
+/// A request for a run's whole trace.
+fn whole(run_id: &str) -> EventsRequest {
+    EventsRequest {
+        run_id: run_id.to_owned(),
+        from_seq: 0,
+    }
+}
+
 fn types(trace: &str) -> Vec<String> {
     std::fs::read_to_string(trace)
         .expect("read trace")
@@ -184,7 +192,11 @@ async fn an_agent_runs_end_to_end_over_the_socket_and_the_daemon_then_exits() {
         run_id: run.run_id.clone(),
     };
     let events = tokio::spawn(async move {
-        let mut stream = tail.events(run_ref).await.expect("events").into_inner();
+        let mut stream = tail
+            .events(whole(&run_ref.run_id))
+            .await
+            .expect("events")
+            .into_inner();
         let mut seen = Vec::new();
         while let Some(event) = stream.message().await.expect("event") {
             seen.push(event);
@@ -369,7 +381,11 @@ async fn an_ask_answered_no_fails_the_call_and_halt_stops_the_run() {
     tether_trace::verify(&run.trace_path).expect("verify");
 
     // An event stream opened on a run that is over gets it all and ends.
-    let mut stream = client.events(run_ref).await.expect("events").into_inner();
+    let mut stream = client
+        .events(whole(&run_ref.run_id))
+        .await
+        .expect("events")
+        .into_inner();
     let mut count = 0;
     while stream.message().await.expect("event").is_some() {
         count += 1;
@@ -394,7 +410,11 @@ async fn bad_requests_are_refused_with_a_status_that_says_why() {
         Code::NotFound
     );
     assert_eq!(
-        client.events(nobody).await.expect_err("no run").code(),
+        client
+            .events(whole(&nobody.run_id))
+            .await
+            .expect_err("no run")
+            .code(),
         Code::NotFound
     );
 
@@ -639,7 +659,10 @@ async fn a_run_takes_calls_only_with_its_token_and_answers_only_with_its_answer_
         stranger.call_tool(call(&run, &rm)).await.map(drop),
         "call_tool",
     );
-    refused(stranger.events(run_ref.clone()).await.map(drop), "events");
+    refused(
+        stranger.events(whole(&run_ref.run_id)).await.map(drop),
+        "events",
+    );
     refused(stranger.halt(run_ref.clone()).await.map(drop), "halt");
     refused(stranger.finish(finish.clone()).await.map(drop), "finish");
     // Another run's token is no better than none.
@@ -795,4 +818,196 @@ async fn the_socket_and_the_directories_the_daemon_makes_are_its_owners_alone() 
     assert_eq!(mode(&open), 0o755);
     assert_eq!(mode(&socket), 0o600);
     daemon.abort();
+}
+
+/// The summary of `run` in what `ListRuns` returns now.
+async fn listed(client: &mut Client, run: &Run) -> RunSummary {
+    let list = client
+        .list_runs(ListRunsRequest {})
+        .await
+        .expect("list")
+        .into_inner();
+    list.runs
+        .into_iter()
+        .find(|summary| summary.run_id == run.run_id)
+        .unwrap_or_else(|| panic!("{} is not listed", run.run_id))
+}
+
+#[tokio::test]
+async fn list_runs_has_the_runs_held_and_the_traces_left_by_a_daemon_before() {
+    let (served, mut client) = serve(Duration::from_millis(400)).await;
+    // In the daemon's own directory, where a later daemon looks.
+    let here = CreateRunRequest {
+        dir: served.dir.path().to_string_lossy().into_owned(),
+        ..create(&served)
+    };
+    // Not a trace, though named like one: never listed.
+    std::fs::write(served.path("notes.jsonl"), "{\"not\": \"an event\"}\n").expect("a file");
+
+    let done = client
+        .create_run(here.clone())
+        .await
+        .expect("create")
+        .into_inner();
+    let open = client.create_run(here).await.expect("create").into_inner();
+    served.keys.hold(&done);
+    let turn = client
+        .complete(ask(&done, json!([user("go")])))
+        .await
+        .expect("complete")
+        .into_inner();
+    client
+        .call_tool(call(&done, &turn.tool_calls[0]))
+        .await
+        .expect("call");
+    let finish = FinishRequest {
+        run_id: done.run_id.clone(),
+        outcome_json: String::new(),
+    };
+    client.finish(finish).await.expect("finish");
+
+    // Both, and nothing else, newest first. No token is needed to list.
+    let list = client
+        .list_runs(ListRunsRequest {})
+        .await
+        .expect("list")
+        .into_inner();
+    let ids: Vec<&str> = list.runs.iter().map(|run| run.run_id.as_str()).collect();
+    assert_eq!(ids, [open.run_id.as_str(), done.run_id.as_str()]);
+
+    let finished = listed(&mut client, &done).await;
+    assert_eq!(finished.state(), RunState::Finished);
+    assert_eq!(finished.state_reason, "agent done");
+    assert!(!finished.live);
+    assert_eq!(finished.trace_path, done.trace_path);
+    assert_eq!(finished.agent, "main");
+    assert_eq!(finished.provider, "fake");
+    assert_eq!(finished.sandbox, "process");
+    assert_eq!(finished.steps, 1);
+    let lines = types(&done.trace_path).len() as u64;
+    assert_eq!(finished.last_seq, lines - 1);
+    assert!(finished.started_at <= finished.updated_at);
+    let budget = finished.budget.expect("a budget");
+    assert_eq!(budget.tool_calls_used, 1, "{budget:?}");
+    assert_eq!(budget.tool_calls_limit, None);
+
+    let running = listed(&mut client, &open).await;
+    assert_eq!(running.state(), RunState::Running);
+    assert_eq!(running.state_reason, "start");
+    assert!(running.live);
+    assert_eq!(running.budget, None);
+
+    // Halt the other, and the daemon has nothing left and goes.
+    served.keys.hold(&open);
+    let halt = RunRef {
+        run_id: open.run_id.clone(),
+    };
+    client.halt(halt).await.expect("halt");
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(20), served.daemon)
+        .await
+        .expect("the daemon never became idle")
+        .expect("join")
+        .expect("serve");
+
+    // A daemon that never held either run reads both from their traces.
+    let socket = served.socket.clone();
+    let later = tokio::spawn(async move { tetherd::serve(&socket, Duration::from_secs(30)).await });
+    let mut client = wait_for(&served.socket, &Keys::default()).await;
+    let finished = listed(&mut client, &done).await;
+    assert_eq!(finished.state(), RunState::Finished);
+    assert!(!finished.live);
+    let halted = listed(&mut client, &open).await;
+    assert_eq!(halted.state(), RunState::Halted);
+    assert!(halted.state_reason.contains("halt requested"), "{halted:?}");
+    assert!(!halted.live);
+    later.abort();
+}
+
+#[tokio::test]
+async fn events_from_a_seq_start_at_that_event() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    let run = client
+        .create_run(create(&served))
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    client
+        .complete(ask(&run, json!([user("go")])))
+        .await
+        .expect("complete");
+
+    // A tail picked up again where an earlier one stopped, while the run
+    // is still going.
+    const FROM: u64 = 3;
+    let from = EventsRequest {
+        run_id: run.run_id.clone(),
+        from_seq: FROM,
+    };
+    let mut stream = client.events(from).await.expect("events").into_inner();
+    let first = stream.message().await.expect("event").expect("an event");
+    assert_eq!(first.seq, FROM);
+
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: String::new(),
+    };
+    client.finish(finish).await.expect("finish");
+    let mut seqs = vec![first.seq];
+    while let Some(event) = stream.message().await.expect("event") {
+        seqs.push(event.seq);
+    }
+    // Every event from there to the end, each once.
+    let lines = types(&run.trace_path).len() as u64;
+    assert!(lines > FROM + 1);
+    assert_eq!(seqs, (FROM..lines).collect::<Vec<_>>());
+
+    // Past the end of a run that is over: nothing, and the stream ends.
+    let past = EventsRequest {
+        run_id: run.run_id.clone(),
+        from_seq: lines + 5,
+    };
+    let mut stream = client.events(past).await.expect("events").into_inner();
+    assert!(stream.message().await.expect("end").is_none());
+}
+
+#[tokio::test]
+async fn the_binary_with_an_idle_of_zero_stays_up_with_no_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("d.sock");
+    let start = |idle: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tetherd"))
+            .arg("--socket")
+            .arg(&socket)
+            .args(["--idle-secs", idle])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn tetherd")
+    };
+    // A daemon given one second, as the measure: it is gone after it.
+    let mut short = start("1");
+    drop(wait_for(&socket, &Keys::default()).await);
+    let started = std::time::Instant::now();
+    let exited = tokio::time::timeout(
+        Duration::from_secs(15),
+        tokio::task::spawn_blocking(move || short.wait().map(|status| (status, short))),
+    )
+    .await
+    .expect("tetherd must exit when idle")
+    .expect("join")
+    .expect("wait");
+    assert!(exited.0.success());
+    let took = started.elapsed();
+
+    // One given zero is still serving well after that, with no run at all.
+    let mut forever = start("0");
+    let mut client = wait_for(&socket, &Keys::default()).await;
+    tokio::time::sleep(took + Duration::from_secs(2)).await;
+    assert!(forever.try_wait().expect("try_wait").is_none());
+    let list = client.list_runs(ListRunsRequest {}).await.expect("list");
+    assert!(list.into_inner().runs.is_empty());
+    forever.kill().expect("kill");
+    forever.wait().expect("wait");
 }
