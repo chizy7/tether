@@ -1,0 +1,792 @@
+# Remote: watching and answering a run from a phone
+
+Design for `tether-link`, `proto/remote.proto` and `proto/relay.proto`. This
+is the exact text v0.7 implements; the proto files are created from the
+blocks below, and a difference between this page and a `.proto` file is a
+bug in one of them. Status: agreed 2026-12-05, with the decisions recorded
+at the end.
+
+The phone app (`tether-apps`, closed, separate repo) talks to Tether through
+four hops:
+
+```
+iOS app  <-->  relay  <-->  tether-link  <-->  tetherd (gRPC, Unix socket)
+```
+
+- **tether-link** is an open crate in this workspace. It runs beside the
+  daemon, dials out to the relay, and serves the phone a projected view of
+  the trace: step summaries first, blobs on demand. It keeps no run state;
+  everything it shows is derived from the trace.
+- **The relay** routes ciphertext between a paired phone and link and sends
+  push notifications. It is the app's hosted service and is not in this
+  repo, but the link must speak its protocol, so that protocol is.
+- Traffic is end-to-end encrypted phone to link (Noise). The relay never
+  sees a frame.
+- The phone can answer asks the policy raised, halt a run, and resume a
+  halted one. It cannot widen policy and nothing it sends becomes a command
+  line. Every `policy.answer` records which device signed it.
+
+## What the daemon changes
+
+| Change | Today | v0.7 |
+| --- | --- | --- |
+| `ListRuns` | none | live runs from memory, finished ones from the trace directory, one `RunSummary` each |
+| `Events` | streams from line 0 | `EventsRequest.from_seq` |
+| lifetime | `--idle-secs N` exits after N idle seconds | `--idle-secs 0` never exits |
+| who may answer | only the holder of the run's `answer_token` from `CreateRun` | also the holder of the operator credential, `<dir>/operator.token`, written 0600 by the daemon at start |
+| `answered_by` | ignored, recorded as `"operator"` | with the operator credential, taken from the request as `link:<device_id>`; agent callers still cannot set it |
+| `Resume` | CLI only | `Resume(run_id, answer?)` RPC: answers the pending ask if given, then continues from the last checkpoint |
+| `AskAnswer.note` | none | recorded in `policy.answer.data.note`; on a deny, part of the reason the agent sees |
+
+The `policy.answer` event gains `device`, `signature`, `signature_alg` and
+`note` inside `data`. The envelope is unchanged; `TRACE_FORMAT.md` lists the
+fields as optional and additive. **This is a stop-and-ask change** by
+`CLAUDE.md`: the PR that makes it says so in its description.
+
+`tether run --script` runs in process and answers at the terminal; the daemon
+never sees those asks, so the phone cannot answer them. Runs through the
+SDKs and `tether run -- <command>` are daemon runs and are covered.
+
+The link holds one daemon connection per project directory it is
+configured with. `RunSummary.project_id` is how the phone groups runs.
+
+## remote.proto 0.2.0
+
+Phone to link. Frames on one relayed stream, not a gRPC service: the relay
+is a message router and the app wants one connection with request ids and
+pushes. Timestamps are RFC 3339 strings as in the trace. Money is
+micro-dollars in `int64`. Package `tether.remote.v1`; additive changes bump
+the minor, a break is a new package.
+
+```protobuf
+syntax = "proto3";
+
+package tether.remote.v1;
+
+// Phone <-> tether-link, carried by the relay as ciphertext.
+// Protocol version 0.2.0, also in Hello. Additive changes bump the minor;
+// a break is package v2.
+
+// ---------- transport ----------
+
+// A Frame encrypted phone<->link in the Noise transport (live session).
+// The relay carries it inside relay.proto's Envelope and never sees inside.
+message Frame {
+  uint64 id = 1;               // request id; a Response echoes it; a Push uses 0
+  oneof body {
+    Request request = 2;
+    Response response = 3;
+    Push push = 4;
+  }
+}
+
+message Request {
+  oneof kind {
+    Hello hello = 1;
+    ListRuns list_runs = 2;
+    GetRun get_run = 3;
+    WatchRuns watch_runs = 4;    // fleet feed: RunSummary pushes for every run
+    Tail tail = 5;               // one run's step feed
+    StopTail stop_tail = 6;
+    GetSteps get_steps = 7;      // page through summaries
+    GetStep get_step = 8;        // one step's detail
+    GetBlob get_blob = 9;
+    ListAsks list_asks = 10;
+    Answer answer = 11;
+    Halt halt = 12;
+    Resume resume = 13;          // continue a halted run from its last checkpoint
+    // reserved for v0.8: Fork = 20, AmendBudget = 21, Launch = 22, Steer = 23
+  }
+}
+
+message Response {
+  oneof kind {
+    Error error = 1;
+    HelloAck hello_ack = 2;
+    RunList run_list = 3;
+    RunSummary run = 4;
+    Empty empty = 5;
+    TailAck tail_ack = 6;
+    StepList steps = 7;
+    StepDetail step = 8;
+    Blob blob = 9;
+    AskList asks = 10;
+    RunSummary resumed = 11;     // the run after Resume, state RUNNING
+  }
+}
+
+// Unsolicited. RunSummary flows while WatchRuns is on; StepSummary while a
+// Tail is open for that run; Ask, BudgetState and LinkState always.
+message Push {
+  oneof kind {
+    RunSummary run = 1;
+    StepSummary step = 2;
+    Ask ask = 3;                 // new, answered or expired
+    BudgetState budget = 4;
+    LinkState link = 5;
+  }
+}
+
+message Empty {}
+
+message Error {
+  enum Code {
+    UNKNOWN = 0;
+    NOT_FOUND = 1;
+    UNAUTHORIZED = 2;            // device not paired, bad signature, stale nonce
+    DAEMON_OFFLINE = 3;
+    ALREADY_ANSWERED = 4;
+    EXPIRED = 5;                 // the ask timed out and the run is not resumable
+    NOT_HALTED = 6;              // Resume on a run that is not halted
+    UNSUPPORTED = 7;             // the link is older than the phone expects
+  }
+  Code code = 1;
+  string message = 2;
+}
+
+// ---------- session ----------
+
+message Hello {
+  string protocol_version = 1;   // the phone's
+  string device_id = 2;
+  string app_version = 3;
+}
+
+message HelloAck {
+  string protocol_version = 1;   // the link's; the phone refuses on major mismatch
+  string link_version = 2;
+  string tether_version = 3;
+  string host_name = 4;
+  repeated Project projects = 5;
+  int64 server_time_unix = 6;    // so the phone can bound issued_at on Halt and Resume
+}
+
+message Project {
+  string id = 1;                 // stable hash of the directory path
+  string name = 2;               // directory name
+  bool daemon_online = 3;
+}
+
+message LinkState {
+  string project_id = 1;
+  bool daemon_online = 2;
+}
+
+// ---------- runs ----------
+
+enum RunStateKind {
+  RUN_STATE_UNKNOWN = 0;
+  CREATED = 1;
+  RUNNING = 2;
+  SUSPENDED = 3;                 // waiting on an ask
+  HALTED = 4;                    // resumable
+  FINISHED = 5;
+}
+
+message ListRuns {
+  string project_id = 1;         // empty = all projects
+  repeated RunStateKind states = 2;
+  uint32 limit = 3;
+  string after = 4;              // cursor from RunList.next
+}
+
+message RunList {
+  repeated RunSummary runs = 1;
+  string next = 2;
+}
+
+message GetRun { string run_id = 1; }
+
+// Fleet feed. One per session; the link pushes a RunSummary whenever a run
+// appears, changes state, finishes a step or raises an ask.
+message WatchRuns {
+  string project_id = 1;         // empty = all
+  bool stop = 2;
+}
+
+message RunSummary {
+  string run_id = 1;
+  string project_id = 2;
+  string agent = 3;              // from run.created
+  string model = 4;
+  RunStateKind state = 5;
+  string state_reason = 6;       // the last run.state reason, e.g. a budget name
+  string started_at = 7;
+  string updated_at = 8;         // ts of the last event
+  uint32 steps = 9;
+  uint64 last_seq = 10;
+  StepSummary last_step = 11;    // summary only; what the fleet row shows
+  BudgetState budget = 12;
+  uint32 pending_asks = 13;
+  bool model_only = 14;          // --endpoint without a tool hook
+  string parent_run_id = 15;     // v0.8 Fork
+  uint32 parent_step = 16;
+  string sandbox = 17;           // process | docker | firecracker
+  bool can_snapshot = 18;
+  bool resumable = 19;           // HALTED with a checkpoint the link can resume from
+}
+
+message BudgetState {
+  uint64 tokens_used = 1;  uint64 tokens_limit = 2;        // 0 limit = none
+  int64 usd_used_micros = 3; int64 usd_limit_micros = 4;
+  uint64 wall_secs_used = 5; uint64 wall_secs_limit = 6;
+  uint64 tool_calls_used = 7; uint64 tool_calls_limit = 8;
+  // Derived by the link over the last five steps; 0 when fewer than two.
+  int64 usd_per_minute_micros = 9;
+  uint32 secs_to_usd_cap = 10;   // 0 = no cap or no rate
+}
+
+// ---------- tail and steps ----------
+
+message Tail {
+  string run_id = 1;
+  uint64 from_seq = 2;           // resume; 0 = from the start
+  uint32 max_steps = 3;          // cap on TailAck.steps; the link returns the LAST n; 0 = link default (200)
+}
+
+message TailAck {
+  uint64 last_seq = 1;
+  repeated StepSummary steps = 2;
+  uint32 first_step = 3;         // of steps[0]; if > 1 use GetSteps for earlier ones
+}
+
+message StopTail { string run_id = 1; }
+
+message GetSteps {
+  string run_id = 1;
+  uint32 from_step = 2;          // inclusive
+  uint32 limit = 3;
+}
+
+message StepList {
+  repeated StepSummary steps = 1;
+  uint32 total_steps = 2;
+}
+
+enum StepKind {
+  STEP_KIND_UNKNOWN = 0;
+  REASONING = 1;
+  READ = 2;
+  EDIT = 3;
+  RUN = 4;
+  TOOL = 5;                      // an external tool the link cannot classify
+  ASK = 6;
+  HALT = 7;
+}
+
+// One agent turn. Derived from trace events by the link; never written back.
+message StepSummary {
+  string run_id = 1;
+  uint32 step = 2;
+  StepKind kind = 3;
+  repeated StepKind also = 4;
+  string title = 5;              // "Edit src/main.rs", "Run cargo test", first reply line for REASONING
+  string detail = 6;
+  uint32 tool_calls = 7;
+  uint32 denied = 8;
+  int64 cost_usd_micros = 9;
+  int64 cumulative_usd_micros = 10;
+  uint64 tokens = 11;
+  string started_at = 12;
+  uint32 duration_ms = 13;
+  uint64 first_seq = 14;
+  uint64 last_seq = 15;
+  repeated Marker markers = 16;
+}
+
+message Marker {
+  enum Kind { MARKER_UNKNOWN = 0; ASKED = 1; DENIED = 2; COST_SPIKE = 3; DIVERGED = 4; CHECKPOINT = 5; }
+  Kind kind = 1;
+  string note = 2;
+  bool derived = 3;              // always true in this version
+}
+
+message GetStep { string run_id = 1; uint32 step = 2; }
+
+message StepDetail {
+  StepSummary summary = 1;
+  string model_text = 2;         // truncated at the inline cap
+  string model_text_blob = 3;    // hash when truncated
+  repeated ToolCallView tools = 4;
+  repeated EventRef events = 5;
+}
+
+message ToolCallView {
+  uint64 call_seq = 1;
+  string name = 2;
+  string server = 3;
+  string args_json = 4;          // full arguments up to the inline cap (32 KB), else empty
+  string args_blob = 5;          // hash when over the cap
+  string decision = 6;           // allow | deny | ask
+  string rule = 7;
+  string reason = 8;
+  bool is_error = 9;
+  string result_preview = 10;
+  string result_blob = 11;
+  uint32 duration_ms = 12;
+}
+
+message EventRef {
+  uint64 seq = 1;
+  string type = 2;
+  string ts = 3;
+  string summary = 4;
+}
+
+message GetBlob {
+  string hash = 1;               // blake3:...
+  uint64 offset = 2;
+  uint32 limit = 3;              // bytes; the link caps at 256 KB
+}
+
+message Blob {
+  string hash = 1;
+  uint64 total_bytes = 2;
+  uint64 offset = 3;
+  bytes data = 4;
+  string content_type = 5;
+}
+
+// ---------- asks ----------
+
+message ListAsks { string project_id = 1; }
+
+message AskList { repeated Ask asks = 1; }
+
+enum Reversible {
+  REVERSIBLE_UNKNOWN = 0;
+  YES = 1;
+  VIA_SNAPSHOT = 2;
+  NO = 3;
+}
+
+message BlastRadius {
+  repeated string touches = 1;
+  string where = 2;
+  Reversible reversible = 3;
+  bool estimate = 4;             // always true
+}
+
+// An Ask carries a nonce that is valid for this device until the ask is
+// answered. An expired ask on a halted, resumable run stays listed: it
+// remains in ListAsks with status EXPIRED and keeps receiving fresh nonces,
+// so Resume's inline Answer can verify. Every delivery in a live session
+// (ListAsks, Tail, Push) carries a fresh nonce and the newest one wins. A
+// push notification never carries a nonce: answering always starts with a
+// live session and a ListAsks.
+message Ask {
+  string run_id = 1;
+  uint64 subject_seq = 2;
+  uint32 step = 3;
+  string prompt = 4;             // from policy.ask
+  string tool = 5;
+  string server = 6;
+  string args_json = 7;          // full arguments up to the inline cap; a person approving reads all of it
+  string args_blob = 8;          // hash when over the cap
+  string rule = 9;
+  string raised_at = 10;
+  string expires_at = 11;
+  string on_timeout = 12;        // halt | deny
+  BlastRadius blast = 13;
+  enum Status { OPEN = 0; ANSWERED = 1; EXPIRED = 2; }
+  Status status = 14;            // EXPIRED on a resumable run is still answerable through Resume
+  string answered_by = 15;       // link:<device_id> once answered
+  bytes nonce = 16;              // 16 bytes, single use, this device
+}
+
+// Signed by the device's signing key (SigningAlg from pairing). The link
+// verifies, then calls tetherd with the operator credential and passes
+// device, note and signature through to policy.answer.
+message Answer {
+  string run_id = 1;
+  uint64 subject_seq = 2;
+  bool allow = 3;
+  string note = 4;               // optional; on deny the agent sees it in the failed result
+  string device_id = 5;
+  bytes nonce = 6;               // from the Ask
+  bytes signature = 7;           // over SignedBytes("answer", ...)
+}
+
+message Halt {
+  string run_id = 1;
+  string reason = 2;
+  string device_id = 3;
+  int64 issued_at_unix = 4;      // link rejects beyond 5 minutes of its clock
+  bytes nonce = 5;               // 16 random bytes; link keeps a replay cache for 10 minutes
+  bytes signature = 6;           // over SignedBytes("halt", ...)
+}
+
+// Continue a halted run from its last checkpoint under the same policy.
+// The usual case: an ask expired, the run halted, the person answers later.
+// If `answer` is set the pending ask is answered first, then the run resumes.
+message Resume {
+  string run_id = 1;
+  Answer answer = 2;             // optional
+  string device_id = 3;
+  int64 issued_at_unix = 4;
+  bytes nonce = 5;
+  bytes signature = 6;           // over SignedBytes("resume", ...)
+}
+
+// ---------- push payloads ----------
+// What a sealed push holds: enough to show a notification and nothing to
+// act on. Sealed with HPKE to the device's push key; see the design page.
+
+message SealedPush {
+  int64 sent_at_unix = 1;        // the extension ignores anything older than 1 hour
+  uint64 counter = 2;            // per device, increasing; the app ignores a repeat
+  oneof kind {
+    AskPush ask = 3;
+    RunStatePush run_state = 4;
+    BudgetPush budget = 5;
+    Empty wake = 6;
+  }
+}
+message AskPush { string run_id = 1; uint64 subject_seq = 2; string tool = 3; string title = 4; string expires_at = 5; }
+message RunStatePush { string run_id = 1; RunStateKind state = 2; string reason = 3; string agent = 4; }
+message BudgetPush { string run_id = 1; BudgetState budget = 2; string agent = 3; }
+
+// ---------- pairing ----------
+// The QR code carries PairOffer. The phone replies PairRequest to the link
+// through the relay. The phone shows a six-digit code derived from the Noise
+// handshake hash; the person types it into the terminal on the machine. No
+// yes/no prompt: a wrong code ends the pairing.
+
+enum SigningAlg {
+  SIGNING_ALG_UNKNOWN = 0;
+  ECDSA_P256_SHA256 = 1;         // Secure Enclave on iOS; DER-encoded signature
+  ED25519 = 2;                   // other platforms
+}
+
+message PairOffer {
+  string relay_url = 1;
+  string link_device_id = 2;
+  bytes link_static_pubkey = 3;  // Noise static X25519
+  string offer_token = 4;        // from the relay, single use, 10 minutes
+  string host_name = 5;
+}
+
+message PairRequest {
+  string offer_token = 1;
+  string device_id = 2;
+  bytes device_static_pubkey = 3;    // Noise static X25519, Keychain
+  SigningAlg signing_alg = 4;
+  bytes device_signing_pubkey = 5;   // SEC1 uncompressed for P-256; 32 bytes for Ed25519
+  bytes device_push_pubkey = 6;      // X25519 for HPKE push encryption; in the shared Keychain group so the notification extension can read it
+  string device_name = 7;
+  string platform = 8;               // ios | android
+}
+
+message PairResult {
+  bool accepted = 1;
+  string reason = 2;
+}
+```
+
+### Signed bytes
+
+`SignedBytes(kind, fields)` is, in order:
+
+1. The ASCII string `tether-remote-v1/`, then `kind`, then one zero byte.
+2. Each field in the order below. Strings are UTF-8 with a 4-byte
+   big-endian length prefix. Booleans are one byte, `0` or `1`. 64-bit
+   integers are 8 bytes big-endian (two's complement for signed). Byte
+   fields have a 4-byte big-endian length prefix.
+
+The result is hashed with SHA-256 and the hash is signed. For
+`ECDSA_P256_SHA256` the signature is DER-encoded; for `ED25519` it is the
+64-byte signature over the hash.
+
+| kind | fields, in order |
+| --- | --- |
+| `answer` | `run_id`, `subject_seq`, `allow`, `note`, `device_id`, `nonce` |
+| `halt` | `run_id`, `reason`, `device_id`, `issued_at_unix`, `nonce` |
+| `resume` | `run_id`, `device_id`, `issued_at_unix`, `nonce`, then one byte `1` followed by the inner `Answer.signature` as a byte field when `answer` is set, else one byte `0` |
+
+`proto/remote-vectors.json` holds test vectors: for each kind, the input
+fields, the exact bytes as hex, the SHA-256, and a signature with a fixed
+test key for each algorithm. The link's tests and the app's tests both run
+against that file.
+
+### Nonces and replay
+
+- An `Ask`'s nonce is 16 random bytes, issued per device per delivery in a
+  live session; the newest issued nonce for that ask and device is the one
+  that verifies. It is consumed by a successful `Answer` or `Resume`.
+- An expired ask on a run that halted and is resumable stays in `ListAsks`
+  with `status = EXPIRED` and keeps receiving nonces. An expired ask on a
+  run whose rule said `on_timeout = "deny"` is gone: the call was denied.
+- `Halt` and `Resume` carry `issued_at_unix` and a random 16-byte nonce; the
+  link rejects a timestamp more than 5 minutes from its clock and keeps the
+  nonces it has seen for 10 minutes.
+- Noise transport messages have their own nonces; a replayed `Envelope`
+  fails to decrypt.
+- Pushes carry no nonce and nothing to act on; the app dedupes on
+  `counter`.
+
+## relay.proto 0.1.0
+
+Phone to relay and link to relay, one WebSocket each. Two rules: the relay
+keeps no queue (a frame to an offline peer is dropped with `PEER_OFFLINE`
+and the link decides whether to `Notify`; the phone re-syncs from the link
+on connect), and a push can wake a phone but never carries anything it can
+act on. The relay's account system is the app's; this file sees it only as
+an opaque bearer token.
+
+```protobuf
+syntax = "proto3";
+
+package tether.relay.v1;
+
+// Phone <-> relay and link <-> relay, over one WebSocket each. The relay
+// routes Envelopes between a paired phone and link, sends APNs pushes to a
+// phone that is offline, and brokers pairing. It never sees a remote.Frame.
+// Protocol version 0.1.0.
+
+message ClientFrame {
+  uint64 id = 1;
+  oneof kind {
+    RelayHello hello = 2;
+    CreateOffer create_offer = 3;     // link: start a pairing
+    JoinOffer join_offer = 4;         // phone: scanned a QR
+    AcceptPair accept_pair = 5;       // link: the typed code matched
+    RegisterPush register_push = 6;   // phone
+    Envelope envelope = 7;            // either: ciphertext for the peer
+    Notify notify = 8;                // link: push to a phone that is offline
+    LiveActivity live_activity = 9;   // link: plaintext allowlisted state
+    Unpair unpair = 10;               // either
+  }
+}
+
+message RelayFrame {
+  uint64 id = 1;                      // echoes a ClientFrame id, or 0
+  oneof kind {
+    RelayError error = 2;
+    RelayHelloAck hello_ack = 3;
+    Offer offer = 4;
+    PairStarted pair_started = 5;     // to both: the other side joined; run the Noise handshake over Envelopes
+    Paired paired = 6;                // to both: routing is on
+    Envelope envelope = 7;
+    PeerState peer = 8;               // the paired peer went online or offline
+    Empty empty = 9;
+  }
+}
+
+message Empty {}
+
+message RelayError {
+  enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; }
+  Code code = 1;
+  string message = 2;
+}
+
+enum DeviceKind { DEVICE_KIND_UNKNOWN = 0; PHONE = 1; LINK = 2; }
+
+message RelayHello {
+  string protocol_version = 1;
+  DeviceKind kind = 2;
+  string device_id = 3;
+  string token = 4;                   // phone: account bearer; link: the link token from Paired, empty before first pairing
+}
+
+message RelayHelloAck {
+  string protocol_version = 1;
+  repeated PeerState peers = 2;       // every paired peer and whether it is online
+}
+
+message CreateOffer { string host_name = 1; }
+
+message Offer {
+  string offer_token = 1;             // goes into remote.PairOffer; single use, 10 minutes
+  string relay_url = 2;
+}
+
+message JoinOffer { string offer_token = 1; }
+
+message PairStarted { string peer_device_id = 1; }
+
+message AcceptPair { string peer_device_id = 1; }   // the link, after the typed code matched
+
+message Paired {
+  string peer_device_id = 1;
+  string link_token = 2;              // only to the link, only on its first pairing
+}
+
+message Unpair { string peer_device_id = 1; }
+
+message PeerState { string device_id = 1; bool online = 2; }
+
+// Routed only between paired peers. `ciphertext` is a remote.Frame in the
+// Noise transport. The relay drops it if the peer is offline and answers
+// PEER_OFFLINE; the link then decides whether to Notify.
+message Envelope {
+  string to_device = 1;
+  bytes ciphertext = 2;
+}
+
+message RegisterPush {
+  string apns_token = 1;              // alert pushes, decrypted by the notification extension
+  string apns_environment = 2;        // development | production
+  string live_activity_push_token = 3;  // per activity, empty to clear
+  bool live_activity_opt_in = 4;      // the phone's setting; the relay refuses LiveActivity when false
+}
+
+// A push to an offline phone. The relay builds the APNs request; the
+// payload it carries is `sealed`, which only the phone can open.
+message Notify {
+  string to_device = 1;
+  PushKind kind = 2;                  // the only plaintext: lets APNs set interruption level and collapse id
+  string collapse_key = 3;            // run_id for RUN_STATE and BUDGET; run_id+seq for ASK
+  bytes sealed = 4;                   // remote.SealedPush, HPKE to device_push_pubkey
+}
+
+enum PushKind { PUSH_KIND_UNKNOWN = 0; ASK = 1; RUN_STATE = 2; BUDGET = 3; WAKE = 4; }
+
+// Plaintext by necessity: APNs hands this to the system, so the relay and
+// Apple see it. The fields are the whole allowlist; adding one is a proto
+// change reviewed as such. No names, titles, paths, commands or prompts.
+// The phone maps run_ref to a run name locally.
+message LiveActivity {
+  string to_device = 1;
+  string activity_token = 2;
+  string run_ref = 3;                 // an opaque per-device alias, never the run_id
+  uint32 state = 4;                   // remote.RunStateKind as a number
+  uint32 steps = 5;
+  int64 usd_used_micros = 6;
+  int64 usd_limit_micros = 7;
+  uint32 pending_asks = 8;
+  uint32 secs_to_usd_cap = 9;
+  bool ended = 10;
+}
+```
+
+## Pairing
+
+1. `tether-link pair` asks the relay for an `Offer` and prints a QR code
+   holding `remote.PairOffer` (relay URL, the link's device id and Noise
+   static public key, the offer token, the host name).
+2. The phone scans it, sends `JoinOffer` to the relay, then `PairRequest` to
+   the link through the relay (its Noise static key, its signing key and
+   algorithm, its push key, a name).
+3. Phone and link run the Noise handshake (`Noise_XX_25519_ChaChaPoly_SHA256`)
+   over `Envelope`s. Both derive a six-digit code from the handshake hash.
+4. The phone shows the code. The person types it into the terminal. The
+   link compares; on a match it sends `AcceptPair` to the relay and
+   `PairResult{accepted: true}` to the phone, and stores the device's three
+   public keys in `~/.config/tether-link/devices.json` (0600). On a mismatch
+   it ends the pairing. There is no yes/no prompt.
+5. The relay replies `Paired` to both, with a `link_token` to the link on
+   its first pairing; the link stores it and uses it in `RelayHello` from
+   then on.
+
+`tether-link devices` lists paired devices; `tether-link devices revoke
+<id>` removes one, effective at the next frame.
+
+## Push encryption
+
+A notification is opened by the notification extension with no live
+session and possibly days of offline, so the Noise transport cannot cover
+it. Each push is a `remote.SealedPush` sealed with HPKE (RFC 9180): DHKEM
+X25519, HKDF-SHA256, ChaCha20-Poly1305, base mode, to the device's push key
+from `PairRequest.device_push_pubkey`. The `info` string is
+`tether-remote-v1/push`; the AAD is one byte, the `PushKind`, so a payload
+cannot be re-labelled. CryptoKit has HPKE natively; the extension decrypts
+with the private key from the shared Keychain access group, which is why
+the push key is a separate X25519 key and not the Secure Enclave key.
+
+The link uses the `hpke` crate. The relay sees `PushKind` and the collapse
+key and nothing else.
+
+## Live Activities
+
+Allowed, opt-in per device, off by default. The `LiveActivity` message is
+the whole allowlist of plaintext that ever leaves the link unencrypted: an
+opaque run alias, a state number, a step count, spend and cap in micros,
+pending ask count, seconds to cap, ended. No run id, no names, no titles,
+no paths, no commands, no prompts. The app's setting defaults to off and
+tells the person what the relay and Apple can see when they turn it on.
+
+## tether-link
+
+`crates/tether-link`, a binary. Modules in dependency order:
+
+| Module | Does | Depends on |
+| --- | --- | --- |
+| `summarize` | `Vec<Event>` to `StepSummary` and `StepDetail`. Pure, no I/O | `tether-types`, `tether-trace` |
+| `blast` | `ToolCall` to `BlastRadius` from `path` and `argv` and whether the sandbox can snapshot; `estimate = true` | `tether-types` |
+| `signing` | `SignedBytes` and verification, ECDSA P-256 (DER) and Ed25519, against `remote-vectors.json` | `p256`, `ed25519-dalek`, `sha2` |
+| `daemon` | one client per project directory: `ListRuns`, `Events` with `from_seq`, `Answer`, `Halt`, `Resume` with the operator token; backoff; offline reporting | `tonic`, the daemon's proto |
+| `session` | Noise handshake and transport per paired device; nonce issue and replay cache; signature checks | `snow`, `signing` |
+| `push` | HPKE seal of `SealedPush`; the per-device counter | `hpke` |
+| `relay` | one outbound WebSocket, `relay.proto` in and out, reconnect | `tokio-tungstenite`, `prost` |
+| `pair` | QR in the terminal, the typed code, `devices.json` | `qrcode` |
+| `main` | `tether-link serve`, `pair`, `devices` | `clap` |
+
+How a step summary is derived:
+
+- Step boundaries are the trace's `step` field; `first_seq` and `last_seq`
+  fall out.
+- `kind`: no tool calls, `REASONING`; sandbox `read_file` or `list_dir`,
+  `READ`; `write_file`, `EDIT`; `exec`, `RUN`; an external server's tool,
+  `TOOL` unless its name matches `read_*`, `list_*`, `get_*` (read),
+  `write_*`, `edit_*`, `create_*`, `delete_*` (edit), `exec*`, `run_*`,
+  `bash` (run). Several kinds in one step: the heaviest wins (run over edit
+  over read) and the rest go in `also`. A `policy.ask` adds `ASK`; the step
+  on which `run.state` became halted adds `HALT`.
+- `title`: for tools, the verb and the first path or `argv[0]` plus one
+  argument (`Edit src/main.rs`, `Run cargo test`); for reasoning, the
+  reply's first text line cut at 80 characters.
+- `cost_usd_micros`: this step's last `budget.tick` minus the previous
+  step's; `cumulative` is the tick. Tokens likewise. `usd_per_minute_micros`
+  over the last five steps.
+- `markers`: `ASKED` and `DENIED` from policy events; `COST_SPIKE` when a
+  step costs more than three times the running mean; `CHECKPOINT` from
+  `checkpoint` events; `DIVERGED` only on a replay with a recorded
+  divergence. All `derived = true`.
+
+What the link refuses to do, by construction: it has no request that edits
+policy and no path from a phone message to a command line.
+
+## Later: v0.8 "it steers"
+
+Designs agreed 2026-12-05; no checklist yet.
+
+- **Fork(run, step)**: replay to the end of `step`, then live, under a new
+  run id; `run.created.data.parent = {run_id, step}` on the child; the
+  parent's events up to `step` carried by reference. A fork of a
+  `model_only` run would re-run the program's own tools live, so forks are
+  disabled for `model_only` runs in the first version.
+- **Steering note**: a channel, never injection. `tetherd` holds notes per
+  run; the SDK exposes `run.steer()` which returns and clears them; the
+  agent's loop decides where they go; a `steer.note` event (new type,
+  stop-and-ask) records the posting. `--endpoint` runs cannot be steered
+  and the app greys the control.
+- **Budget amend**: a `budget.amend` event (new type, stop-and-ask) that
+  goes through policy as a call named `tether.budget.amend`; the engine
+  takes the latest amend as the limit; replay reads amends from the trace.
+- **Decision markers**: derived only, in the link. No `ext.*` writer.
+- **Launch**: `[[agent]]` tables in `tether.toml` (`name`, `command`,
+  `args`, `cwd`, `policy`, `provider`); `Launch(name, task)` on the daemon
+  does what `tether run -- <command>` does, with `task` in `TETHER_TASK`.
+  The command line is fixed in the file; nothing from the phone is spliced
+  into it.
+
+## Decisions
+
+| # | Decision | Outcome | Date |
+| --- | --- | --- | --- |
+| 1 | Which runs the phone covers | Daemon runs only: SDKs and `tether run -- <command>`. Not `--script` | 2026-12-05 |
+| 2 | One link, many project directories | Yes; `RunSummary.project_id` groups runs. No per-user daemon | 2026-12-05 |
+| 3 | Proto shape | Frames on a relayed stream, not a gRPC `service` | 2026-12-05 |
+| 4 | Proto versioning | Own tag series `remote-proto/vX.Y.Z`; `relay.proto` rides the same tag; `remote-proto/v0.2.0` is tagged as soon as PR 3 merges, since `tether-apps` pins a submodule to it | 2026-12-05 |
+| 5 | Signing | ECDSA P-256 SHA-256 from the Secure Enclave, DER; Ed25519 kept for other platforms; `SigningAlg` in `PairRequest`; exact bytes above; shared vectors | 2026-12-05 |
+| 6 | Derived things | `BlastRadius` and `Marker` are hints, labelled `estimate` and `derived`; the app never shows them as the reason a call is safe | 2026-12-05 |
+| 7 | Fork of `model_only` runs | Disabled in the first version | 2026-12-05 |
+| 8 | Steering | SDK channel, never injection; `--endpoint` runs unsteerable | 2026-12-05 |
+| 9 | Launch input | `TETHER_TASK` in the program's environment | 2026-12-05 |
+| 10 | Pairing confirmation | The phone shows a six-digit code; the person types it into the terminal; no yes/no | 2026-12-05 |
+| 11 | Operator credential | A file the daemon writes, `<dir>/operator.token`, 0600. A key-based version may replace it later without a proto change | 2026-12-05 |
+| 12 | Live Activities | Allowed, opt-in per device, off by default, the `LiveActivity` message as the whole plaintext allowlist; the app maps `run_ref` to a name locally | 2026-12-05 |
+| 13 | Relay storage | No queue. Offline peer: `PEER_OFFLINE`, the link decides whether to push, the phone re-syncs from the link | 2026-12-05 |
+| 14 | Push key | X25519 in the shared Keychain group, separate from the Noise static key, so the notification extension can decrypt | 2026-12-05 |
+| 15 | Resume with an inline answer | One call: `Resume.answer` answers the pending ask, then the run resumes | 2026-12-05 |
