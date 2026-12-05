@@ -15,6 +15,7 @@
 - [Architecture](ARCHITECTURE.md)
 - [Replay](REPLAY.md)
 - [Trace format](TRACE_FORMAT.md)
+- [Remote: the phone app's bridge](REMOTE.md)
 
 # Project
 

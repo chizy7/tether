@@ -61,10 +61,13 @@ crates/tether-models    ModelAdapter trait + adapters, and each provider's shape
 crates/tether-core      run loop, state machine, checkpoint, resume, replay
 crates/tether-cli       `tether` binary
 crates/tetherd          gRPC daemon, and the HTTP model endpoint
+crates/tether-link      the bridge to the phone app: projection of the trace, pairing, relay client (v0.7)
 proto/tether.proto      SDK service definition
+proto/remote.proto      phone <-> tether-link, exact text in docs/REMOTE.md
+proto/relay.proto       phone and tether-link <-> relay, exact text in docs/REMOTE.md
 sdks/, examples/        Python and TypeScript clients; runnable examples
 ui/                     the trace viewer page, built into the binary
-docs/                   the docs site (mdBook): guides, policy and command reference, PLAN, ARCHITECTURE, TRACE_FORMAT, REPLAY, RELEASING
+docs/                   the docs site (mdBook): guides, policy and command reference, PLAN, ARCHITECTURE, TRACE_FORMAT, REPLAY, REMOTE, RELEASING
 ```
 
 Dependencies point down only. Leaf crates never import each other or
@@ -77,17 +80,21 @@ Dependencies point down only. Leaf crates never import each other or
 - `tether-types` changes are schema changes: update `docs/TRACE_FORMAT.md` in the same PR, and add or update a test in `crates/tether-types/tests/`.
 - Tests never need an API key. Use the `fake` model adapter.
 - Every PR a user would notice adds one unwrapped line under "Unreleased" in `CHANGELOG.md`, ending with the PR number (and `thanks @name` for a contributor). The `changelog` check fails without it. Dependency bumps, CI and the like need no entry: tick "No changelog entry needed" in the PR description, or add the `skip-changelog` label.
-- Stop and ask before: changing the event envelope, adding a new event type, adding a dependency to `tether-types`, or adding a crate.
+- Stop and ask before: changing the event envelope, adding a new event type, adding a dependency to `tether-types`, or adding a crate. One crate is pre-authorised: `tether-link`, by the v0.7 plan in `docs/PLAN.md`.
+- `proto/remote.proto` and `proto/relay.proto` are the app's contract: they must equal their blocks in `docs/REMOTE.md` (CI checks), and a change to either is a new `remote-proto/vX.Y.Z` tag, additive within a major.
 - No em dashes in prose or docs.
 - Phases ship on a 4-week cadence and each is defined by its demo (see PLAN). Cut features before cutting the demo.
 
 ## Current phase
 
-**v1.0 "it isolates"** is next. v0.6 "it replays anything" shipped
-2026-11-29 as v0.6.0: `tetherd` as the model endpoint, `tether policy
-test`, `diff --decisions`, the decisions tab and `--export` in `ui`, and
-per-run secrets on the daemon. v1.0 is the Firecracker backend and the
-stability promise (trace schema, `tether.toml`, CLI, SDK surface, `v1`
-proto package); the plugin API (#41) moves to 1.x. `docs/PLAN.md` has no
-checklist for it yet: write one, in dependency order and one PR per item,
-before starting. The trace envelope stays frozen.
+**v0.7 "it reaches you"** is next. v0.6 "it replays anything" shipped
+2026-11-29 as v0.6.0. Goal: a phone app, built in a separate private repo
+against `proto/remote.proto`, can watch runs, answer asks and resume halted
+runs through the open `tether-link` crate, with every `policy.answer`
+recording the device that signed it. The design and both protocols are in
+`docs/REMOTE.md`; the ordered checklist with a verifiable "done when" per
+PR is in `docs/PLAN.md`. Work it top to bottom, one PR per item. Two stops
+are marked there: PR 2 (fields added to `policy.answer`, `TRACE_FORMAT.md`
+in the same PR) and the check-in before PR 5 (the relay does not exist yet;
+PR 5 starts in loopback). The trace envelope stays frozen. v0.8 and v1.0
+follow.
