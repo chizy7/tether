@@ -13,12 +13,16 @@ service Tether {
   rpc CallTool(ToolCallRequest) returns (ToolResult);
   // The agent is done. Records run.finished and closes the trace.
   rpc Finish(FinishRequest) returns (Empty);
-  // Tail the trace: every event so far, then each new one until the run ends.
-  rpc Events(RunRef) returns (stream Event);
+  // Tail the trace: every event from `from_seq` on, then each new one until
+  // the run ends.
+  rpc Events(EventsRequest) returns (stream Event);
   // Resolve a policy.ask. The Complete or CallTool that asked is waiting.
   rpc Answer(AskAnswer) returns (Empty);
   // Trip the run's kill switch. It halts at its next event boundary.
   rpc Halt(RunRef) returns (Empty);
+  // Every run the daemon knows of, one summary each: the runs it holds, and
+  // the traces in its own directory left by runs it does not.
+  rpc ListRuns(ListRunsRequest) returns (RunList);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -28,6 +32,10 @@ service Tether {
 // under `x-tether-answer` and is refused with anything else, the run token
 // included, so that whoever makes a run's calls cannot also approve them
 // unless its creator gave it both.
+//
+// ListRuns is about no one run and takes no token. It answers whoever can
+// reach the socket, which is this user alone, with summaries and no trace
+// content: no messages, no arguments, no results, and no run's token.
 //
 // Errors are gRPC statuses:
 //   NOT_FOUND            no such run
@@ -40,6 +48,14 @@ service Tether {
 message Empty {}
 
 message RunRef { string run_id = 1; }
+
+message EventsRequest {
+  string run_id = 1;
+  // The first event to send. `seq` is dense from 0, so 0 is the whole trace
+  // and a reader that has seen up to seq N asks for N + 1. A seq the trace
+  // has not reached yet is waited for while the run is in progress.
+  uint64 from_seq = 2;
+}
 
 message CreateRunRequest {
   string agent = 1;         // default "main"
@@ -131,4 +147,54 @@ message AskAnswer {
   uint64 subject_seq = 2;    // seq of the tool.call or model.request asked about
   bool allow = 3;
   string answered_by = 4;    // not used: the daemon records who answered, as "operator"
+}
+
+message ListRunsRequest {}
+
+message RunList {
+  repeated RunSummary runs = 1;   // newest first
+}
+
+enum RunState {
+  RUN_STATE_UNKNOWN = 0;
+  CREATED = 1;
+  RUNNING = 2;
+  SUSPENDED = 3;             // waiting on an ask
+  HALTED = 4;                // resumable
+  FINISHED = 5;
+}
+
+// One run, read from its trace: `run.created`, the last `run.state` and the
+// last `budget.tick`. Nothing here is kept by the daemon.
+message RunSummary {
+  string run_id = 1;
+  string trace_path = 2;
+  string agent = 3;          // from run.created
+  string provider = 4;       // from run.created
+  string sandbox = 5;        // process | docker | firecracker; empty for none
+  bool model_only = 6;
+  RunState state = 7;        // the last run.state
+  string state_reason = 8;
+  string started_at = 9;     // ts of run.created, RFC 3339 as in the trace
+  string updated_at = 10;    // ts of the last event
+  uint64 last_seq = 11;
+  uint64 steps = 12;         // the step of the last event
+  Budget budget = 13;        // the last budget.tick; unset before the first
+  // This daemon holds the run and it is in progress: it takes calls, and
+  // Answer and Halt reach it. A run that is not live and whose state is
+  // RUNNING or SUSPENDED was left by a daemon that went away; it can be
+  // resumed like a halted one.
+  bool live = 14;
+}
+
+// A limit that is unset is no limit, as null is in the trace.
+message Budget {
+  uint64 tokens_used = 1;
+  optional uint64 tokens_limit = 2;
+  double usd_used = 3;
+  optional double usd_limit = 4;
+  uint64 wall_secs_used = 5;
+  optional uint64 wall_secs_limit = 6;
+  uint64 tool_calls_used = 7;
+  optional uint64 tool_calls_limit = 8;
 }

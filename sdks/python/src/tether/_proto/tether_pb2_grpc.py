@@ -59,7 +59,7 @@ class TetherStub:
                 _registered_method=True)
         self.Events = channel.unary_stream(
                 '/tether.v1.Tether/Events',
-                request_serializer=tether__pb2.RunRef.SerializeToString,
+                request_serializer=tether__pb2.EventsRequest.SerializeToString,
                 response_deserializer=tether__pb2.Event.FromString,
                 _registered_method=True)
         self.Answer = channel.unary_unary(
@@ -71,6 +71,11 @@ class TetherStub:
                 '/tether.v1.Tether/Halt',
                 request_serializer=tether__pb2.RunRef.SerializeToString,
                 response_deserializer=tether__pb2.Empty.FromString,
+                _registered_method=True)
+        self.ListRuns = channel.unary_unary(
+                '/tether.v1.Tether/ListRuns',
+                request_serializer=tether__pb2.ListRunsRequest.SerializeToString,
+                response_deserializer=tether__pb2.RunList.FromString,
                 _registered_method=True)
 
 
@@ -108,7 +113,8 @@ class TetherServicer:
         raise NotImplementedError('Method not implemented!')
 
     def Events(self, request, context):
-        """Tail the trace: every event so far, then each new one until the run ends.
+        """Tail the trace: every event from `from_seq` on, then each new one until
+        the run ends.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -123,6 +129,14 @@ class TetherServicer:
 
     def Halt(self, request, context):
         """Trip the run's kill switch. It halts at its next event boundary.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def ListRuns(self, request, context):
+        """Every run the daemon knows of, one summary each: the runs it holds, and
+        the traces in its own directory left by runs it does not.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -153,7 +167,7 @@ def add_TetherServicer_to_server(servicer, server):
             ),
             'Events': grpc.unary_stream_rpc_method_handler(
                     servicer.Events,
-                    request_deserializer=tether__pb2.RunRef.FromString,
+                    request_deserializer=tether__pb2.EventsRequest.FromString,
                     response_serializer=tether__pb2.Event.SerializeToString,
             ),
             'Answer': grpc.unary_unary_rpc_method_handler(
@@ -165,6 +179,11 @@ def add_TetherServicer_to_server(servicer, server):
                     servicer.Halt,
                     request_deserializer=tether__pb2.RunRef.FromString,
                     response_serializer=tether__pb2.Empty.SerializeToString,
+            ),
+            'ListRuns': grpc.unary_unary_rpc_method_handler(
+                    servicer.ListRuns,
+                    request_deserializer=tether__pb2.ListRunsRequest.FromString,
+                    response_serializer=tether__pb2.RunList.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -303,7 +322,7 @@ class Tether:
             request,
             target,
             '/tether.v1.Tether/Events',
-            tether__pb2.RunRef.SerializeToString,
+            tether__pb2.EventsRequest.SerializeToString,
             tether__pb2.Event.FromString,
             options,
             channel_credentials,
@@ -359,6 +378,33 @@ class Tether:
             '/tether.v1.Tether/Halt',
             tether__pb2.RunRef.SerializeToString,
             tether__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ListRuns(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/ListRuns',
+            tether__pb2.ListRunsRequest.SerializeToString,
+            tether__pb2.RunList.FromString,
             options,
             channel_credentials,
             insecure,

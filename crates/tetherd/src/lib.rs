@@ -11,7 +11,8 @@
 //!
 //! The daemon is started on demand and stops by itself: once it has had no
 //! run in progress and no event stream open for the idle period, it exits
-//! and removes its socket.
+//! and removes its socket. With an idle period of zero it never does, and
+//! stays until it is stopped.
 
 use std::path::Path;
 use std::time::Duration;
@@ -24,6 +25,7 @@ use tonic::transport::{Channel, Endpoint, Server, Uri};
 
 mod endpoint;
 mod service;
+mod summary;
 
 /// The generated service and message types.
 pub mod proto {
@@ -162,7 +164,8 @@ pub async fn serve(socket: &Path, idle: Duration) -> anyhow::Result<()> {
 
 /// Serve on `socket` until the daemon has been idle for `idle`, with the
 /// HTTP endpoint on `http_port` of the loopback address; 0 takes any free
-/// port. Each run is told the address when it is created.
+/// port. Each run is told the address when it is created. An `idle` of zero
+/// is no idle period: the daemon serves until it is stopped.
 ///
 /// Returns at once, without error, if a daemon is already serving there. A
 /// socket file nobody answers is a leftover and is replaced. The socket is
@@ -205,7 +208,11 @@ pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::
     let listener = bind_closed(socket)?;
 
     tracing::info!("model endpoint on {endpoint}");
-    let daemon = service::Daemon::new(Some(endpoint));
+    let dir = match socket.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => dir.to_path_buf(),
+        None => std::path::PathBuf::from("."),
+    };
+    let daemon = service::Daemon::new(Some(endpoint), dir);
     let idle_for = daemon.idle_for(idle);
     let http = tokio::spawn({
         let router = endpoint::router(daemon.clone());

@@ -16,7 +16,8 @@ struct Args {
     /// `.tether/tetherd.sock`.
     #[arg(long)]
     socket: Option<PathBuf>,
-    /// Exit after this many seconds with no run in progress.
+    /// Exit after this many seconds with no run in progress and no event
+    /// stream open. 0 never exits: the daemon stays until it is stopped.
     #[arg(long, default_value_t = tetherd::DEFAULT_IDLE.as_secs())]
     idle_secs: u64,
     /// The loopback port of the HTTP endpoint agents are pointed at in

@@ -4,6 +4,10 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ## Unreleased
 
+### Added
+
+- The daemon can be listed and left running: a `ListRuns` RPC returns one summary per run, for the runs the daemon holds and for the traces in its directory from runs it does not, each read from the trace (`run.created`, the last `run.state`, the last `budget.tick`); `Events` takes `from_seq`, so a tail that stopped at seq N picks up at N + 1 instead of reading the trace again; and `tetherd --idle-secs 0` (`TETHER_IDLE_SECS=0` for the daemon `tether run` starts) never exits by itself. The first piece of v0.7. No change to the trace. (#96)
+
 ## v0.6.0 - 2026-11-29
 
 "It replays anything." An agent that was never written for Tether is recorded by pointing it at Tether as its model provider, and a denied call is explained by the rule that decided it.

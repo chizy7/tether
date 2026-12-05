@@ -414,7 +414,7 @@ class Run:
     def events(self) -> Iterator[Event]:
         """The trace so far, then each new event until the run ends."""
         try:
-            for event in self._stub.Events(pb.RunRef(run_id=self.id), metadata=self._auth):
+            for event in self._stub.Events(pb.EventsRequest(run_id=self.id), metadata=self._auth):
                 yield Event(event.seq, event.type, json.loads(event.json))
         except grpc.RpcError as error:
             _raise(error)

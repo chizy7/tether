@@ -975,9 +975,10 @@ see "Model endpoint" below.
 | `Complete` | One model turn. Messages are a JSON list in Tether's form; the reply comes back as JSON to append unchanged |
 | `CallTool` | One tool call, through policy and the sandbox. A denied call comes back as a result with `is_error` |
 | `Finish` | The agent is done: records `run.finished` |
-| `Events` | Streams the trace: every event so far, then each new one until the run ends |
+| `Events` | Streams the trace: every event from `from_seq` on (0, the default, is the whole trace), then each new one until the run ends. `seq` is dense from 0, so a reader that stopped at seq N picks up again at N + 1 |
 | `Answer` | Resolves a `policy.ask`, for a caller with the run's answer token. The `Complete` or `CallTool` that asked is waiting on it |
 | `Halt` | Trips the run's kill switch; with no call in flight the run halts at once |
+| `ListRuns` | Every run the daemon knows of, one summary each, newest first: the runs it holds, and the traces in its own directory (the socket's) left by runs it does not hold. A summary is read from the trace each time, from `run.created`, the last `run.state` and the last `budget.tick`, and has no trace content. `live` says the daemon holds the run and it is in progress. Takes no token |
 
 An SDK holds no logic beyond mapping types. Messages, params, tool arguments
 and results cross as JSON strings, so the proto does not have to follow every
@@ -994,7 +995,9 @@ it is a time and a counter, and easy to guess.
   `CallTool`, `Finish`, `Halt` and `Events`, as `x-tether-run` metadata.
   It is the same token the HTTP endpoint takes as the API key. Without it
   a call is refused, so a process that can open the socket still cannot
-  act on, stop or read a run it did not make.
+  act on, stop or read a run it did not make. What it can do is list:
+  `ListRuns` takes no token and gives each run's id, agent, state, budget
+  and trace path, and none of what the run read or said.
 - **The answer token** goes with `Answer`, as `x-tether-answer` metadata,
   and with nothing else. `Answer` is refused with the run token, so making
   a run's calls and approving them are two different things to hold. The
@@ -1029,7 +1032,9 @@ The daemon (`tetherd --socket <path> [--idle-secs N]`):
 - **Lifetime.** It exits, and removes its socket, once it has had no run in
   progress and no event stream open for the idle period (10 s by default).
   That covers both a daemon started and never used and one whose last run is
-  over.
+  over. `--idle-secs 0` is no idle period: the daemon stays until it is
+  stopped, which is what something that watches runs over time needs. An
+  abandoned run is still halted under it.
 - **Runs.** One call at a time per run. `Answer` and `Halt` do not wait
   behind a call in flight, which is what lets them reach a run that is
   suspended on an ask.

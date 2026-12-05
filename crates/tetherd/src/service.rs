@@ -31,6 +31,7 @@ use tonic::{Request, Response, Status};
 
 use crate::proto;
 use crate::proto::tether_server::Tether;
+use crate::summary;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -230,6 +231,9 @@ struct Inner {
     tokens: Mutex<HashMap<String, Arc<Entry>>>,
     /// Where the HTTP endpoint listens, if it does: `http://127.0.0.1:<port>`.
     endpoint: Option<String>,
+    /// The daemon's own directory, where its socket is. `ListRuns` reads
+    /// the traces in it.
+    dir: PathBuf,
     activity: Activity,
     next_run: AtomicU64,
 }
@@ -335,13 +339,15 @@ impl Inner {
 
 impl Daemon {
     /// A daemon with no runs. `endpoint` is where its HTTP endpoint
-    /// listens, for telling the runs it creates.
-    pub(crate) fn new(endpoint: Option<String>) -> Self {
+    /// listens, for telling the runs it creates. `dir` is the daemon's own
+    /// directory.
+    pub(crate) fn new(endpoint: Option<String>, dir: PathBuf) -> Self {
         Self {
             inner: Arc::new(Inner {
                 runs: Mutex::default(),
                 tokens: Mutex::default(),
                 endpoint,
+                dir,
                 activity: Activity {
                     busy: AtomicUsize::new(0),
                     idle_since: Mutex::new(Instant::now()),
@@ -351,13 +357,17 @@ impl Daemon {
         }
     }
 
-    /// Resolves once nothing has been in progress for `idle`.
+    /// Resolves once nothing has been in progress for `idle`. Never, if
+    /// `idle` is zero: the daemon then stays until it is stopped.
     pub(crate) fn idle_for(&self, idle: Duration) -> impl Future<Output = ()> + Send + 'static {
         let inner = self.inner.clone();
         async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 inner.halt_abandoned().await;
+                if idle.is_zero() {
+                    continue;
+                }
                 if inner.activity.idle().is_some_and(|quiet| quiet >= idle) {
                     return;
                 }
@@ -714,15 +724,18 @@ impl Tether for Daemon {
 
     async fn events(
         &self,
-        request: Request<proto::RunRef>,
+        request: Request<proto::EventsRequest>,
     ) -> Result<Response<Self::EventsStream>, Status> {
         // A trace holds what the agent saw and said: not for any caller.
         let entry = self.authorized(&request, &request.get_ref().run_id)?;
+        // `seq` is dense from 0, so the event with seq N is on line N.
+        let from_seq =
+            usize::try_from(request.get_ref().from_seq).map_err(|e| invalid("from_seq", e))?;
         let (tx, rx) = mpsc::channel(64);
         let daemon = self.clone();
         daemon.inner.activity.begin();
         tokio::spawn(async move {
-            let mut sent = 0;
+            let mut sent = from_seq;
             loop {
                 // Read before checking, so the events written as the run
                 // ended are not missed.
@@ -808,6 +821,49 @@ impl Tether for Daemon {
             }
         }
         Ok(Response::new(proto::Empty {}))
+    }
+
+    async fn list_runs(
+        &self,
+        _request: Request<proto::ListRunsRequest>,
+    ) -> Result<Response<proto::RunList>, Status> {
+        // The runs held here, wherever their traces are, and whether each
+        // is in progress.
+        let held: HashMap<PathBuf, bool> = lock(&self.inner.runs)
+            .values()
+            .map(|entry| {
+                let live = entry.in_progress.load(Ordering::SeqCst);
+                (entry.trace.clone(), live)
+            })
+            .collect();
+        let dir = self.inner.dir.clone();
+        // Reading traces is file work, kept off the threads that serve.
+        let runs = tokio::task::spawn_blocking(move || {
+            let mut paths: Vec<PathBuf> = held.keys().cloned().collect();
+            let known: std::collections::HashSet<PathBuf> = paths
+                .iter()
+                .filter_map(|path| path.canonicalize().ok())
+                .collect();
+            // And the traces of runs this daemon does not hold.
+            paths.extend(
+                summary::traces_in(&dir)
+                    .into_iter()
+                    .filter(|path| path.canonicalize().is_ok_and(|path| !known.contains(&path))),
+            );
+            let mut runs: Vec<proto::RunSummary> = paths
+                .iter()
+                .filter_map(|path| {
+                    let mut run = summary::of_trace(path)?;
+                    run.live = held.get(path).copied().unwrap_or(false);
+                    Some(run)
+                })
+                .collect();
+            runs.sort_by(|a, b| (&b.started_at, &b.run_id).cmp(&(&a.started_at, &a.run_id)));
+            runs
+        })
+        .await
+        .map_err(|e| Status::internal(format!("listing runs: {e}")))?;
+        Ok(Response::new(proto::RunList { runs }))
     }
 }
 
