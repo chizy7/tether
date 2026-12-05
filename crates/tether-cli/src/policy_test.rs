@@ -138,6 +138,7 @@ pub fn evaluate_with<'a>(
                 subject,
                 answered_by,
                 allow,
+                ..
             } => {
                 answers.insert(*subject, (*allow, answered_by.clone()));
             }

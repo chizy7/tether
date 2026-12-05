@@ -267,6 +267,7 @@ fn compared(events: &[Event]) -> Compared {
                 subject,
                 allow,
                 answered_by,
+                ..
             } => {
                 // The answer completes the `ask` decision about `subject`.
                 let asked =

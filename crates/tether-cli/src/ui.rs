@@ -221,6 +221,7 @@ fn decisions_of(run: &Loaded) -> Vec<Value> {
                 subject,
                 answered_by,
                 allow,
+                ..
             } => {
                 let answer = json!({"allow": allow, "answered_by": answered_by});
                 answers.insert(*subject, answer);

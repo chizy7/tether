@@ -34,11 +34,12 @@ impl Clock for SystemClock {
 
 pub mod ask;
 pub mod replay;
+pub mod resume;
 pub mod run;
 pub mod tools;
 mod trace_task;
 
-pub use ask::{Answerer, AskOutcome, AskRequest, Unattended};
+pub use ask::{AnswerDetail, Answerer, AskOutcome, AskRequest, Unattended};
 pub use replay::{
     Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext, ResumePlan, Timeline,
 };

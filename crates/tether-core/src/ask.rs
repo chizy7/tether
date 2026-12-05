@@ -18,12 +18,27 @@ pub struct AskRequest {
     pub timeout_secs: u64,
 }
 
+/// What an answer may carry beyond yes or no. All of it is recorded in
+/// `policy.answer` as it is given; the core reads none of it but the note.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnswerDetail {
+    /// The paired device that signed the answer.
+    pub device: Option<String>,
+    /// Its signature, in lowercase hex.
+    pub signature: Option<String>,
+    /// What the signature was made with.
+    pub signature_alg: Option<String>,
+    /// What the person answering wrote. On a no, the agent is told it.
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskOutcome {
     Answered {
         allow: bool,
         /// Who answered, recorded in `policy.answer`. `"cli"` for the prompt.
         answered_by: String,
+        detail: AnswerDetail,
     },
     /// Nobody answered. The run halts, or the call is denied if the rule
     /// that asked set `on_timeout = "deny"`.

@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
+use tether_core::resume::{self, Prepared, ResumeError, ResumeWith};
 use tether_core::tools;
 use tether_core::{
-    Answerer, AskOutcome, AskRequest, Clock, Run, RunConfig, RunDeps, RunError, SandboxRef,
-    SystemClock,
+    AnswerDetail, Answerer, AskOutcome, AskRequest, Clock, Run, RunConfig, RunDeps, RunError,
+    SandboxRef, SystemClock,
 };
 use tether_mcp::sandbox_server::{SandboxServer, SERVER};
 use tether_mcp::McpClient;
@@ -24,7 +25,7 @@ use tether_models::{
 use tether_policy::{KillSwitch, RulePolicy};
 use tether_sandbox::process::ProcessSandbox;
 use tether_sandbox::{Sandbox, SandboxSpec};
-use tether_types::{Payload, Price, RunId, RunState, Usage};
+use tether_types::{EventType, Payload, Price, RunId, RunState, Usage};
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -73,24 +74,91 @@ impl Activity {
 }
 
 /// What the trace records as `answered_by` for an answer given over the
-/// socket: whoever holds the run's answer token.
+/// socket by a caller that is not a paired device: whoever holds the run's
+/// answer token, or the operator credential.
 const ANSWERED_BY: &str = "operator";
+
+/// What `answered_by` starts with when a paired device answered, through
+/// the link: `link:<device_id>`.
+const LINK: &str = "link:";
+
+/// An answer on its way to the call that asked: yes or no, who gave it,
+/// and what came with it.
+type Given = (bool, String, AnswerDetail);
+
+/// What an ask is about, as far as telling two asks apart needs: the type
+/// of the event, and for a tool call its name and arguments.
+type About = (String, Value, Value);
+
+/// What the event at `seq` of the trace at `path` is about. `seq` is dense
+/// from 0, so the event is on that line.
+fn about(path: &Path, seq: u64) -> Option<About> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().nth(usize::try_from(seq).ok()?)?;
+    let mut event: Value = serde_json::from_str(line).ok()?;
+    let kind = event["type"].as_str()?.to_owned();
+    let (name, arguments) = match kind.as_str() {
+        "tool.call" => (
+            event["data"]["name"].take(),
+            event["data"]["arguments"].take(),
+        ),
+        "model.request" => (Value::Null, Value::Null),
+        _ => return None,
+    };
+    Some((kind, name, arguments))
+}
+
+/// An answer that came with a `Resume`, for the ask the run halted on.
+/// Resuming does the step again, so that ask comes again under a new seq.
+struct Carried {
+    trace: PathBuf,
+    about: About,
+    given: Given,
+}
 
 /// Asks waiting for an `Answer` call, by the seq they are about.
 #[derive(Default)]
 struct Asks {
-    pending: Mutex<HashMap<u64, oneshot::Sender<(bool, String)>>>,
+    pending: Mutex<HashMap<u64, oneshot::Sender<Given>>>,
+    /// Given to the first ask that is about the same thing, once.
+    carried: Mutex<Option<Carried>>,
+}
+
+impl Asks {
+    /// The carried answer, if `subject` is what it was given about.
+    fn carried_for(&self, subject: u64) -> Option<Given> {
+        let mut carried = lock(&self.carried);
+        let same = carried
+            .as_ref()
+            .is_some_and(|c| about(&c.trace, subject).as_ref() == Some(&c.about));
+        if same {
+            carried.take().map(|c| c.given)
+        } else {
+            None
+        }
+    }
 }
 
 #[async_trait]
 impl Answerer for Asks {
     async fn answer(&self, ask: &AskRequest) -> AskOutcome {
+        if let Some((allow, answered_by, detail)) = self.carried_for(ask.subject) {
+            return AskOutcome::Answered {
+                allow,
+                answered_by,
+                detail,
+            };
+        }
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(ask.subject, tx);
         let waited = tokio::time::timeout(Duration::from_secs(ask.timeout_secs), rx).await;
         lock(&self.pending).remove(&ask.subject);
         match waited {
-            Ok(Ok((allow, answered_by))) => AskOutcome::Answered { allow, answered_by },
+            Ok(Ok((allow, answered_by, detail))) => AskOutcome::Answered {
+                allow,
+                answered_by,
+                detail,
+            },
             _ => AskOutcome::Unanswered {
                 waited_secs: ask.timeout_secs,
             },
@@ -234,6 +302,8 @@ struct Inner {
     /// The daemon's own directory, where its socket is. `ListRuns` reads
     /// the traces in it.
     dir: PathBuf,
+    /// The operator credential, as written to `operator.token`.
+    operator: String,
     activity: Activity,
     next_run: AtomicU64,
 }
@@ -254,7 +324,7 @@ fn carries<T>(request: &Request<T>, key: &str, secret: &str) -> bool {
 }
 
 /// A token for one run: 128 bits from the system, in hex.
-fn new_token() -> Result<String, Status> {
+pub(crate) fn new_token() -> Result<String, Status> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes)
         .map_err(|e| Status::internal(format!("no randomness for the run's token: {e}")))?;
@@ -265,6 +335,42 @@ fn new_token() -> Result<String, Status> {
 #[derive(Clone)]
 pub(crate) struct Daemon {
     inner: Arc<Inner>,
+}
+
+/// An `AskAnswer` as what the trace will say of it.
+///
+/// Who answered is what the daemon knows, not what any caller says. The
+/// operator is the one caller taken at its word, and only for a paired
+/// device: it cannot sign an answer as the terminal or as a timeout.
+fn given(operator: bool, req: proto::AskAnswer) -> Result<Given, Status> {
+    let text = |text: String| Some(text).filter(|text| !text.is_empty());
+    let (answered_by, mut detail) = if operator && !req.answered_by.is_empty() {
+        if req.answered_by.len() == LINK.len() || !req.answered_by.starts_with(LINK) {
+            return Err(Status::invalid_argument(format!(
+                "answered_by is `{LINK}<device_id>` or empty, not {:?}",
+                req.answered_by
+            )));
+        }
+        let signature: String = req.signature.iter().map(|b| format!("{b:02x}")).collect();
+        let detail = AnswerDetail {
+            device: text(req.device),
+            signature: text(signature),
+            signature_alg: text(req.signature_alg),
+            note: None,
+        };
+        (req.answered_by, detail)
+    } else {
+        (ANSWERED_BY.to_owned(), AnswerDetail::default())
+    };
+    detail.note = text(req.note);
+    Ok((req.allow, answered_by, detail))
+}
+
+fn resume_error(e: ResumeError) -> Status {
+    match e {
+        ResumeError::Run(e) => run_error(e),
+        other => Status::failed_precondition(other.to_string()),
+    }
 }
 
 fn invalid(what: &str, e: impl std::fmt::Display) -> Status {
@@ -340,14 +446,15 @@ impl Inner {
 impl Daemon {
     /// A daemon with no runs. `endpoint` is where its HTTP endpoint
     /// listens, for telling the runs it creates. `dir` is the daemon's own
-    /// directory.
-    pub(crate) fn new(endpoint: Option<String>, dir: PathBuf) -> Self {
+    /// directory, and `operator` the credential written there.
+    pub(crate) fn new(endpoint: Option<String>, dir: PathBuf, operator: String) -> Self {
         Self {
             inner: Arc::new(Inner {
                 runs: Mutex::default(),
                 tokens: Mutex::default(),
                 endpoint,
                 dir,
+                operator,
                 activity: Activity {
                     busy: AtomicUsize::new(0),
                     idle_since: Mutex::new(Instant::now()),
@@ -396,6 +503,25 @@ impl Daemon {
         Ok(entry)
     }
 
+    /// Whether a call carries the operator credential.
+    fn operator<T>(&self, request: &Request<T>) -> bool {
+        carries(request, crate::OPERATOR_TOKEN, &self.inner.operator)
+    }
+
+    /// The run a call is about, if the call carries that run's token or the
+    /// operator credential: for what an operator may do to any run, which
+    /// is stop it and read it.
+    fn authorized_or_operator<T>(
+        &self,
+        request: &Request<T>,
+        run_id: &str,
+    ) -> Result<Arc<Entry>, Status> {
+        if self.operator(request) {
+            return self.entry(run_id);
+        }
+        self.authorized(request, run_id)
+    }
+
     /// The run an endpoint token names.
     pub(crate) fn entry_for(&self, token: &str) -> Option<Arc<Entry>> {
         lock(&self.inner.tokens).get(token).cloned()
@@ -421,6 +547,93 @@ impl Daemon {
     fn failed(&self, entry: &Entry, run: &Run, e: RunError) -> Status {
         self.settle(entry, run, &e);
         run_error(e)
+    }
+
+    /// Where the trace of a run this daemon does not hold would be: in its
+    /// own directory, under the run's id.
+    fn trace_of(&self, run_id: &str) -> Result<PathBuf, Status> {
+        // An id is a name in that directory and never a path out of it.
+        let plain = !run_id.is_empty()
+            && run_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let trace = self.inner.dir.join(format!("{run_id}.jsonl"));
+        if plain && trace.is_file() {
+            Ok(trace)
+        } else {
+            Err(Status::not_found(format!("no such run: {run_id}")))
+        }
+    }
+
+    /// The provider a run this daemon never held was recorded with, to
+    /// carry it on with.
+    fn recorded_model(recording: &tether_core::Recording) -> Result<Arc<Upstream>, Status> {
+        let requests = || {
+            recording
+                .events()
+                .iter()
+                .filter_map(|event| match &event.body {
+                    EventType::ModelRequest(request) => Some(request),
+                    _ => None,
+                })
+        };
+        let provider = match requests().next().map(|request| request.provider.as_str()) {
+            Some("anthropic") => {
+                let mut adapter = AnthropicAdapter::from_env()
+                    .map_err(|e| Status::failed_precondition(e.to_string()))?;
+                // Headers are not in a trace. This request field needs one.
+                if requests().any(|request| request.params.get("fallbacks").is_some()) {
+                    adapter = adapter.beta("server-side-fallback-2026-07-01");
+                }
+                Provider::Anthropic(adapter)
+            }
+            #[cfg(feature = "openai_compat")]
+            Some("openai_compat") => Provider::OpenAi(
+                tether_models::openai_compat::OpenAiCompatAdapter::from_env()
+                    .map_err(|e| Status::failed_precondition(e.to_string()))?,
+            ),
+            Some(other) => {
+                return Err(Status::failed_precondition(format!(
+                    "this daemon did not hold the run and has no adapter for its provider \
+                     {other:?}; resume it with `tether resume`"
+                )))
+            }
+            None => {
+                return Err(Status::failed_precondition(
+                    "the run made no model request to carry on from",
+                ))
+            }
+        };
+        Ok(Upstream::new(provider))
+    }
+
+    /// Carry a resumed run on with no agent, to its end or its next halt.
+    async fn carry_on(self, entry: Arc<Entry>, next: tether_core::ResumeNext) {
+        let mut guard = entry.run.lock().await;
+        let Some(mut run) = guard.take() else {
+            self.ended(&entry);
+            return;
+        };
+        match crate::unattended::carry_on_resumed(&mut run, next).await {
+            Ok(said) => {
+                if let Err(e) = run.finish(Value::String(said)).await {
+                    tracing::warn!("finishing {}: {e}", entry.run_id);
+                }
+            }
+            Err(e) => {
+                tracing::info!("{} stopped after its resume: {e}", entry.run_id);
+                // Halted again, and held, so it can be resumed again.
+                *guard = Some(run);
+            }
+        }
+        if lock(&entry.asks.carried).take().is_some() {
+            tracing::warn!(
+                "the answer given with the resume of {} answered nothing: the run did not \
+                 ask about that call again",
+                entry.run_id
+            );
+        }
+        self.ended(&entry);
     }
 
     fn model(req: &proto::CreateRunRequest) -> Result<Arc<Upstream>, Status> {
@@ -727,7 +940,7 @@ impl Tether for Daemon {
         request: Request<proto::EventsRequest>,
     ) -> Result<Response<Self::EventsStream>, Status> {
         // A trace holds what the agent saw and said: not for any caller.
-        let entry = self.authorized(&request, &request.get_ref().run_id)?;
+        let entry = self.authorized_or_operator(&request, &request.get_ref().run_id)?;
         // `seq` is dense from 0, so the event with seq N is on line N.
         let from_seq =
             usize::try_from(request.get_ref().from_seq).map_err(|e| invalid("from_seq", e))?;
@@ -769,30 +982,32 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::AskAnswer>,
     ) -> Result<Response<proto::Empty>, Status> {
-        // Answering takes the answer token and nothing else. The run's own
-        // token is what its agent holds, and an agent is not the one to
-        // approve its own call.
+        // Answering takes the answer token or the operator credential and
+        // nothing else. The run's own token is what its agent holds, and an
+        // agent is not the one to approve its own call.
         let entry = self.entry(&request.get_ref().run_id)?;
-        if !carries(&request, crate::ANSWER_TOKEN, &entry.answer_token) {
+        let operator = self.operator(&request);
+        if !operator && !carries(&request, crate::ANSWER_TOKEN, &entry.answer_token) {
             return Err(Status::unauthenticated(format!(
-                "an answer needs the answer token of {} as `{}` metadata; CreateRun gave it \
-                 to the run's creator, and the run's own token does not stand in for it",
+                "an answer needs the answer token of {} as `{}` metadata, or the operator \
+                 credential as `{}`; CreateRun gave the first to the run's creator, and the \
+                 run's own token does not stand in for it",
                 entry.run_id,
-                crate::ANSWER_TOKEN
+                crate::ANSWER_TOKEN,
+                crate::OPERATOR_TOKEN
             )));
         }
         let req = request.into_inner();
-        let waiting = lock(&entry.asks.pending).remove(&req.subject_seq);
+        let subject_seq = req.subject_seq;
+        let given = given(operator, req)?;
+        let waiting = lock(&entry.asks.pending).remove(&subject_seq);
         let Some(waiting) = waiting else {
             return Err(Status::not_found(format!(
-                "no ask is waiting about seq {}",
-                req.subject_seq
+                "no ask is waiting about seq {subject_seq}"
             )));
         };
-        // Who answered is what the daemon knows, not what the caller says:
-        // the holder of the run's answer token.
         // The ask may have timed out in the instant before; nothing to do then.
-        let _ = waiting.send((req.allow, ANSWERED_BY.to_owned()));
+        let _ = waiting.send(given);
         Ok(Response::new(proto::Empty {}))
     }
 
@@ -800,7 +1015,7 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::RunRef>,
     ) -> Result<Response<proto::Empty>, Status> {
-        let entry = self.authorized(&request, &request.get_ref().run_id)?;
+        let entry = self.authorized_or_operator(&request, &request.get_ref().run_id)?;
         const REASON: &str = "halt requested";
         // A call in flight sees the switch at its next event boundary.
         entry.kill.trip(REASON);
@@ -864,6 +1079,154 @@ impl Tether for Daemon {
         .await
         .map_err(|e| Status::internal(format!("listing runs: {e}")))?;
         Ok(Response::new(proto::RunList { runs }))
+    }
+
+    async fn resume(
+        &self,
+        request: Request<proto::ResumeRequest>,
+    ) -> Result<Response<proto::RunSummary>, Status> {
+        // A resumed run is carried on here, with the provider key this
+        // daemon holds: for the operator, not for whoever can name a run.
+        if !self.operator(&request) {
+            return Err(Status::unauthenticated(format!(
+                "Resume needs the operator credential as `{}` metadata, from `{}` beside the \
+                 socket",
+                crate::OPERATOR_TOKEN,
+                crate::OPERATOR_FILE
+            )));
+        }
+        let req = request.into_inner();
+        let run_id = req.run_id;
+        let held = lock(&self.inner.runs).get(&run_id).cloned();
+        let trace = match &held {
+            Some(entry) => entry.trace.clone(),
+            None => self.trace_of(&run_id)?,
+        };
+        if let Some(entry) = &held {
+            if entry.in_progress.load(Ordering::SeqCst) {
+                return Err(Status::failed_precondition(format!(
+                    "{run_id} is not halted"
+                )));
+            }
+            // The halted run lets go of the trace, which is about to be
+            // opened again and appended to.
+            entry.run.lock().await.take();
+        }
+        let answer = match req.answer {
+            Some(answer) if !answer.run_id.is_empty() && answer.run_id != run_id => {
+                return Err(Status::invalid_argument(format!(
+                    "the answer is for {}, not for {run_id}",
+                    answer.run_id
+                )));
+            }
+            Some(answer) => Some((answer.subject_seq, given(true, answer)?)),
+            None => None,
+        };
+
+        // Until the run is in progress again, this call is what keeps the
+        // daemon from deciding it is idle.
+        self.inner.activity.begin();
+        let mut starting = Starting(&self.inner.activity, true);
+        let opened = resume::open(&trace).map_err(resume_error)?;
+        let recording = opened.recording;
+        let agents_own = recording.events().iter().any(|event| {
+            matches!(&event.body, EventType::ToolCall(call) if call.server == tether_core::AGENT_SERVER)
+        });
+        if recording.model_only() || agents_own {
+            return Err(Status::failed_precondition(format!(
+                "{run_id} ran its agent's own tools, which Tether does not have, so it cannot \
+                 be carried on without that agent"
+            )));
+        }
+        let prepared = Prepared::new(&recording, None).map_err(resume_error)?;
+        // A run this daemon held got its servers from the policy file its
+        // creator gave. A trace it only found is not trusted to start
+        // programs, as with `tether resume`.
+        if held.is_none() && !prepared.servers().is_empty() {
+            return Err(Status::failed_precondition(format!(
+                "{run_id} used MCP servers and this daemon did not hold it; resume it with \
+                 `tether resume --trust-recorded-servers` if the trace is yours"
+            )));
+        }
+        let carried = match answer {
+            Some((subject, given)) => {
+                let asked = |subject_of: fn(&EventType) -> Option<u64>| {
+                    recording
+                        .events()
+                        .iter()
+                        .any(|event| subject_of(&event.body) == Some(subject))
+                };
+                let open = asked(|body| match body {
+                    EventType::PolicyAsk { subject, .. } => Some(*subject),
+                    _ => None,
+                }) && !asked(|body| match body {
+                    EventType::PolicyAnswer { subject, .. } => Some(*subject),
+                    _ => None,
+                });
+                let about = about(&trace, subject).filter(|_| open).ok_or_else(|| {
+                    Status::failed_precondition(format!(
+                        "{run_id} has no unanswered ask about seq {subject}"
+                    ))
+                })?;
+                Some(Carried {
+                    trace: trace.clone(),
+                    about,
+                    given,
+                })
+            }
+            None => None,
+        };
+        let upstream = match &held {
+            Some(entry) => entry.upstream.clone(),
+            None => Self::recorded_model(&recording)?,
+        };
+        let model_only = recording.model_only();
+        drop(recording);
+
+        let asks = Arc::new(Asks {
+            pending: Mutex::default(),
+            carried: Mutex::new(carried),
+        });
+        let kill = KillSwitch::new();
+        let with = ResumeWith {
+            model: upstream.clone(),
+            answerer: asks.clone(),
+            kill: kill.clone(),
+            clock: Arc::new(SystemClock),
+        };
+        let resumed = prepared.start(&trace, with).await.map_err(resume_error)?;
+
+        // The run keeps its tokens if it had any here.
+        let (token, answer_token) = match &held {
+            Some(entry) => (entry.token.clone(), entry.answer_token.clone()),
+            None => (new_token()?, new_token()?),
+        };
+        let entry = Arc::new(Entry {
+            run_id: run_id.clone(),
+            token: token.clone(),
+            answer_token,
+            run: tokio::sync::Mutex::new(Some(resumed.run)),
+            upstream,
+            model_only,
+            trace: trace.clone(),
+            kill,
+            asks,
+            in_progress: AtomicBool::new(true),
+            last_call: Mutex::new(Instant::now()),
+            // The daemon makes this run's calls now, and is not abandoning it.
+            idle_timeout: None,
+        });
+        // The run now holds the activity this call began.
+        starting.1 = false;
+        lock(&self.inner.runs).insert(run_id.clone(), entry.clone());
+        lock(&self.inner.tokens).insert(token, entry.clone());
+        // The marker is written: the summary says running, reason resumed,
+        // unless the run has already gone further.
+        let mut summary = summary::of_trace(&trace)
+            .ok_or_else(|| Status::internal(format!("reading {}", trace.display())))?;
+        summary.live = true;
+        tokio::spawn(self.clone().carry_on(entry, resumed.next));
+        Ok(Response::new(summary))
     }
 }
 

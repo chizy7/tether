@@ -77,6 +77,11 @@ class TetherStub:
                 request_serializer=tether__pb2.ListRunsRequest.SerializeToString,
                 response_deserializer=tether__pb2.RunList.FromString,
                 _registered_method=True)
+        self.Resume = channel.unary_unary(
+                '/tether.v1.Tether/Resume',
+                request_serializer=tether__pb2.ResumeRequest.SerializeToString,
+                response_deserializer=tether__pb2.RunSummary.FromString,
+                _registered_method=True)
 
 
 class TetherServicer:
@@ -142,6 +147,17 @@ class TetherServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Resume(self, request, context):
+        """Carry a halted run on from its last checkpoint, as `tether resume` does:
+        in the same trace, in a fresh workspace, under the policy it was held
+        to. Returns once the run is running again. Its agent is gone, so the
+        daemon carries it on itself as a plain tool loop, to its end or its
+        next halt. Takes the operator credential and nothing else.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_TetherServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -184,6 +200,11 @@ def add_TetherServicer_to_server(servicer, server):
                     servicer.ListRuns,
                     request_deserializer=tether__pb2.ListRunsRequest.FromString,
                     response_serializer=tether__pb2.RunList.SerializeToString,
+            ),
+            'Resume': grpc.unary_unary_rpc_method_handler(
+                    servicer.Resume,
+                    request_deserializer=tether__pb2.ResumeRequest.FromString,
+                    response_serializer=tether__pb2.RunSummary.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -405,6 +426,33 @@ class Tether:
             '/tether.v1.Tether/ListRuns',
             tether__pb2.ListRunsRequest.SerializeToString,
             tether__pb2.RunList.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Resume(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/Resume',
+            tether__pb2.ResumeRequest.SerializeToString,
+            tether__pb2.RunSummary.FromString,
             options,
             channel_credentials,
             insecure,

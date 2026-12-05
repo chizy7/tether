@@ -33,7 +33,7 @@ use tether_types::{
     RunState, ToolCall, ToolResult, Usage,
 };
 
-use crate::ask::{Answerer, AskOutcome, AskRequest};
+use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReplayError {
@@ -316,6 +316,7 @@ impl Recording {
                 subject,
                 allow,
                 answered_by,
+                ..
             } if *subject == seq => Some((*allow, answered_by.as_str())),
             _ => None,
         });
@@ -409,8 +410,24 @@ impl Recording {
             .iter()
             .filter_map(|event| match &event.body {
                 EventType::PolicyAnswer {
-                    allow, answered_by, ..
-                } => Some((answered_by != "timeout").then(|| (*allow, answered_by.clone()))),
+                    allow,
+                    answered_by,
+                    device,
+                    signature,
+                    signature_alg,
+                    note,
+                    ..
+                } => Some((answered_by != "timeout").then(|| {
+                    // All of it, so the replay's answer is the recording's:
+                    // the note is in what the agent was told.
+                    let detail = AnswerDetail {
+                        device: device.clone(),
+                        signature: signature.clone(),
+                        signature_alg: signature_alg.clone(),
+                        note: note.clone(),
+                    };
+                    (*allow, answered_by.clone(), detail)
+                })),
                 _ => None,
             })
             .collect();
@@ -870,7 +887,7 @@ impl McpClient for ReplayTools {
 /// Gives each ask the answer the recording gave, in order.
 struct ReplayAnswerer {
     /// `None` is an ask nobody answered that a rule then denied.
-    answers: Mutex<VecDeque<Option<(bool, String)>>>,
+    answers: Mutex<VecDeque<Option<(bool, String, AnswerDetail)>>>,
     /// How the recording was halted, for the ask it never got an answer to.
     ending: Option<String>,
     kill: KillSwitch,
@@ -883,8 +900,12 @@ impl Answerer for ReplayAnswerer {
     async fn answer(&self, ask: &AskRequest) -> AskOutcome {
         if !self.state.diverged() {
             match lock(&self.answers).pop_front() {
-                Some(Some((allow, answered_by))) => {
-                    return AskOutcome::Answered { allow, answered_by };
+                Some(Some((allow, answered_by, detail))) => {
+                    return AskOutcome::Answered {
+                        allow,
+                        answered_by,
+                        detail,
+                    };
                 }
                 Some(None) => return AskOutcome::Unanswered { waited_secs: 0 },
                 None => {}

@@ -654,12 +654,24 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
             subject,
             answered_by,
             allow,
+            device,
+            signature,
+            signature_alg,
+            note,
         } => {
             let answer = if *allow { "allow" } else { "deny" };
-            (
-                "policy.answer",
-                format!("{answer} by {answered_by} (seq {subject})"),
-            )
+            let mut line = format!("{answer} by {answered_by} (seq {subject})");
+            if let Some(note) = note {
+                line.push_str(&format!(", note {note:?}"));
+            }
+            if let Some(device) = device {
+                line.push_str(&format!(", device {device}"));
+            }
+            if let Some(signature) = signature {
+                let alg = signature_alg.as_deref().unwrap_or("unknown algorithm");
+                line.push_str(&format!(", signed {alg} {signature}"));
+            }
+            ("policy.answer", line)
         }
         EventType::SandboxExec(data) => ("sandbox.exec", clip(&data.to_string())),
         EventType::SandboxExit(data) => ("sandbox.exit", clip(&data.to_string())),

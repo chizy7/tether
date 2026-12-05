@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
-    AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest, ModelRequest, Run,
-    RunRef, RunState, RunSummary, ToolCall, ToolCallRequest,
+    AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest, ModelRequest,
+    ResumeRequest, Run, RunRef, RunState, RunSummary, ToolCall, ToolCallRequest, ToolResult,
 };
 
 use tokio::task::JoinHandle;
@@ -265,6 +265,7 @@ async fn an_agent_runs_end_to_end_over_the_socket_and_the_daemon_then_exits() {
         subject_seq: subject + 100,
         allow: true,
         answered_by: String::new(),
+        ..AskAnswer::default()
     };
     assert_eq!(
         client.answer(wrong).await.expect_err("no such ask").code(),
@@ -275,6 +276,7 @@ async fn an_agent_runs_end_to_end_over_the_socket_and_the_daemon_then_exits() {
         subject_seq: subject,
         allow: true,
         answered_by: "tester".into(),
+        ..AskAnswer::default()
     };
     client.answer(yes).await.expect("answer");
 
@@ -355,6 +357,7 @@ async fn an_ask_answered_no_fails_the_call_and_halt_stops_the_run() {
         subject_seq: subject,
         allow: false,
         answered_by: String::new(),
+        ..AskAnswer::default()
     };
     client.answer(no).await.expect("answer");
     let refused = pending.await.expect("join").expect("call").into_inner();
@@ -706,6 +709,7 @@ async fn a_run_takes_calls_only_with_its_token_and_answers_only_with_its_answer_
         subject_seq: subject.expect("the ask in the trace"),
         allow: true,
         answered_by: "a person, honest".into(),
+        ..AskAnswer::default()
     };
 
     // It cannot answer that itself: not with no token, not with the run's
@@ -775,13 +779,22 @@ async fn the_socket_and_the_directories_the_daemon_makes_are_its_owners_alone() 
     assert_eq!(mode(&socket), 0o600);
     assert_eq!(mode(&home), 0o700);
     assert_eq!(mode(&dir.path().join("a")), 0o700);
-    // The socket was made somewhere private and given its name. Nothing of
-    // that place is left behind.
-    let left: Vec<_> = std::fs::read_dir(&home)
+    // The socket was made somewhere private and given its name, and so was
+    // the operator credential. Nothing of where either was made is left.
+    let operator = home.join(tetherd::OPERATOR_FILE);
+    for _ in 0..200 {
+        if operator.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(mode(&operator), 0o600);
+    let mut left: Vec<_> = std::fs::read_dir(&home)
         .expect("read dir")
         .map(|entry| entry.expect("entry").file_name())
         .collect();
-    assert_eq!(left, ["d.sock"]);
+    left.sort();
+    assert_eq!(left, ["d.sock", tetherd::OPERATOR_FILE]);
 
     // Where the traces go is made the same way.
     std::fs::write(dir.path().join("script.json"), SCRIPT).expect("write script");
@@ -1010,4 +1023,400 @@ async fn the_binary_with_an_idle_of_zero_stays_up_with_no_run() {
     assert!(list.into_inner().runs.is_empty());
     forever.kill().expect("kill");
     forever.wait().expect("wait");
+}
+
+/// The seq the run's first `policy.ask` is about, once it is in the trace.
+async fn asked(run: &Run) -> u64 {
+    loop {
+        let text = std::fs::read_to_string(&run.trace_path).expect("read trace");
+        let found = text.lines().find_map(|line| {
+            let event: Value = serde_json::from_str(line).ok()?;
+            (event["type"] == "policy.ask").then(|| event["data"]["subject"].as_u64())?
+        });
+        if let Some(subject) = found {
+            return subject;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The `data` of the run's `policy.answer`.
+fn answer_in(run: &Run) -> Value {
+    let text = std::fs::read_to_string(&run.trace_path).expect("read trace");
+    text.lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("event"))
+        .find(|event| event["type"] == "policy.answer")
+        .expect("a policy.answer")["data"]
+        .take()
+}
+
+/// Where the daemon wrote its operator credential, once it has: the file
+/// appears a moment after the socket does.
+async fn operator_file(served: &Served) -> PathBuf {
+    let file = served.path(tetherd::OPERATOR_FILE);
+    for _ in 0..200 {
+        if file.exists() {
+            return file;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no {}", file.display());
+}
+
+/// A run stopped at the ask about its `rm`, and the call that is waiting.
+async fn run_at_an_ask(
+    served: &Served,
+    client: &mut Client,
+) -> (
+    Run,
+    u64,
+    JoinHandle<Result<tonic::Response<ToolResult>, Status>>,
+) {
+    let run = client
+        .create_run(create(served))
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    client
+        .complete(ask(&run, json!([user("Tidy up.")])))
+        .await
+        .expect("complete");
+    let rm = ToolCall {
+        id: "call_x".into(),
+        name: "exec".into(),
+        arguments_json: r#"{"argv": ["rm", "-rf", "."]}"#.into(),
+    };
+    let mut asker = client.clone();
+    let request = call(&run, &rm);
+    let pending = tokio::spawn(async move { asker.call_tool(request).await });
+    let subject = asked(&run).await;
+    (run, subject, pending)
+}
+
+#[tokio::test]
+async fn the_operator_credential_answers_for_a_device_and_the_trace_says_which() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    // The credential is beside the socket, for its owner alone.
+    let file = operator_file(&served).await;
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&file).expect("stat").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let operator = std::fs::read_to_string(&file).expect("the operator token");
+
+    let (run, subject, pending) = run_at_an_ask(&served, &mut client).await;
+    // What answers holds the credential and neither of the run's tokens.
+    let mut link = wait_for(&served.socket, &Keys::default()).await;
+    let answer = AskAnswer {
+        run_id: run.run_id.clone(),
+        subject_seq: subject,
+        allow: false,
+        answered_by: "link:test-device".into(),
+        note: "not on a Friday".into(),
+        device: "test-device".into(),
+        signature: vec![0x30, 0x45, 0x02, 0xff],
+        signature_alg: "ecdsa_p256_sha256".into(),
+    };
+
+    // Not with a guess at the credential.
+    let guess = tetherd::as_operator(answer.clone(), "tether-00000000000000000000000000000000");
+    let refused = link.answer(guess).await.expect_err("not the operator");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    // And the operator answers as itself or as a device, never as the
+    // terminal or as a timeout.
+    for name in ["cli", "timeout", "link:"] {
+        let posing = AskAnswer {
+            answered_by: name.into(),
+            ..answer.clone()
+        };
+        let refused = link
+            .answer(tetherd::as_operator(posing, &operator))
+            .await
+            .expect_err("not a device");
+        assert_eq!(refused.code(), Code::InvalidArgument, "{name}");
+    }
+
+    link.answer(tetherd::as_operator(answer, &operator))
+        .await
+        .expect("answer");
+    let refused = pending.await.expect("join").expect("call").into_inner();
+    assert!(refused.is_error);
+    // The agent is told who said no and what they wrote.
+    assert_eq!(
+        refused.content_json,
+        r#""denied by link:test-device: not on a Friday""#
+    );
+    assert_eq!(
+        answer_in(&run),
+        json!({
+            "subject": subject,
+            "answered_by": "link:test-device",
+            "allow": false,
+            "device": "test-device",
+            "signature": "304502ff",
+            "signature_alg": "ecdsa_p256_sha256",
+            "note": "not on a Friday",
+        })
+    );
+
+    // The credential also reads a run and stops it, with no token of the
+    // run's: that is what watching is.
+    let mut stream = link
+        .events(tetherd::as_operator(whole(&run.run_id), &operator))
+        .await
+        .expect("events")
+        .into_inner();
+    let first = stream.message().await.expect("event").expect("an event");
+    assert_eq!(first.r#type, "run.created");
+    let halt = RunRef {
+        run_id: run.run_id.clone(),
+    };
+    link.halt(tetherd::as_operator(halt, &operator))
+        .await
+        .expect("halt");
+    let text = std::fs::read_to_string(&run.trace_path).expect("read trace");
+    assert!(text.contains("kill switch: halt requested"));
+    // It makes no run's calls.
+    let turn = tetherd::as_operator(ask(&run, json!([user("More.")])), &operator);
+    let refused = link.complete(turn).await.expect_err("not the agent");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+
+    // The daemon takes the credential with it.
+    drop((client, link, stream));
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn the_answer_token_cannot_answer_as_a_device() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    let (run, subject, pending) = run_at_an_ask(&served, &mut client).await;
+    // The run's creator says it is a phone. It is not taken at its word,
+    // but its note is its own to write.
+    let answer = AskAnswer {
+        run_id: run.run_id.clone(),
+        subject_seq: subject,
+        allow: false,
+        answered_by: "link:test-device".into(),
+        note: "try the trash instead".into(),
+        device: "test-device".into(),
+        signature: vec![1, 2, 3],
+        signature_alg: "ed25519".into(),
+    };
+    client.answer(answer).await.expect("answer");
+    let refused = pending.await.expect("join").expect("call").into_inner();
+    assert_eq!(
+        refused.content_json,
+        r#""denied by operator: try the trash instead""#
+    );
+    assert_eq!(
+        answer_in(&run),
+        json!({
+            "subject": subject,
+            "answered_by": "operator",
+            "allow": false,
+            "note": "try the trash instead",
+        })
+    );
+}
+
+#[tokio::test]
+async fn the_operator_credential_is_gone_when_the_daemon_is() {
+    let (served, client) = serve(Duration::from_millis(300)).await;
+    let file = operator_file(&served).await;
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(10), served.daemon)
+        .await
+        .expect("the daemon must exit when idle")
+        .expect("join")
+        .expect("serve");
+    assert!(!file.exists());
+}
+
+/// As `SCRIPT`, with the `rm` asked for twice: once by the run that halts
+/// on it, and again when the step is done over after the resume.
+const RESUME_SCRIPT: &str = r#"{
+  "replies": [
+    [{"type": "tool_use", "id": "call_1", "name": "write_file",
+      "arguments": {"path": "notes.txt", "content": "from the sdk\n"}}],
+    [{"type": "tool_use", "id": "call_2", "name": "exec",
+      "arguments": {"argv": ["rm", "notes.txt"]}}],
+    [{"type": "tool_use", "id": "call_2", "name": "exec",
+      "arguments": {"argv": ["rm", "notes.txt"]}}],
+    [{"type": "text", "text": "Left it alone."}]
+  ]
+}"#;
+
+#[tokio::test]
+async fn resume_with_an_answer_carries_a_run_on_that_halted_on_an_ask_nobody_answered() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    std::fs::write(served.path("script.json"), RESUME_SCRIPT).expect("write script");
+    // One second to answer, then the run halts.
+    std::fs::write(
+        served.path("tether.toml"),
+        format!("[budget]\nask_timeout_secs = 1\n{POLICY}"),
+    )
+    .expect("write policy");
+    let operator = std::fs::read_to_string(operator_file(&served).await).expect("the token");
+
+    let run = client
+        .create_run(create(&served))
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    let resume = |answer: Option<AskAnswer>| ResumeRequest {
+        run_id: run.run_id.clone(),
+        answer,
+    };
+    // Not while it is running.
+    let running = client
+        .resume(tetherd::as_operator(resume(None), &operator))
+        .await
+        .expect_err("not halted");
+    assert_eq!(running.code(), Code::FailedPrecondition);
+    assert!(running.message().contains("is not halted"), "{running}");
+
+    // The agent: one step done, then the `rm`, which nobody answers for.
+    let mut history = vec![user("Tidy up.")];
+    let first = client
+        .complete(ask(&run, json!(history)))
+        .await
+        .expect("complete")
+        .into_inner();
+    history.push(serde_json::from_str(&first.message_json).expect("message"));
+    client
+        .call_tool(call(&run, &first.tool_calls[0]))
+        .await
+        .expect("call");
+    history.push(json!({"role": "tool", "content": [
+        {"type": "tool_result", "id": "call_1", "content": {"bytes": 13}}
+    ]}));
+    let second = client
+        .complete(ask(&run, json!(history)))
+        .await
+        .expect("complete")
+        .into_inner();
+    let halted = client
+        .call_tool(call(&run, &second.tool_calls[0]))
+        .await
+        .expect_err("nobody answered");
+    assert_eq!(halted.code(), Code::FailedPrecondition);
+    assert!(halted.message().contains("ask unanswered"), "{halted}");
+    let subject = asked(&run).await;
+    let before = types(&run.trace_path).len();
+
+    // A deny from a paired device, with why.
+    let deny = AskAnswer {
+        run_id: run.run_id.clone(),
+        subject_seq: subject,
+        allow: false,
+        answered_by: "link:test-device".into(),
+        note: "keep the notes".into(),
+        device: "test-device".into(),
+        signature: vec![0xab, 0xcd],
+        signature_alg: "ed25519".into(),
+    };
+    // Resuming is the operator's: the run's own tokens do not do it.
+    let refused = client
+        .resume(resume(Some(deny.clone())))
+        .await
+        .expect_err("not the operator");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    // And an answer has to be to an ask the run is waiting on.
+    let nothing = AskAnswer {
+        subject_seq: 1,
+        ..deny.clone()
+    };
+    let refused = client
+        .resume(tetherd::as_operator(resume(Some(nothing)), &operator))
+        .await
+        .expect_err("no such ask");
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert_eq!(types(&run.trace_path).len(), before, "nothing was written");
+
+    let resumed = client
+        .resume(tetherd::as_operator(resume(Some(deny)), &operator))
+        .await
+        .expect("resume")
+        .into_inner();
+    assert_eq!(resumed.run_id, run.run_id);
+    assert_eq!(resumed.state(), RunState::Running);
+    assert_eq!(resumed.state_reason, "resumed");
+    assert!(resumed.live);
+
+    // With no agent, the daemon carries the run on to its end.
+    let events = loop {
+        let text = std::fs::read_to_string(&run.trace_path).expect("read trace");
+        let events: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        if events
+            .last()
+            .is_some_and(|last| last["type"] == "run.finished")
+        {
+            break events;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let after = &events[before..];
+    // The marker first.
+    assert_eq!(after[0]["type"], "run.state");
+    assert_eq!(
+        after[0]["data"],
+        json!({"state": "running", "reason": "resumed"})
+    );
+    // The step is done again, so the `rm` is asked about again under a new
+    // seq, and that ask gets the answer.
+    let answer = after
+        .iter()
+        .find(|event| event["type"] == "policy.answer")
+        .expect("a policy.answer");
+    let again = answer["data"]["subject"].as_u64().expect("subject");
+    assert!(again > subject);
+    assert_eq!(
+        answer["data"],
+        json!({
+            "subject": again,
+            "answered_by": "link:test-device",
+            "allow": false,
+            "device": "test-device",
+            "signature": "abcd",
+            "signature_alg": "ed25519",
+            "note": "keep the notes",
+        })
+    );
+    // The model is told who said no and why, and wraps up.
+    let result = after
+        .iter()
+        .find(|event| event["type"] == "tool.result" && event["parent"] == again)
+        .expect("the result of the call");
+    assert_eq!(result["data"]["is_error"], true);
+    assert_eq!(
+        result["data"]["content"],
+        "denied by link:test-device: keep the notes"
+    );
+    assert_eq!(
+        events.last().expect("last")["data"]["outcome"],
+        "Left it alone."
+    );
+    let finished = listed(&mut client, &run).await;
+    assert_eq!(finished.state(), RunState::Finished);
+    assert!(!finished.live);
+
+    // A finished run is not resumed.
+    let over = client
+        .resume(tetherd::as_operator(resume(None), &operator))
+        .await
+        .expect_err("finished");
+    assert_eq!(over.code(), Code::FailedPrecondition);
+    let nobody = ResumeRequest {
+        run_id: "../elsewhere".into(),
+        answer: None,
+    };
+    let missing = client
+        .resume(tetherd::as_operator(nobody, &operator))
+        .await
+        .expect_err("no run");
+    assert_eq!(missing.code(), Code::NotFound);
 }
