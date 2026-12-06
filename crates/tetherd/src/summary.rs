@@ -118,3 +118,61 @@ pub(crate) fn traces_in(dir: &Path) -> Vec<PathBuf> {
         .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
         .collect()
 }
+
+/// Put `runs` in the order `ListRuns` gives them: newest first.
+///
+/// By the time each started and not by the text of it. A trace writes a
+/// whole number of milliseconds without its trailing zeros, so `.33Z` is
+/// 10 ms before `.34Z` and 1 ms before `.331Z`, and as text it sorts after
+/// both. Runs that started in the same instant go by id, and one whose time
+/// cannot be read goes last.
+pub fn newest_first(runs: &mut [proto::RunSummary]) {
+    use time::format_description::well_known::Rfc3339;
+    let started =
+        |run: &proto::RunSummary| time::OffsetDateTime::parse(&run.started_at, &Rfc3339).ok();
+    runs.sort_by(|a, b| (started(b), &b.run_id).cmp(&(started(a), &a.run_id)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(id: &str, started_at: &str) -> proto::RunSummary {
+        proto::RunSummary {
+            run_id: id.into(),
+            started_at: started_at.into(),
+            ..Default::default()
+        }
+    }
+
+    fn ids(runs: &[proto::RunSummary]) -> Vec<&str> {
+        runs.iter().map(|run| run.run_id.as_str()).collect()
+    }
+
+    #[test]
+    fn newest_first_goes_by_the_time_and_not_by_its_text() {
+        // 330 ms is written `.33`, which as text is after `.331`.
+        let mut runs = vec![
+            run("older", "2026-12-06T18:41:15.33Z"),
+            run("newer", "2026-12-06T18:41:15.331Z"),
+            run("oldest", "2026-12-06T18:41:15Z"),
+        ];
+
+        newest_first(&mut runs);
+
+        assert_eq!(ids(&runs), ["newer", "older", "oldest"]);
+    }
+
+    #[test]
+    fn newest_first_breaks_a_tie_by_id_and_puts_an_unreadable_time_last() {
+        let mut runs = vec![
+            run("unreadable", "yesterday"),
+            run("run_1_0", "2026-12-06T18:41:15.5Z"),
+            run("run_1_1", "2026-12-06T18:41:15.500Z"),
+        ];
+
+        newest_first(&mut runs);
+
+        assert_eq!(ids(&runs), ["run_1_1", "run_1_0", "unreadable"]);
+    }
+}

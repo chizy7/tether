@@ -1073,7 +1073,7 @@ impl Tether for Daemon {
                     Some(run)
                 })
                 .collect();
-            runs.sort_by(|a, b| (&b.started_at, &b.run_id).cmp(&(&a.started_at, &a.run_id)));
+            summary::newest_first(&mut runs);
             runs
         })
         .await
