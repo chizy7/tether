@@ -1,0 +1,422 @@
+syntax = "proto3";
+
+package tether.remote.v1;
+
+// Phone <-> tether-link, carried by the relay as ciphertext.
+// Protocol version 0.2.0, also in Hello. Additive changes bump the minor;
+// a break is package v2.
+
+// ---------- transport ----------
+
+// A Frame encrypted phone<->link in the Noise transport (live session).
+// The relay carries it inside relay.proto's Envelope and never sees inside.
+message Frame {
+  uint64 id = 1;               // request id; a Response echoes it; a Push uses 0
+  oneof body {
+    Request request = 2;
+    Response response = 3;
+    Push push = 4;
+  }
+}
+
+message Request {
+  oneof kind {
+    Hello hello = 1;
+    ListRuns list_runs = 2;
+    GetRun get_run = 3;
+    WatchRuns watch_runs = 4;    // fleet feed: RunSummary pushes for every run
+    Tail tail = 5;               // one run's step feed
+    StopTail stop_tail = 6;
+    GetSteps get_steps = 7;      // page through summaries
+    GetStep get_step = 8;        // one step's detail
+    GetBlob get_blob = 9;
+    ListAsks list_asks = 10;
+    Answer answer = 11;
+    Halt halt = 12;
+    Resume resume = 13;          // continue a halted run from its last checkpoint
+    // reserved for v0.8: Fork = 20, AmendBudget = 21, Launch = 22, Steer = 23
+  }
+}
+
+message Response {
+  oneof kind {
+    Error error = 1;
+    HelloAck hello_ack = 2;
+    RunList run_list = 3;
+    RunSummary run = 4;
+    Empty empty = 5;
+    TailAck tail_ack = 6;
+    StepList steps = 7;
+    StepDetail step = 8;
+    Blob blob = 9;
+    AskList asks = 10;
+    RunSummary resumed = 11;     // the run after Resume, state RUNNING
+  }
+}
+
+// Unsolicited. RunSummary flows while WatchRuns is on; StepSummary while a
+// Tail is open for that run; Ask, BudgetState and LinkState always.
+message Push {
+  oneof kind {
+    RunSummary run = 1;
+    StepSummary step = 2;
+    Ask ask = 3;                 // new, answered or expired
+    BudgetState budget = 4;
+    LinkState link = 5;
+  }
+}
+
+message Empty {}
+
+message Error {
+  enum Code {
+    UNKNOWN = 0;
+    NOT_FOUND = 1;
+    UNAUTHORIZED = 2;            // device not paired, bad signature, stale nonce
+    DAEMON_OFFLINE = 3;
+    ALREADY_ANSWERED = 4;
+    EXPIRED = 5;                 // the ask timed out and the run is not resumable
+    NOT_HALTED = 6;              // Resume on a run that is not halted
+    UNSUPPORTED = 7;             // the link is older than the phone expects
+  }
+  Code code = 1;
+  string message = 2;
+}
+
+// ---------- session ----------
+
+message Hello {
+  string protocol_version = 1;   // the phone's
+  string device_id = 2;
+  string app_version = 3;
+}
+
+message HelloAck {
+  string protocol_version = 1;   // the link's; the phone refuses on major mismatch
+  string link_version = 2;
+  string tether_version = 3;
+  string host_name = 4;
+  repeated Project projects = 5;
+  int64 server_time_unix = 6;    // so the phone can bound issued_at on Halt and Resume
+}
+
+message Project {
+  string id = 1;                 // stable hash of the directory path
+  string name = 2;               // directory name
+  bool daemon_online = 3;
+}
+
+message LinkState {
+  string project_id = 1;
+  bool daemon_online = 2;
+}
+
+// ---------- runs ----------
+
+enum RunStateKind {
+  RUN_STATE_UNKNOWN = 0;
+  CREATED = 1;
+  RUNNING = 2;
+  SUSPENDED = 3;                 // waiting on an ask
+  HALTED = 4;                    // resumable
+  FINISHED = 5;
+}
+
+message ListRuns {
+  string project_id = 1;         // empty = all projects
+  repeated RunStateKind states = 2;
+  uint32 limit = 3;
+  string after = 4;              // cursor from RunList.next
+}
+
+message RunList {
+  repeated RunSummary runs = 1;
+  string next = 2;
+}
+
+message GetRun { string run_id = 1; }
+
+// Fleet feed. One per session; the link pushes a RunSummary whenever a run
+// appears, changes state, finishes a step or raises an ask.
+message WatchRuns {
+  string project_id = 1;         // empty = all
+  bool stop = 2;
+}
+
+message RunSummary {
+  string run_id = 1;
+  string project_id = 2;
+  string agent = 3;              // from run.created
+  string model = 4;
+  RunStateKind state = 5;
+  string state_reason = 6;       // the last run.state reason, e.g. a budget name
+  string started_at = 7;
+  string updated_at = 8;         // ts of the last event
+  uint32 steps = 9;
+  uint64 last_seq = 10;
+  StepSummary last_step = 11;    // summary only; what the fleet row shows
+  BudgetState budget = 12;
+  uint32 pending_asks = 13;
+  bool model_only = 14;          // --endpoint without a tool hook
+  string parent_run_id = 15;     // v0.8 Fork
+  uint32 parent_step = 16;
+  string sandbox = 17;           // process | docker | firecracker
+  bool can_snapshot = 18;
+  bool resumable = 19;           // HALTED with a checkpoint the link can resume from
+}
+
+message BudgetState {
+  uint64 tokens_used = 1;  uint64 tokens_limit = 2;        // 0 limit = none
+  int64 usd_used_micros = 3; int64 usd_limit_micros = 4;
+  uint64 wall_secs_used = 5; uint64 wall_secs_limit = 6;
+  uint64 tool_calls_used = 7; uint64 tool_calls_limit = 8;
+  // Derived by the link over the last five steps; 0 when fewer than two.
+  int64 usd_per_minute_micros = 9;
+  uint32 secs_to_usd_cap = 10;   // 0 = no cap or no rate
+}
+
+// ---------- tail and steps ----------
+
+message Tail {
+  string run_id = 1;
+  uint64 from_seq = 2;           // resume; 0 = from the start
+  uint32 max_steps = 3;          // cap on TailAck.steps; the link returns the LAST n; 0 = link default (200)
+}
+
+message TailAck {
+  uint64 last_seq = 1;
+  repeated StepSummary steps = 2;
+  uint32 first_step = 3;         // of steps[0]; if > 1 use GetSteps for earlier ones
+}
+
+message StopTail { string run_id = 1; }
+
+message GetSteps {
+  string run_id = 1;
+  uint32 from_step = 2;          // inclusive
+  uint32 limit = 3;
+}
+
+message StepList {
+  repeated StepSummary steps = 1;
+  uint32 total_steps = 2;
+}
+
+enum StepKind {
+  STEP_KIND_UNKNOWN = 0;
+  REASONING = 1;
+  READ = 2;
+  EDIT = 3;
+  RUN = 4;
+  TOOL = 5;                      // an external tool the link cannot classify
+  ASK = 6;
+  HALT = 7;
+}
+
+// One agent turn. Derived from trace events by the link; never written back.
+message StepSummary {
+  string run_id = 1;
+  uint32 step = 2;
+  StepKind kind = 3;
+  repeated StepKind also = 4;
+  string title = 5;              // "Edit src/main.rs", "Run cargo test", first reply line for REASONING
+  string detail = 6;
+  uint32 tool_calls = 7;
+  uint32 denied = 8;
+  int64 cost_usd_micros = 9;
+  int64 cumulative_usd_micros = 10;
+  uint64 tokens = 11;
+  string started_at = 12;
+  uint32 duration_ms = 13;
+  uint64 first_seq = 14;
+  uint64 last_seq = 15;
+  repeated Marker markers = 16;
+}
+
+message Marker {
+  enum Kind { MARKER_UNKNOWN = 0; ASKED = 1; DENIED = 2; COST_SPIKE = 3; DIVERGED = 4; CHECKPOINT = 5; }
+  Kind kind = 1;
+  string note = 2;
+  bool derived = 3;              // always true in this version
+}
+
+message GetStep { string run_id = 1; uint32 step = 2; }
+
+message StepDetail {
+  StepSummary summary = 1;
+  string model_text = 2;         // truncated at the inline cap
+  string model_text_blob = 3;    // hash when truncated
+  repeated ToolCallView tools = 4;
+  repeated EventRef events = 5;
+}
+
+message ToolCallView {
+  uint64 call_seq = 1;
+  string name = 2;
+  string server = 3;
+  string args_json = 4;          // full arguments up to the inline cap (32 KB), else empty
+  string args_blob = 5;          // hash when over the cap
+  string decision = 6;           // allow | deny | ask
+  string rule = 7;
+  string reason = 8;
+  bool is_error = 9;
+  string result_preview = 10;
+  string result_blob = 11;
+  uint32 duration_ms = 12;
+}
+
+message EventRef {
+  uint64 seq = 1;
+  string type = 2;
+  string ts = 3;
+  string summary = 4;
+}
+
+message GetBlob {
+  string hash = 1;               // blake3:...
+  uint64 offset = 2;
+  uint32 limit = 3;              // bytes; the link caps at 256 KB
+}
+
+message Blob {
+  string hash = 1;
+  uint64 total_bytes = 2;
+  uint64 offset = 3;
+  bytes data = 4;
+  string content_type = 5;
+}
+
+// ---------- asks ----------
+
+message ListAsks { string project_id = 1; }
+
+message AskList { repeated Ask asks = 1; }
+
+enum Reversible {
+  REVERSIBLE_UNKNOWN = 0;
+  YES = 1;
+  VIA_SNAPSHOT = 2;
+  NO = 3;
+}
+
+message BlastRadius {
+  repeated string touches = 1;
+  string where = 2;
+  Reversible reversible = 3;
+  bool estimate = 4;             // always true
+}
+
+// An Ask carries a nonce that is valid for this device until the ask is
+// answered. An expired ask on a halted, resumable run stays listed: it
+// remains in ListAsks with status EXPIRED and keeps receiving fresh nonces,
+// so Resume's inline Answer can verify. Every delivery in a live session
+// (ListAsks, Tail, Push) carries a fresh nonce and the newest one wins. A
+// push notification never carries a nonce: answering always starts with a
+// live session and a ListAsks.
+message Ask {
+  string run_id = 1;
+  uint64 subject_seq = 2;
+  uint32 step = 3;
+  string prompt = 4;             // from policy.ask
+  string tool = 5;
+  string server = 6;
+  string args_json = 7;          // full arguments up to the inline cap; a person approving reads all of it
+  string args_blob = 8;          // hash when over the cap
+  string rule = 9;
+  string raised_at = 10;
+  string expires_at = 11;
+  string on_timeout = 12;        // halt | deny
+  BlastRadius blast = 13;
+  enum Status { OPEN = 0; ANSWERED = 1; EXPIRED = 2; }
+  Status status = 14;            // EXPIRED on a resumable run is still answerable through Resume
+  string answered_by = 15;       // link:<device_id> once answered
+  bytes nonce = 16;              // 16 bytes, single use, this device
+}
+
+// Signed by the device's signing key (SigningAlg from pairing). The link
+// verifies, then calls tetherd with the operator credential and passes
+// device, note and signature through to policy.answer.
+message Answer {
+  string run_id = 1;
+  uint64 subject_seq = 2;
+  bool allow = 3;
+  string note = 4;               // optional; on deny the agent sees it in the failed result
+  string device_id = 5;
+  bytes nonce = 6;               // from the Ask
+  bytes signature = 7;           // over SignedBytes("answer", ...)
+}
+
+message Halt {
+  string run_id = 1;
+  string reason = 2;
+  string device_id = 3;
+  int64 issued_at_unix = 4;      // link rejects beyond 5 minutes of its clock
+  bytes nonce = 5;               // 16 random bytes; link keeps a replay cache for 10 minutes
+  bytes signature = 6;           // over SignedBytes("halt", ...)
+}
+
+// Continue a halted run from its last checkpoint under the same policy.
+// The usual case: an ask expired, the run halted, the person answers later.
+// If `answer` is set the pending ask is answered first, then the run resumes.
+message Resume {
+  string run_id = 1;
+  Answer answer = 2;             // optional
+  string device_id = 3;
+  int64 issued_at_unix = 4;
+  bytes nonce = 5;
+  bytes signature = 6;           // over SignedBytes("resume", ...)
+}
+
+// ---------- push payloads ----------
+// What a sealed push holds: enough to show a notification and nothing to
+// act on. Sealed with HPKE to the device's push key; see the design page.
+
+message SealedPush {
+  int64 sent_at_unix = 1;        // the extension ignores anything older than 1 hour
+  uint64 counter = 2;            // per device, increasing; the app ignores a repeat
+  oneof kind {
+    AskPush ask = 3;
+    RunStatePush run_state = 4;
+    BudgetPush budget = 5;
+    Empty wake = 6;
+  }
+}
+message AskPush { string run_id = 1; uint64 subject_seq = 2; string tool = 3; string title = 4; string expires_at = 5; }
+message RunStatePush { string run_id = 1; RunStateKind state = 2; string reason = 3; string agent = 4; }
+message BudgetPush { string run_id = 1; BudgetState budget = 2; string agent = 3; }
+
+// ---------- pairing ----------
+// The QR code carries PairOffer. The phone replies PairRequest to the link
+// through the relay. The phone shows a six-digit code derived from the Noise
+// handshake hash; the person types it into the terminal on the machine. No
+// yes/no prompt: a wrong code ends the pairing.
+
+enum SigningAlg {
+  SIGNING_ALG_UNKNOWN = 0;
+  ECDSA_P256_SHA256 = 1;         // Secure Enclave on iOS; DER-encoded signature
+  ED25519 = 2;                   // other platforms
+}
+
+message PairOffer {
+  string relay_url = 1;
+  string link_device_id = 2;
+  bytes link_static_pubkey = 3;  // Noise static X25519
+  string offer_token = 4;        // from the relay, single use, 10 minutes
+  string host_name = 5;
+}
+
+message PairRequest {
+  string offer_token = 1;
+  string device_id = 2;
+  bytes device_static_pubkey = 3;    // Noise static X25519, Keychain
+  SigningAlg signing_alg = 4;
+  bytes device_signing_pubkey = 5;   // SEC1 uncompressed for P-256; 32 bytes for Ed25519
+  bytes device_push_pubkey = 6;      // X25519 for HPKE push encryption; in the shared Keychain group so the notification extension can read it
+  string device_name = 7;
+  string platform = 8;               // ios | android
+}
+
+message PairResult {
+  bool accepted = 1;
+  string reason = 2;
+}

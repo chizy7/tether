@@ -10,6 +10,7 @@ members = [
     "crates/tether-core",
     "crates/tether-cli",
     "crates/tetherd",
+    "crates/tether-link",
 ]
 
 [workspace.package]

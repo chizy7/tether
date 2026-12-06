@@ -37,6 +37,32 @@ jobs:
           tool: just
       - run: just lint test
 
+  # The phone app's contract: proto/remote.proto and proto/relay.proto. The
+  # files must be the text in docs/REMOTE.md, compile with the generator the
+  # link uses (prost) and with the one the app uses (swift-protobuf), and the
+  # signature vectors beside them must hold. On macOS, where the app is built.
+  remote-proto:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/check_proto_docs.py
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install cryptography
+      - run: python3 scripts/remote_vectors.py
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p tether-link
+      - run: brew install protobuf swift-protobuf
+      - name: Both protos generate Swift
+        run: |
+          mkdir -p "$RUNNER_TEMP/swift"
+          protoc -I proto --swift_out="$RUNNER_TEMP/swift" proto/remote.proto proto/relay.proto
+          ls -l "$RUNNER_TEMP/swift"
+          test -s "$RUNNER_TEMP/swift/remote.pb.swift"
+          test -s "$RUNNER_TEMP/swift/relay.pb.swift"
+
   docker:
     runs-on: ubuntu-latest
     steps:
