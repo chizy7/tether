@@ -7,6 +7,11 @@ members = ["cargo:."]
 cargo-dist-version = "0.34.0"
 # CI backends to support
 ci = "github"
+# Only tags that start with `v` start a release. Without this the workflow
+# runs on any tag with a version in it, and a `remote-proto/vX.Y.Z` tag,
+# which versions the phone protocol and releases nothing, fails at `plan`.
+# dist names the workflow file after the namespace: `v-release.yml`.
+tag-namespace = "v"
 # The installers to generate for each app
 installers = ["shell"]
 # Target platforms to build apps for (Rust target-triple syntax)
