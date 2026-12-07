@@ -50,7 +50,7 @@ SDKs and `tether run -- <command>` are daemon runs and are covered.
 The link holds one daemon connection per project directory it is
 configured with. `RunSummary.project_id` is how the phone groups runs.
 
-## remote.proto 0.2.0
+## remote.proto 0.2.1
 
 Phone to link. Frames on one relayed stream, not a gRPC service: the relay
 is a message router and the app wants one connection with request ids and
@@ -64,10 +64,17 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.2.0, also in Hello. Additive changes bump the minor;
+// Protocol version 0.2.1, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
+
+// What relay.proto's Envelope.ciphertext holds, phone<->link. A Packet is
+// not itself encrypted; what it carries is. Exactly one field is set.
+message Packet {
+  bytes handshake = 1;           // one Noise handshake message: 1, 2 or 3 of XX, in order
+  repeated bytes transport = 2;  // Noise transport messages, in order; their plaintexts joined are one Frame
+}
 
 // A Frame encrypted phone<->link in the Noise transport (live session).
 // The relay carries it inside relay.proto's Envelope and never sees inside.
@@ -124,6 +131,7 @@ message Push {
     Ask ask = 3;                 // new, answered or expired
     BudgetState budget = 4;
     LinkState link = 5;
+    PairResult pair = 6;         // pairing only: the first Frame after the handshake
   }
 }
 
@@ -524,7 +532,39 @@ against that file.
 - Pushes carry no nonce and nothing to act on; the app dedupes on
   `counter`.
 
-## relay.proto 0.1.0
+## Sessions
+
+How a `Frame` crosses the relay, exactly:
+
+- What an `Envelope` carries in `ciphertext` is one `remote.Packet`: either
+  one Noise handshake message or the transport messages of one `Frame`.
+- The phone starts every session. It sends message 1 of
+  `Noise_XX_25519_ChaChaPoly_SHA256` with the prologue
+  `tether-remote-v1/noise`, the link answers with message 2, the phone
+  sends message 3. The phone checks that the link's static key is the one
+  from the QR code; the link checks that the phone's is the one stored for
+  the device the relay says the envelope is from (`Envelope.from_device`).
+  A handshake that proves another key gets no session and no answer.
+- After the handshake a `Frame` is encoded, cut into pieces of at most
+  65519 bytes, and each piece sealed as one Noise transport message, in
+  order, in `Packet.transport`. The receiver opens them in order and joins
+  the plaintexts. The link refuses a frame over 1 MiB.
+- The first request of a session is `Hello`. Until it is answered every
+  other request gets `UNAUTHORIZED`. A `Hello` whose `protocol_version`
+  has another major number gets `UNSUPPORTED`.
+- A session ends when either side's connection to the relay does, when
+  the relay answers an `Envelope` with `PEER_OFFLINE`, when a packet does
+  not open, or when the device is revoked. Nothing is carried over: the
+  phone connects, shakes hands and says `Hello` again, and nonces issued
+  in the old session no longer verify. A handshake message 1 from a device
+  with a live session replaces that session.
+- Watches and tails belong to the session. Events that were in a run's
+  trace before the link was started are shown and are not news: no `Ask`
+  push and no notification goes out for them. `ListAsks` returns them.
+- A refused `Answer`, `Halt` or `Resume` says `UNAUTHORIZED` and no more.
+  Which check failed is in the link's log on its own machine.
+
+## relay.proto 0.1.1
 
 Phone to relay and link to relay, one WebSocket each. Two rules: the relay
 keeps no queue (a frame to an offline peer is dropped with `PEER_OFFLINE`
@@ -541,7 +581,7 @@ package tether.relay.v1;
 // Phone <-> relay and link <-> relay, over one WebSocket each. The relay
 // routes Envelopes between a paired phone and link, sends APNs pushes to a
 // phone that is offline, and brokers pairing. It never sees a remote.Frame.
-// Protocol version 0.1.0.
+// Protocol version 0.1.1.
 
 message ClientFrame {
   uint64 id = 1;
@@ -616,12 +656,14 @@ message Unpair { string peer_device_id = 1; }
 
 message PeerState { string device_id = 1; bool online = 2; }
 
-// Routed only between paired peers. `ciphertext` is a remote.Frame in the
-// Noise transport. The relay drops it if the peer is offline and answers
-// PEER_OFFLINE; the link then decides whether to Notify.
+// Routed only between paired peers, and between the two sides of a pairing
+// from PairStarted on. `ciphertext` is a remote.Packet. The relay drops it
+// if the peer is offline and answers PEER_OFFLINE; the link then decides
+// whether to Notify.
 message Envelope {
   string to_device = 1;
   bytes ciphertext = 2;
+  string from_device = 3;            // set by the relay on delivery to the sender's id; what a client puts here is ignored
 }
 
 message RegisterPush {
@@ -665,22 +707,44 @@ message LiveActivity {
 1. `tether-link pair` asks the relay for an `Offer` and prints a QR code
    holding `remote.PairOffer` (relay URL, the link's device id and Noise
    static public key, the offer token, the host name).
-2. The phone scans it, sends `JoinOffer` to the relay, then `PairRequest` to
-   the link through the relay (its Noise static key, its signing key and
-   algorithm, its push key, a name).
+2. The phone scans it and sends `JoinOffer` to the relay, which tells both
+   sides with `PairStarted` and routes between them from then on.
 3. Phone and link run the Noise handshake (`Noise_XX_25519_ChaChaPoly_SHA256`)
-   over `Envelope`s. Both derive a six-digit code from the handshake hash.
+   over `Envelope`s, as for a session. The payload of the phone's message 3
+   is its `PairRequest` (its Noise static key, its signing key and
+   algorithm, its push key, a name), so it arrives encrypted and bound to
+   the handshake. The link refuses a request whose offer token is not the
+   one it printed, whose device id is not the one the relay named, or whose
+   static key is not the one the handshake proved. Both sides derive a
+   six-digit code from the handshake hash.
 4. The phone shows the code. The person types it into the terminal. The
    link compares; on a match it sends `AcceptPair` to the relay and
    `PairResult{accepted: true}` to the phone, and stores the device's three
    public keys in `~/.config/tether-link/devices.json` (0600). On a mismatch
-   it ends the pairing. There is no yes/no prompt.
+   it sends `PairResult{accepted: false}` and ends the pairing. There is no
+   yes/no prompt. `PairResult` travels as a `Push` (`Push.pair`, frame id
+   0) over the transport the handshake made.
 5. The relay replies `Paired` to both, with a `link_token` to the link on
    its first pairing; the link stores it and uses it in `RelayHello` from
    then on.
 
+The QR code's text is `tether://pair#` followed by the `PairOffer`'s
+protobuf bytes in base64url without padding. `tether-link pair` prints the
+same text under the code, for a phone that cannot scan. An offer is good
+for ten minutes and for one phone.
+
+The code is the first four bytes of
+SHA-256(`tether-remote-v1/code` followed by the handshake hash), read as a
+big-endian number, modulo 1,000,000, shown as six digits with leading
+zeros. For a handshake hash of 32 zero bytes it is `245083`.
+
 `tether-link devices` lists paired devices; `tether-link devices revoke
-<id>` removes one, effective at the next frame.
+<id>` removes one. A running `serve` reads `devices.json` again within a
+second of the change, ends that device's session, and sends the relay
+`Unpair`.
+
+`pair` and `serve` both hold the link's one connection to the relay, so
+`pair` asks for `serve` to be stopped first.
 
 ## Push encryption
 
@@ -693,6 +757,17 @@ from `PairRequest.device_push_pubkey`. The `info` string is
 cannot be re-labelled. CryptoKit has HPKE natively; the extension decrypts
 with the private key from the shared Keychain access group, which is why
 the push key is a separate X25519 key and not the Secure Enclave key.
+
+`Notify.sealed` is the 32-byte encapsulated key followed by the
+ciphertext with its tag. `SealedPush.counter` starts at 1 and goes up by
+one for each push to that device; the link keeps it in
+`push-counters.json` beside `devices.json`, so it does not start again
+when the link does.
+
+The link sends an `ASK` push when an ask is raised and a `RUN_STATE` push
+when a run halts or finishes, to each paired device that has no session
+at that moment. A device in a session gets the `Push` frame instead.
+`BUDGET` pushes and Live Activity updates are not sent yet.
 
 The link uses the `hpke` crate. The relay sees `PushKind` and the collapse
 key and nothing else.
@@ -718,8 +793,11 @@ tells the person what the relay and Apple can see when they turn it on.
 | `daemon` | one client per project directory: `ListRuns`, `Events` with `from_seq`, `Answer`, `Halt`, `Resume` with the operator token; backoff; offline reporting | `tonic`, the daemon's proto |
 | `session` | Noise handshake and transport per paired device; nonce issue and replay cache; signature checks | `snow`, `signing` |
 | `push` | HPKE seal of `SealedPush`; the per-device counter | `hpke` |
-| `relay` | one outbound WebSocket, `relay.proto` in and out, reconnect | `tokio-tungstenite`, `prost` |
+| `relay_client` | one outbound WebSocket, `relay.proto` in and out, one protobuf message per binary WebSocket message | `tokio-tungstenite`, `prost` |
+| `store` | the link's own files: `link.json` (its id, Noise static key, relay and link token), `devices.json`, `push-counters.json`, all 0600 | `serde` |
+| `asks` | the asks of a run and their state, read from its events | `tether-types` |
 | `pair` | QR in the terminal, the typed code, `devices.json` | `qrcode` |
+| `serve` | the loop: sessions, following runs, requests, pushes, reconnecting to the relay | all of the above |
 | `main` | `tether-link serve`, `pair`, `devices` | `clap` |
 
 How a step summary is derived:
@@ -814,3 +892,7 @@ Designs agreed 2026-12-05; no checklist yet.
 | 13 | Relay storage | No queue. Offline peer: `PEER_OFFLINE`, the link decides whether to push, the phone re-syncs from the link | 2026-12-05 |
 | 14 | Push key | X25519 in the shared Keychain group, separate from the Noise static key, so the notification extension can decrypt | 2026-12-05 |
 | 15 | Resume with an inline answer | One call: `Resume.answer` answers the pending ask, then the run resumes | 2026-12-05 |
+| 16 | What PR 5 is built against | The loopback relay stub in `crates/tether-link/tests/relay_stub.rs`; the hosted relay comes with the app | 2026-12-06 |
+| 17 | Framing on the relay | `remote.Packet` in `Envelope.ciphertext`: one handshake message, or the transport messages of one `Frame`; a new handshake per session, started by the phone | 2026-12-06 |
+| 18 | Who an envelope is from | The relay stamps `Envelope.from_device` on delivery; the link trusts it only to pick the stored key the handshake must then prove | 2026-12-06 |
+| 19 | Where `PairRequest` and `PairResult` travel | `PairRequest` is the payload of handshake message 3; `PairResult` is a `Push` | 2026-12-06 |

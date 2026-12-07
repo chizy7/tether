@@ -3,10 +3,17 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.2.0, also in Hello. Additive changes bump the minor;
+// Protocol version 0.2.1, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
+
+// What relay.proto's Envelope.ciphertext holds, phone<->link. A Packet is
+// not itself encrypted; what it carries is. Exactly one field is set.
+message Packet {
+  bytes handshake = 1;           // one Noise handshake message: 1, 2 or 3 of XX, in order
+  repeated bytes transport = 2;  // Noise transport messages, in order; their plaintexts joined are one Frame
+}
 
 // A Frame encrypted phone<->link in the Noise transport (live session).
 // The relay carries it inside relay.proto's Envelope and never sees inside.
@@ -63,6 +70,7 @@ message Push {
     Ask ask = 3;                 // new, answered or expired
     BudgetState budget = 4;
     LinkState link = 5;
+    PairResult pair = 6;         // pairing only: the first Frame after the handshake
   }
 }
 

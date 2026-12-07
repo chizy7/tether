@@ -1,0 +1,863 @@
+//! The whole path: a daemon, a relay, `tether-link` and a phone.
+//!
+//! The daemon serves in this process with no idle period, as `tetherd
+//! --idle-secs 0` does. The relay is the stub in `relay_stub.rs`. The link
+//! is the real binary, started as a person would start it: `tether-link
+//! pair`, with the digits typed into its standard input, then `tether-link
+//! serve`. The phone is the stub in `phone_stub.rs`.
+
+#[path = "phone_stub.rs"]
+mod phone_stub;
+#[path = "relay_stub.rs"]
+mod relay_stub;
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use phone_stub::Phone;
+use relay_stub::Relay;
+use serde_json::{json, Value};
+use tether_link::relay::PushKind;
+use tether_link::remote::{
+    ask, error, push, request, response, Ask, GetStep, ListAsks, ListRuns, RunStateKind,
+    SigningAlg, StepKind, Tail, WatchRuns,
+};
+use tether_link::signing::{answer_bytes, DeviceKey};
+use tetherd::proto::tether_client::TetherClient;
+use tetherd::proto::{CreateRunRequest, ModelRequest, Run, ToolCall, ToolCallRequest, ToolResult};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::task::JoinHandle;
+use tonic::transport::Channel;
+use tonic::{Response, Status};
+
+const PHONE: &str = "phone-1";
+
+/// The agent writes a note, then asks twice to remove it, then stops. The
+/// second ask is for a resumed run, which does its step again.
+const SCRIPT: &str = r#"{
+  "replies": [
+    [{"type": "tool_use", "id": "call_1", "name": "write_file",
+      "arguments": {"path": "notes.txt", "content": "from the sdk\n"}}],
+    [{"type": "text", "text": "I will tidy up."},
+     {"type": "tool_use", "id": "call_2", "name": "exec",
+      "arguments": {"argv": ["rm", "notes.txt"]}}],
+    [{"type": "tool_use", "id": "call_2", "name": "exec",
+      "arguments": {"argv": ["rm", "notes.txt"]}}],
+    [{"type": "text", "text": "Left it alone."}]
+  ]
+}"#;
+
+const POLICY: &str = r#"
+[[rule]]
+name = "writes"
+match = { tool = "sandbox.write_file" }
+action = "allow"
+
+[[rule]]
+name = "no-rm"
+match = { tool = "sandbox.exec", argv0 = "rm" }
+action = "ask"
+"#;
+
+/// A project with a daemon, a relay, and where the link keeps its files.
+struct World {
+    project: tempfile::TempDir,
+    config: tempfile::TempDir,
+    relay: Relay,
+    client: TetherClient<Channel>,
+    _daemon: JoinHandle<anyhow::Result<()>>,
+}
+
+impl World {
+    async fn start(policy: &str) -> Self {
+        let project = tempfile::tempdir().expect("tempdir");
+        let config = tempfile::tempdir().expect("tempdir");
+        let state = project.path().join(".tether");
+        std::fs::create_dir_all(&state).expect("mkdir");
+        std::fs::write(project.path().join("script.json"), SCRIPT).expect("script");
+        std::fs::write(project.path().join("tether.toml"), policy).expect("policy");
+
+        // No idle period: the daemon stays for the link, run or no run.
+        let socket = state.join("tetherd.sock");
+        let daemon = tokio::spawn({
+            let socket = socket.clone();
+            async move { tetherd::serve(&socket, Duration::ZERO).await }
+        });
+        let mut client = None;
+        for _ in 0..200 {
+            if let Ok(channel) = tetherd::channel(&socket).await {
+                client = Some(TetherClient::new(channel));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Self {
+            project,
+            config,
+            relay: Relay::start().await,
+            client: client.expect("a daemon"),
+            _daemon: daemon,
+        }
+    }
+
+    fn link(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tether-link"));
+        command
+            .arg("--config-dir")
+            .arg(self.config.path())
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        command
+    }
+
+    /// `tether-link pair`: the phone scans what it prints, and `typed` is
+    /// given the digits the phone shows and returns what the person types.
+    async fn pair(
+        &self,
+        phone: &mut Phone,
+        typed: impl FnOnce(&str) -> String,
+    ) -> std::process::ExitStatus {
+        let mut child = self
+            .link(&["pair", "--relay", &self.relay.url])
+            .spawn()
+            .expect("tether-link pair");
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        let offer = loop {
+            let line = lines.next_line().await.expect("read").expect("an offer");
+            if line.starts_with("tether://pair#") {
+                break line;
+            }
+        };
+        let digits = phone.scan(&offer).await;
+        assert_eq!(digits.len(), 6);
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin
+            .write_all(format!("{}\n", typed(&digits)).as_bytes())
+            .await
+            .expect("type the digits");
+        tokio::time::timeout(Duration::from_secs(30), child.wait())
+            .await
+            .expect("pair ends")
+            .expect("wait")
+    }
+
+    /// `tether-link serve`, once it has reached the relay.
+    async fn serve(&self) -> (Child, tokio::io::Lines<BufReader<ChildStdout>>) {
+        let project = self.project.path().to_string_lossy().into_owned();
+        let mut child = self
+            .link(&["serve", "--project", &project])
+            .spawn()
+            .expect("tether-link serve");
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        loop {
+            let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+                .await
+                .expect("serve says something")
+                .expect("read")
+                .expect("serve is running");
+            if line.contains("connected to the relay") {
+                break;
+            }
+        }
+        (child, lines)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.project
+            .path()
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    async fn create_run(&mut self) -> Run {
+        let request = CreateRunRequest {
+            policy_path: self.path("tether.toml"),
+            provider: "fake".into(),
+            script_path: self.path("script.json"),
+            dir: self.path(".tether"),
+            ..CreateRunRequest::default()
+        };
+        self.client
+            .create_run(request)
+            .await
+            .expect("create")
+            .into_inner()
+    }
+
+    /// One model call of the agent's.
+    async fn complete(&mut self, run: &Run, history: &Value) -> tetherd::proto::ModelResponse {
+        let request = ModelRequest {
+            run_id: run.run_id.clone(),
+            model: "fake-1".into(),
+            messages_json: history.to_string(),
+            tools: run.tools.iter().map(|tool| tool.name.clone()).collect(),
+            params_json: String::new(),
+        };
+        self.client
+            .complete(tetherd::for_run(request, &run.token))
+            .await
+            .expect("complete")
+            .into_inner()
+    }
+
+    /// One tool call of the agent's, in the background: it waits on an ask.
+    fn call(&self, run: &Run, call: &ToolCall) -> JoinHandle<Result<Response<ToolResult>, Status>> {
+        let mut client = self.client.clone();
+        let request = ToolCallRequest {
+            run_id: run.run_id.clone(),
+            call: Some(call.clone()),
+        };
+        let token = run.token.clone();
+        tokio::spawn(async move { client.call_tool(tetherd::for_run(request, &token)).await })
+    }
+
+    /// The agent up to its `rm`, which the policy asks about. Returns the
+    /// run and the call that is waiting.
+    async fn run_to_the_ask(&mut self) -> (Run, JoinHandle<Result<Response<ToolResult>, Status>>) {
+        let run = self.create_run().await;
+        let mut history =
+            vec![json!({"role": "user", "content": [{"type": "text", "text": "Tidy up."}]})];
+        let first = self.complete(&run, &json!(history)).await;
+        history.push(serde_json::from_str(&first.message_json).expect("message"));
+        self.call(&run, &first.tool_calls[0])
+            .await
+            .expect("join")
+            .expect("the write is allowed");
+        history.push(json!({"role": "tool", "content": [
+            {"type": "tool_result", "id": "call_1", "content": {"bytes": 13}}
+        ]}));
+        let second = self.complete(&run, &json!(history)).await;
+        let waiting = self.call(&run, &second.tool_calls[0]);
+        (run, waiting)
+    }
+}
+
+fn events(trace: &str) -> Vec<Value> {
+    std::fs::read_to_string(trace)
+        .expect("read trace")
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    events
+        .iter()
+        .filter(|event| event["type"] == kind)
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unix_now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// The P-256 public key of the vectors file, which is the phone stub's.
+fn vectors_public_key() -> Vec<u8> {
+    let path = format!(
+        "{}/../../proto/remote-vectors.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file: Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("vectors")).expect("json");
+    let text = file["keys"]["ECDSA_P256_SHA256"]["public_key"]
+        .as_str()
+        .expect("key");
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// A paired phone in a session, watching, with a run stopped at its ask.
+struct AtAnAsk {
+    world: World,
+    phone: Phone,
+    run: Run,
+    waiting: JoinHandle<Result<Response<ToolResult>, Status>>,
+    ask: Ask,
+    _serve: Child,
+}
+
+async fn at_an_ask() -> AtAnAsk {
+    let mut world = World::start(POLICY).await;
+    let mut phone = Phone::new(PHONE);
+    let status = world.pair(&mut phone, |digits| digits.to_owned()).await;
+    assert!(status.success(), "pairing with the right digits");
+    assert!(phone.pair_result().await.accepted);
+    phone.disconnect().await;
+
+    let (serve, _) = world.serve().await;
+    phone.open_session(&world.relay.url).await;
+    let watching = phone
+        .request(request::Kind::WatchRuns(WatchRuns::default()))
+        .await;
+    assert!(matches!(watching, response::Kind::Empty(_)), "{watching:?}");
+
+    let (run, waiting) = world.run_to_the_ask().await;
+    let run_id = run.run_id.clone();
+    let ask = phone
+        .push_where(|push| match push {
+            push::Kind::Ask(ask) if ask.run_id == run_id => Some(ask.clone()),
+            _ => None,
+        })
+        .await;
+    AtAnAsk {
+        world,
+        phone,
+        run,
+        waiting,
+        ask,
+        _serve: serve,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_pairs_by_typing_the_code_watches_a_run_and_answers_its_ask() {
+    let mut world = World::start(POLICY).await;
+    let mut phone = Phone::new(PHONE);
+
+    // ---- pair: the phone scans, the person types the phone's digits ----
+    let status = world.pair(&mut phone, |digits| digits.to_owned()).await;
+    assert!(status.success());
+    let result = phone.pair_result().await;
+    assert!(result.accepted, "{}", result.reason);
+    assert!(world.relay.is_paired(&phone.link_id, PHONE));
+    let store = tether_link::store::Store::open(world.config.path()).expect("store");
+    let devices = store.devices().expect("devices");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_id, PHONE);
+    assert_eq!(devices[0].name, "Test phone");
+    assert_eq!(devices[0].alg(), SigningAlg::EcdsaP256Sha256);
+    assert_eq!(devices[0].signing_public_key, vectors_public_key());
+    let identity = store.identity().expect("read").expect("an identity");
+    assert_eq!(identity.device_id, phone.link_id);
+    assert_eq!(identity.relay_url, world.relay.url);
+    assert!(
+        identity.link_token.starts_with("link-token"),
+        "the relay's token is kept"
+    );
+    phone.disconnect().await;
+
+    // ---- serve, and a session ----
+    let (_serve, _) = world.serve().await;
+    let hello = phone.open_session(&world.relay.url).await;
+    assert_eq!(
+        hello.protocol_version,
+        tether_link::remote::PROTOCOL_VERSION
+    );
+    assert_eq!(hello.projects.len(), 1);
+    let project = &hello.projects[0];
+    let dir_name = world
+        .project
+        .path()
+        .file_name()
+        .expect("name")
+        .to_string_lossy();
+    assert_eq!(project.name, dir_name);
+    assert!((hello.server_time_unix - unix_now()).abs() < 60);
+
+    let watching = phone
+        .request(request::Kind::WatchRuns(WatchRuns::default()))
+        .await;
+    assert!(matches!(watching, response::Kind::Empty(_)));
+    match phone
+        .request(request::Kind::ListRuns(ListRuns::default()))
+        .await
+    {
+        response::Kind::RunList(list) => assert!(list.runs.is_empty()),
+        other => panic!("{other:?}"),
+    }
+
+    // ---- a run appears, and is tailed ----
+    let (run, waiting) = world.run_to_the_ask().await;
+    let run_id = run.run_id.clone();
+    let seen = phone
+        .push_where(|push| match push {
+            push::Kind::Run(summary) if summary.run_id == run_id => Some(summary.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(seen.project_id, project.id);
+    assert_eq!(seen.agent, "main");
+
+    // The ask reaches the phone unasked, with a nonce to answer with.
+    let asked = phone
+        .push_where(|push| match push {
+            push::Kind::Ask(ask) if ask.run_id == run_id => Some(ask.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(asked.status(), ask::Status::Open);
+    assert_eq!(
+        (asked.tool.as_str(), asked.server.as_str()),
+        ("exec", "sandbox")
+    );
+    assert_eq!(asked.rule, "no-rm");
+    assert_eq!(asked.on_timeout, "halt");
+    assert_eq!(asked.nonce.len(), 16);
+    let arguments: Value = serde_json::from_str(&asked.args_json).expect("arguments");
+    assert_eq!(arguments, json!({"argv": ["rm", "notes.txt"]}));
+    let blast = asked.blast.clone().expect("a blast radius");
+    assert_eq!(blast.touches, ["notes.txt"]);
+    assert!(blast.estimate);
+
+    let tail = phone
+        .request(request::Kind::Tail(Tail {
+            run_id: run_id.clone(),
+            from_seq: 0,
+            max_steps: 0,
+        }))
+        .await;
+    let response::Kind::TailAck(tail) = tail else {
+        panic!("{tail:?}");
+    };
+    assert_eq!(tail.first_step, 1);
+    assert_eq!(tail.steps.len(), 2);
+    assert_eq!(tail.steps[0].title, "Edit notes.txt");
+    assert_eq!(tail.steps[1].title, "Run rm notes.txt");
+    assert_eq!(tail.steps[1].kind(), StepKind::Run);
+    assert_eq!(tail.steps[1].also().collect::<Vec<_>>(), [StepKind::Ask]);
+    assert_eq!(tail.steps[1].detail, "I will tidy up.");
+    // The tail brings the run's waiting ask again, with a newer nonce.
+    let again = phone
+        .push_where(|push| match push {
+            push::Kind::Ask(ask) => Some(ask.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(again.subject_seq, asked.subject_seq);
+    assert_ne!(again.nonce, asked.nonce);
+
+    // And the list of asks has it, newer still.
+    let listed = phone
+        .request(request::Kind::ListAsks(ListAsks::default()))
+        .await;
+    let response::Kind::Asks(listed) = listed else {
+        panic!("{listed:?}");
+    };
+    assert_eq!(listed.asks.len(), 1);
+    let current = &listed.asks[0];
+    assert_ne!(current.nonce, again.nonce);
+
+    // ---- the answer: signed with the P-256 test key ----
+    // An older delivery's nonce no longer verifies: the newest wins.
+    let stale = phone.answer(
+        &run_id,
+        asked.subject_seq,
+        false,
+        "keep the notes",
+        &asked.nonce,
+    );
+    match phone.request(request::Kind::Answer(stale)).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::Unauthorized),
+        other => panic!("{other:?}"),
+    }
+    let answer = phone.answer(
+        &run_id,
+        asked.subject_seq,
+        false,
+        "keep the notes",
+        &current.nonce,
+    );
+    let answered = phone.request(request::Kind::Answer(answer.clone())).await;
+    assert!(matches!(answered, response::Kind::Empty(_)), "{answered:?}");
+
+    // The agent's call comes back refused, with who and why.
+    let result = waiting
+        .await
+        .expect("join")
+        .expect("the call returns")
+        .into_inner();
+    assert!(result.is_error);
+    assert!(
+        result
+            .content_json
+            .contains("denied by link:phone-1: keep the notes"),
+        "{}",
+        result.content_json
+    );
+
+    // ---- the trace says which device, and can prove it ----
+    let events = events(&run.trace_path);
+    let answers = of_type(&events, "policy.answer");
+    assert_eq!(answers.len(), 1);
+    assert_eq!(
+        answers[0]["data"],
+        json!({
+            "subject": asked.subject_seq,
+            "answered_by": "link:phone-1",
+            "allow": false,
+            "device": PHONE,
+            "signature": hex(&answer.signature),
+            "signature_alg": "ecdsa_p256_sha256",
+            "note": "keep the notes",
+        })
+    );
+    // From the event alone and the device's public key: the nonce is not in
+    // the trace, so the answer is rebuilt with the one the phone used.
+    let key = vectors_public_key();
+    let key = DeviceKey {
+        alg: SigningAlg::EcdsaP256Sha256,
+        public_key: &key,
+    };
+    assert_eq!(
+        key.verify(&answer_bytes(&answer), &answer.signature),
+        Ok(())
+    );
+
+    // The phone is told the ask is answered, and by whom.
+    let done = phone
+        .push_where(|push| match push {
+            push::Kind::Ask(ask) if ask.status() == ask::Status::Answered => Some(ask.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(done.answered_by, "link:phone-1");
+    assert!(done.nonce.is_empty(), "nothing left to answer with");
+
+    // The step's detail has the call, the decision and the refusal.
+    let detail = phone
+        .request(request::Kind::GetStep(GetStep {
+            run_id: run_id.clone(),
+            step: 2,
+        }))
+        .await;
+    let response::Kind::Step(detail) = detail else {
+        panic!("{detail:?}");
+    };
+    assert_eq!(detail.model_text, "I will tidy up.");
+    assert_eq!(detail.tools.len(), 1);
+    assert_eq!(detail.tools[0].decision, "ask");
+    assert!(detail.tools[0].is_error);
+    assert_eq!(detail.summary.expect("summary").denied, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ask_that_ran_out_is_answered_by_resuming_the_run() {
+    // One second to answer, then the run halts.
+    let policy = format!("[budget]\nask_timeout_secs = 1\n{POLICY}");
+    let mut world = World::start(&policy).await;
+    let mut phone = Phone::new(PHONE);
+    assert!(world
+        .pair(&mut phone, |digits| digits.to_owned())
+        .await
+        .success());
+    assert!(phone.pair_result().await.accepted);
+    phone.disconnect().await;
+    let (_serve, _) = world.serve().await;
+    phone.open_session(&world.relay.url).await;
+    phone
+        .request(request::Kind::WatchRuns(WatchRuns::default()))
+        .await;
+
+    let (run, waiting) = world.run_to_the_ask().await;
+    let run_id = run.run_id.clone();
+    // Nobody answers.
+    let halted = waiting.await.expect("join").expect_err("nobody answered");
+    assert!(halted.message().contains("ask unanswered"), "{halted}");
+
+    // The phone sees the run halt: the summary first, then the ask.
+    let summary = phone
+        .push_where(|push| match push {
+            push::Kind::Run(run) if run.state() == RunStateKind::Halted => Some(run.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(summary.resumable);
+    assert_eq!(summary.pending_asks, 1);
+
+    // The phone is told the ask ran out, and is still given a nonce for it.
+    let expired = phone
+        .push_where(|push| match push {
+            push::Kind::Ask(ask) if ask.status() == ask::Status::Expired => Some(ask.clone()),
+            _ => None,
+        })
+        .await;
+    assert_eq!(expired.run_id, run_id);
+    assert_eq!(expired.nonce.len(), 16);
+    // It stays listed, expired, on the halted run.
+    let listed = phone
+        .request(request::Kind::ListAsks(ListAsks::default()))
+        .await;
+    let response::Kind::Asks(listed) = listed else {
+        panic!("{listed:?}");
+    };
+    assert_eq!(listed.asks.len(), 1);
+    let current = listed.asks[0].clone();
+    assert_eq!(current.status(), ask::Status::Expired);
+
+    // An answer alone is too late, and says what to do instead.
+    let late = phone.answer(
+        &run_id,
+        current.subject_seq,
+        false,
+        "keep the notes",
+        &current.nonce,
+    );
+    match phone.request(request::Kind::Answer(late.clone())).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::Expired, "{}", e.message),
+        other => panic!("{other:?}"),
+    }
+
+    // Resume, carrying the answer.
+    let before = events(&run.trace_path).len();
+    let resume = phone.resume(&run_id, Some(late.clone()), unix_now());
+    let resumed = phone.request(request::Kind::Resume(resume.clone())).await;
+    let response::Kind::Resumed(resumed) = resumed else {
+        panic!("{resumed:?}");
+    };
+    assert_eq!(resumed.run_id, run_id);
+    assert_eq!(resumed.state(), RunStateKind::Running);
+    assert_eq!(resumed.state_reason, "resumed");
+
+    // The run continues to its end without its agent.
+    let events = loop {
+        let events = events(&run.trace_path);
+        if events
+            .last()
+            .is_some_and(|last| last["type"] == "run.finished")
+        {
+            break events;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let after = &events[before..];
+    assert_eq!(after[0]["type"], "run.state");
+    assert_eq!(
+        after[0]["data"],
+        json!({"state": "running", "reason": "resumed"})
+    );
+    let answers = of_type(after, "policy.answer");
+    assert_eq!(answers.len(), 1);
+    let data = &answers[0]["data"];
+    assert_eq!(data["answered_by"], "link:phone-1");
+    assert_eq!(data["device"], PHONE);
+    assert_eq!(data["allow"], false);
+    assert_eq!(data["note"], "keep the notes");
+    assert_eq!(data["signature"], hex(&late.signature));
+    assert_eq!(data["signature_alg"], "ecdsa_p256_sha256");
+    assert_eq!(
+        events.last().expect("last")["data"]["outcome"],
+        "Left it alone."
+    );
+
+    // The phone sees it finish.
+    phone
+        .push_where(|push| match push {
+            push::Kind::Run(run) if run.state() == RunStateKind::Finished => Some(()),
+            _ => None,
+        })
+        .await;
+
+    // The same resume again is a replay; a new one finds nothing halted.
+    match phone.request(request::Kind::Resume(resume)).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::Unauthorized),
+        other => panic!("{other:?}"),
+    }
+    let fresh = phone.resume(&run_id, None, unix_now());
+    match phone.request(request::Kind::Resume(fresh)).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::NotHalted, "{}", e.message),
+        other => panic!("{other:?}"),
+    }
+    // And a resume stamped an hour ago is refused whatever it says.
+    let old = phone.resume(&run_id, None, unix_now() - 3600);
+    match phone.request(request::Kind::Resume(old)).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::Unauthorized),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replayed_answer_is_unauthorized_and_changes_nothing() {
+    let AtAnAsk {
+        world: _world,
+        mut phone,
+        run,
+        waiting,
+        ask,
+        _serve,
+    } = at_an_ask().await;
+
+    let answer = phone.answer(&run.run_id, ask.subject_seq, true, "", &ask.nonce);
+    let first = phone.request(request::Kind::Answer(answer.clone())).await;
+    assert!(matches!(first, response::Kind::Empty(_)), "{first:?}");
+    waiting.await.expect("join").expect("the call was allowed");
+    let before = events(&run.trace_path);
+    assert_eq!(of_type(&before, "policy.answer").len(), 1);
+
+    // The very same bytes again.
+    match phone.request(request::Kind::Answer(answer.clone())).await {
+        response::Kind::Error(e) => {
+            assert_eq!(e.code(), error::Code::Unauthorized);
+            // The phone is not told why: that is in the link's log.
+            assert_eq!(e.message, "answer refused");
+        }
+        other => panic!("{other:?}"),
+    }
+    // The same answer turned into a deny: the signature no longer holds,
+    // and the nonce is spent besides.
+    let mut flipped = answer.clone();
+    flipped.allow = false;
+    match phone.request(request::Kind::Answer(flipped)).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::Unauthorized),
+        other => panic!("{other:?}"),
+    }
+    // An answer signed for a device this session is not.
+    let mut other_device = answer.clone();
+    other_device.device_id = "phone-2".into();
+    match phone.request(request::Kind::Answer(other_device)).await {
+        response::Kind::Error(e) => assert_eq!(e.code(), error::Code::Unauthorized),
+        other => panic!("{other:?}"),
+    }
+
+    let after = events(&run.trace_path);
+    assert_eq!(
+        of_type(&after, "policy.answer").len(),
+        1,
+        "one answer, the first"
+    );
+    assert_eq!(of_type(&after, "policy.answer")[0]["data"]["allow"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wrong_digits_pair_nothing() {
+    let world = World::start(POLICY).await;
+    let mut phone = Phone::new(PHONE);
+    // One digit off.
+    let status = world
+        .pair(&mut phone, |digits| {
+            let last = digits.as_bytes()[5];
+            let other = if last == b'9' {
+                '0'
+            } else {
+                (last + 1) as char
+            };
+            format!("{}{other}", &digits[..5])
+        })
+        .await;
+    assert!(!status.success(), "pair fails");
+    let result = phone.pair_result().await;
+    assert!(!result.accepted);
+    assert_eq!(result.reason, "the code did not match");
+
+    let store = tether_link::store::Store::open(world.config.path()).expect("store");
+    assert!(store.devices().expect("devices").is_empty());
+    assert!(!world.relay.is_paired(&phone.link_id, PHONE));
+    // With nobody paired there is nothing to serve.
+    let serve = world
+        .link(&["serve"])
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .expect("serve");
+    assert!(!serve.status.success());
+    assert!(String::from_utf8_lossy(&serve.stderr).contains("tether-link pair"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_is_away_gets_a_sealed_push_and_a_revoked_one_is_dropped() {
+    let mut world = World::start(POLICY).await;
+    let mut phone = Phone::new(PHONE);
+    assert!(world
+        .pair(&mut phone, |digits| digits.to_owned())
+        .await
+        .success());
+    assert!(phone.pair_result().await.accepted);
+    phone.disconnect().await;
+    let (_serve, _) = world.serve().await;
+
+    // The phone is not connected when the ask is raised.
+    let (run, _waiting) = world.run_to_the_ask().await;
+    let notify = loop {
+        let asks: Vec<_> = world
+            .relay
+            .notifies()
+            .into_iter()
+            .filter(|notify| notify.kind() == PushKind::Ask)
+            .collect();
+        if let Some(notify) = asks.into_iter().next() {
+            break notify;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(notify.to_device, PHONE);
+    // What the relay holds says which kind and which collapse key, and
+    // nothing of the run's content.
+    assert!(notify.collapse_key.starts_with(&run.run_id));
+    for word in ["rm", "notes.txt", "exec"] {
+        assert!(
+            !notify
+                .sealed
+                .windows(word.len())
+                .any(|window| window == word.as_bytes()),
+            "{word} is readable by the relay"
+        );
+    }
+    // The phone opens it with its push key.
+    let opened = tether_link::push::open(&phone.push_private, PushKind::Ask, &notify.sealed)
+        .expect("the phone opens its push");
+    assert_eq!(opened.counter, 1);
+    assert!((opened.sent_at_unix - unix_now()).abs() < 60);
+    match opened.kind {
+        Some(tether_link::remote::sealed_push::Kind::Ask(ask)) => {
+            assert_eq!(ask.run_id, run.run_id);
+            assert_eq!(ask.tool, "exec");
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // It comes back, and finds the ask waiting with a nonce.
+    phone.open_session(&world.relay.url).await;
+    let listed = phone
+        .request(request::Kind::ListAsks(ListAsks::default()))
+        .await;
+    let response::Kind::Asks(listed) = listed else {
+        panic!("{listed:?}");
+    };
+    assert_eq!(listed.asks.len(), 1);
+    assert_eq!(listed.asks[0].status(), ask::Status::Open);
+
+    // Revoked from another terminal while `serve` runs.
+    let revoke = world
+        .link(&["devices", "revoke", PHONE])
+        .output()
+        .await
+        .expect("revoke");
+    assert!(revoke.status.success());
+    let link_id = phone.link_id.clone();
+    for _ in 0..200 {
+        if world
+            .relay
+            .unpaired()
+            .contains(&(link_id.clone(), PHONE.to_owned()))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        world
+            .relay
+            .unpaired()
+            .contains(&(link_id, PHONE.to_owned())),
+        "serve tells the relay to stop routing to a revoked device"
+    );
+    let listing = world.link(&["devices"]).output().await.expect("devices");
+    assert!(String::from_utf8_lossy(&listing.stdout).contains("No device is paired"));
+}
+
+/// The path is only ever used through `World`.
+#[allow(dead_code)]
+fn unused(_: &Path) -> PathBuf {
+    PathBuf::new()
+}
