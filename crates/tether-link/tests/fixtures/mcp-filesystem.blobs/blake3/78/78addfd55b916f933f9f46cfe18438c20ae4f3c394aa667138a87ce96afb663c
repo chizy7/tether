@@ -1,0 +1,1 @@
+{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01M1NqpoaHNYJW2eEP8F2w7s","name":"read_text_file","arguments":{"path":"hello.txt"}}]}

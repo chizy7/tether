@@ -1,0 +1,1 @@
+{"role":"assistant","content":[{"type":"tool_use","id":"toolu_02","name":"Bash","arguments":{"command":"rm -rf ./*","description":"Clear out the directory"}}]}

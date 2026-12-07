@@ -4,11 +4,26 @@
 //! this crate, which runs beside the daemon and reaches the phone through a
 //! relay. The design is `docs/REMOTE.md`.
 //!
-//! So far this is the two protocols and nothing else: the message types of
-//! `proto/remote.proto` (phone to link, end-to-end encrypted) and
-//! `proto/relay.proto` (phone and link to the relay). The `.proto` files are
-//! the contract a phone app is built against, and each is the text of its
-//! block in `docs/REMOTE.md`.
+//! So far this is the half with no network in it:
+//!
+//! - [`remote`] and [`relay`]: the message types of `proto/remote.proto`
+//!   (phone to link, end-to-end encrypted) and `proto/relay.proto` (phone
+//!   and link to the relay). The `.proto` files are the contract a phone app
+//!   is built against, and each is the text of its block in
+//!   `docs/REMOTE.md`.
+//! - [`summarize`]: a trace as the phone sees it, one summary per step.
+//! - [`blast`]: what a tool call would touch, for the person asked to
+//!   approve it.
+//! - [`signing`]: the bytes a phone signs and the check of its signature.
+//!
+//! Summaries, blast radii and markers are derived from the trace and never
+//! written to it. They are hints for a person reading a small screen; the
+//! policy decided the call, and the trace is the record.
+
+pub mod blast;
+mod classify;
+pub mod signing;
+pub mod summarize;
 
 /// `proto/remote.proto`: what a phone and the link say to each other.
 pub mod remote {

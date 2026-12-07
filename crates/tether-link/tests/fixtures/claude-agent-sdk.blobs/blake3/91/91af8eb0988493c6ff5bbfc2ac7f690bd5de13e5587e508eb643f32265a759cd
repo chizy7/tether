@@ -1,0 +1,1 @@
+{"role":"assistant","content":[{"type":"text","text":"I'll write the note first."},{"type":"tool_use","id":"toolu_01","name":"Write","arguments":{"content":"Today is a scripted day.\n","file_path":"notes.txt"}}]}
