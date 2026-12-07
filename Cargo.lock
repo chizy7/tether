@@ -2048,6 +2048,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tether-link"
+version = "0.6.0"
+dependencies = [
+ "prost",
+ "prost-build",
+ "protoc-bin-vendored",
+]
+
+[[package]]
 name = "tether-mcp"
 version = "0.6.0"
 dependencies = [

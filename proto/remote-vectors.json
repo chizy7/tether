@@ -1,0 +1,173 @@
+{
+  "about": "Test vectors for SignedBytes in proto/remote.proto 0.2.0, written by scripts/remote_vectors.py. The specification is docs/REMOTE.md, 'Signed bytes'. Every value that is bytes is lowercase hex.",
+  "protocol_version": "0.2.0",
+  "prefix": "tether-remote-v1/",
+  "encoding": {
+    "string": "4-byte big-endian length, then UTF-8",
+    "bytes": "4-byte big-endian length, then the bytes",
+    "bool": "one byte, 00 or 01",
+    "uint64": "8 bytes big-endian",
+    "int64": "8 bytes big-endian, two's complement"
+  },
+  "field_order": {
+    "answer": [
+      "run_id",
+      "subject_seq",
+      "allow",
+      "note",
+      "device_id",
+      "nonce"
+    ],
+    "halt": [
+      "run_id",
+      "reason",
+      "device_id",
+      "issued_at_unix",
+      "nonce"
+    ],
+    "resume": [
+      "run_id",
+      "device_id",
+      "issued_at_unix",
+      "nonce",
+      "answer_signature: one byte 01 then the bytes field when set, else one byte 00"
+    ]
+  },
+  "keys": {
+    "about": "Test keys only. ECDSA_P256_SHA256: private_key is the 32-byte scalar, public_key is SEC1 uncompressed. ED25519: private_key is the 32-byte seed, public_key is 32 bytes.",
+    "ECDSA_P256_SHA256": {
+      "private_key": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "public_key": "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354"
+    },
+    "ED25519": {
+      "private_key": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "public_key": "cd14b37f956e953194ff7fb73b3d81dcc561d61a7538094b7c3e1a643ee5f3aa"
+    }
+  },
+  "signatures": {
+    "about": "Each signature is over the 32 bytes of sha256. ECDSA_P256_SHA256: ECDSA with that hash as the digest, which is ECDSA-with-SHA-256 over signed_bytes; DER-encoded, made with RFC 6979 nonces and s in the lower half. A signer that uses random nonces, as the Secure Enclave does, will not reproduce these bytes: check that the given signature verifies and that your own does. ED25519: the 64-byte signature of the 32-byte hash as the message; reproducible."
+  },
+  "vectors": [
+    {
+      "name": "answer_allow",
+      "kind": "answer",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "subject_seq": 15,
+        "allow": true,
+        "note": "",
+        "device_id": "test-device",
+        "nonce": "000102030405060708090a0b0c0d0e0f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f616e73776572000000001372756e5f313739363531353230303030305f30000000000000000f01000000000000000b746573742d64657669636500000010000102030405060708090a0b0c0d0e0f",
+      "sha256": "023b0a6f63667439809061fb7477d9be7d11fdb9652abe8ad33b9bbb0563d710",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100e314a00c9fcbab5398feed384261680d448c0187cb9882a4b8bea74cc337a230022075e2739331801a9f0d2ee192ab73cea3863e81e5075be8c5debfd5627eff810e",
+        "ED25519": "2b1f939522df0b5f6b0e7dd1f23b0a741e4eb9bbe4a8a0ba3d2fc493f9b879a73805098f2f4123b3068b0824914c9ddb6c2bd5b4d60a6608f8b9c25ddfb2050a"
+      }
+    },
+    {
+      "name": "answer_deny_with_note",
+      "kind": "answer",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "subject_seq": 4294967311,
+        "allow": false,
+        "note": "Not on main. Déjà vu ✓",
+        "device_id": "test-device",
+        "nonce": "101112131415161718191a1b1c1d1e1f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f616e73776572000000001372756e5f313739363531353230303030305f30000000010000000f000000001a4e6f74206f6e206d61696e2e2044c3a96ac3a020767520e29c930000000b746573742d64657669636500000010101112131415161718191a1b1c1d1e1f",
+      "sha256": "7541710c0a6b48e0f1425c0a69da282f1db3477755a73fafe33fd368915b94b1",
+      "signatures": {
+        "ECDSA_P256_SHA256": "30440220288b2eef0e5093424f68510d21bb39df9c5f99e9d1673e9f565a9f427c74ec58022067c8104f60cbda4aa7a7f387e9a0199efc1442f2490b6349ea85da546296c8f5",
+        "ED25519": "fbc8dadb7c16b7f3d76dd6fe6e67935338335f16bb4aa685304a30a72c850cba64b7c8232d57ea9825fb678a5735f4182aece6922be8afe8324aee9c3cbf5c05"
+      }
+    },
+    {
+      "name": "halt",
+      "kind": "halt",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "reason": "wrong branch",
+        "device_id": "test-device",
+        "issued_at_unix": 1796515200,
+        "nonce": "202122232425262728292a2b2c2d2e2f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f68616c74000000001372756e5f313739363531353230303030305f300000000c77726f6e67206272616e63680000000b746573742d646576696365000000006b14a58000000010202122232425262728292a2b2c2d2e2f",
+      "sha256": "81067c44b6f13e765156888d50e979e408c6c03df20663d8bdcdae724867ec23",
+      "signatures": {
+        "ECDSA_P256_SHA256": "304402204566b4f26e7e4176a19e3e849c987db3ac4b2021204135dd128cfd50fdff1940022034c3c6c421ddf3e50a8049391f7eee30ceeafe518cd80697af64972df592be79",
+        "ED25519": "c7b0e4ff40d91744146030f79028a5fc6d1318475b468dc74e88399260063ccba8223936da1280c10e5a1fd5d6d958c19d81c944cda5e634e16ae752a179020d"
+      }
+    },
+    {
+      "name": "halt_negative_time_empty_reason",
+      "kind": "halt",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "reason": "",
+        "device_id": "test-device",
+        "issued_at_unix": -1,
+        "nonce": "303132333435363738393a3b3c3d3e3f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f68616c74000000001372756e5f313739363531353230303030305f30000000000000000b746573742d646576696365ffffffffffffffff00000010303132333435363738393a3b3c3d3e3f",
+      "sha256": "c24719078571b9d9cfbfd0ffeecb144839019adce1e1d1a29a8a2f18b13590b6",
+      "signatures": {
+        "ECDSA_P256_SHA256": "304402207b4aec3189bcf3abc1cd6a550678fb3253df5f9c13498150d0058d8b4150746702206c50d9cfa7934671e6c7a08f433b7f469ddaee29b92bf17535cfd063eb0772fa",
+        "ED25519": "0526ab136c10b4342f4759cd64c3909126bc7b9bfc69630866cf62dab22bbb59d8fea457102c51cf1874f748854e66626b990f608d1c114c78a72038729cfc04"
+      }
+    },
+    {
+      "name": "resume",
+      "kind": "resume",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "device_id": "test-device",
+        "issued_at_unix": 1796515260,
+        "nonce": "404142434445464748494a4b4c4d4e4f",
+        "answer_signature": null
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f726573756d65000000001372756e5f313739363531353230303030305f300000000b746573742d646576696365000000006b14a5bc00000010404142434445464748494a4b4c4d4e4f00",
+      "sha256": "eec3f132068d070fda7de9863b1b715de52211ec3cda8ce7bba22455971049fc",
+      "signatures": {
+        "ECDSA_P256_SHA256": "30450221008ada92e7386cfc507b0674bd167caac55be95c12b4516e24c66bf0eb08a1910e0220214cddc6496cbd5c5162d1748b264ed189be0d03194a00d968d726939da6408c",
+        "ED25519": "17fb7fc1085bb634055a37c9b236489d1b6ac75d660b5c44320f0dea919768a9a32f0781320190d842f3e094cad5d39e0ad45cc7a606076458b7bd4805768e01"
+      }
+    },
+    {
+      "name": "resume_with_answer_ecdsa_p256_sha256",
+      "kind": "resume",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "device_id": "test-device",
+        "issued_at_unix": 1796515260,
+        "nonce": "505152535455565758595a5b5c5d5e5f",
+        "answer_signature": "3045022100e314a00c9fcbab5398feed384261680d448c0187cb9882a4b8bea74cc337a230022075e2739331801a9f0d2ee192ab73cea3863e81e5075be8c5debfd5627eff810e"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f726573756d65000000001372756e5f313739363531353230303030305f300000000b746573742d646576696365000000006b14a5bc00000010505152535455565758595a5b5c5d5e5f01000000473045022100e314a00c9fcbab5398feed384261680d448c0187cb9882a4b8bea74cc337a230022075e2739331801a9f0d2ee192ab73cea3863e81e5075be8c5debfd5627eff810e",
+      "sha256": "f98b0866f9064109061394cab05d3e85a08a8b5f03d81551a88aa0c87d359071",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100f0dafd840570f6f683cc813a00584a267802061ee433061e90f5a7ff04bdb8de02201ce4dcd872de9aae8400ffdaa3c030018279d03793a67c4e20d8041419b17b27",
+        "ED25519": "68f4f7377c19f29936dc7556ce9e3df4100fc011b9a3b746eb4ecdfebd2f177750ba6fb4f431feb1f9df4c3e0e158dea5f7ea3085f1e03cc7db7ecad25fb3409"
+      }
+    },
+    {
+      "name": "resume_with_answer_ed25519",
+      "kind": "resume",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "device_id": "test-device",
+        "issued_at_unix": 1796515260,
+        "nonce": "606162636465666768696a6b6c6d6e6f",
+        "answer_signature": "2b1f939522df0b5f6b0e7dd1f23b0a741e4eb9bbe4a8a0ba3d2fc493f9b879a73805098f2f4123b3068b0824914c9ddb6c2bd5b4d60a6608f8b9c25ddfb2050a"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f726573756d65000000001372756e5f313739363531353230303030305f300000000b746573742d646576696365000000006b14a5bc00000010606162636465666768696a6b6c6d6e6f01000000402b1f939522df0b5f6b0e7dd1f23b0a741e4eb9bbe4a8a0ba3d2fc493f9b879a73805098f2f4123b3068b0824914c9ddb6c2bd5b4d60a6608f8b9c25ddfb2050a",
+      "sha256": "b9abeea4b71f6650f75f724666d36e4d2ee6d4e2cd4544b2ec3ace672dad4d71",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100ba16fb4c5de53b2ea0532ab96a1cd96a1d0d3e098d9bbe4b54c27df2bb2898ab02201dc99213e1fead42cbdb50e91b20f21327d3c1d917ade573af85b4ee65462ca5",
+        "ED25519": "bcf528863c186a0af35e785398ccb6048978ce896b3692be33f982d54dc9899f848bcc0d0b9890d90244c6f379305b2c49fbdbcd13226982826b12bd7c551805"
+      }
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+[package]
+name = "tether-link"
+description = "The bridge between Tether and a phone: the two protocols a phone app and its relay speak, and, from v0.7, the view of a trace it is served."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+prost = { workspace = true }
+
+[build-dependencies]
+prost-build = "0.14"
+# A protoc binary shipped as a crate, so the build needs no system install.
+protoc-bin-vendored = "3"
+
+# No binary yet: `tether-link serve` comes with the connected half.
+[package.metadata.dist]
+dist = false
+
+[lints]
+workspace = true

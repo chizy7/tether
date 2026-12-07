@@ -109,6 +109,7 @@ touched:
 | --- | --- |
 | The Docker sandbox | `just docker` (needs Docker running) |
 | `proto/tether.proto` | `just proto` and commit the result |
+| `proto/remote.proto` or `proto/relay.proto` | Change its block in `docs/REMOTE.md` in the same PR, then `just remote-proto`. These are what a phone app is built against: additive changes only within a version of the package |
 | The Python SDK, or any Python example | `pip install -e "sdks/python[dev]"` once, then `just python`: `ruff check .`, `ruff format --check .` and `python -m pytest sdks/python` |
 | The TypeScript SDK | `npm ci` in `sdks/typescript` once, then `just typescript`: `npm run lint` and `npm test` there |
 | `tether-types` | Update `docs/TRACE_FORMAT.md` and a test in `crates/tether-types/tests/` in the same PR |

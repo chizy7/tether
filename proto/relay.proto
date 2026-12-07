@@ -1,0 +1,124 @@
+syntax = "proto3";
+
+package tether.relay.v1;
+
+// Phone <-> relay and link <-> relay, over one WebSocket each. The relay
+// routes Envelopes between a paired phone and link, sends APNs pushes to a
+// phone that is offline, and brokers pairing. It never sees a remote.Frame.
+// Protocol version 0.1.0.
+
+message ClientFrame {
+  uint64 id = 1;
+  oneof kind {
+    RelayHello hello = 2;
+    CreateOffer create_offer = 3;     // link: start a pairing
+    JoinOffer join_offer = 4;         // phone: scanned a QR
+    AcceptPair accept_pair = 5;       // link: the typed code matched
+    RegisterPush register_push = 6;   // phone
+    Envelope envelope = 7;            // either: ciphertext for the peer
+    Notify notify = 8;                // link: push to a phone that is offline
+    LiveActivity live_activity = 9;   // link: plaintext allowlisted state
+    Unpair unpair = 10;               // either
+  }
+}
+
+message RelayFrame {
+  uint64 id = 1;                      // echoes a ClientFrame id, or 0
+  oneof kind {
+    RelayError error = 2;
+    RelayHelloAck hello_ack = 3;
+    Offer offer = 4;
+    PairStarted pair_started = 5;     // to both: the other side joined; run the Noise handshake over Envelopes
+    Paired paired = 6;                // to both: routing is on
+    Envelope envelope = 7;
+    PeerState peer = 8;               // the paired peer went online or offline
+    Empty empty = 9;
+  }
+}
+
+message Empty {}
+
+message RelayError {
+  enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; }
+  Code code = 1;
+  string message = 2;
+}
+
+enum DeviceKind { DEVICE_KIND_UNKNOWN = 0; PHONE = 1; LINK = 2; }
+
+message RelayHello {
+  string protocol_version = 1;
+  DeviceKind kind = 2;
+  string device_id = 3;
+  string token = 4;                   // phone: account bearer; link: the link token from Paired, empty before first pairing
+}
+
+message RelayHelloAck {
+  string protocol_version = 1;
+  repeated PeerState peers = 2;       // every paired peer and whether it is online
+}
+
+message CreateOffer { string host_name = 1; }
+
+message Offer {
+  string offer_token = 1;             // goes into remote.PairOffer; single use, 10 minutes
+  string relay_url = 2;
+}
+
+message JoinOffer { string offer_token = 1; }
+
+message PairStarted { string peer_device_id = 1; }
+
+message AcceptPair { string peer_device_id = 1; }   // the link, after the typed code matched
+
+message Paired {
+  string peer_device_id = 1;
+  string link_token = 2;              // only to the link, only on its first pairing
+}
+
+message Unpair { string peer_device_id = 1; }
+
+message PeerState { string device_id = 1; bool online = 2; }
+
+// Routed only between paired peers. `ciphertext` is a remote.Frame in the
+// Noise transport. The relay drops it if the peer is offline and answers
+// PEER_OFFLINE; the link then decides whether to Notify.
+message Envelope {
+  string to_device = 1;
+  bytes ciphertext = 2;
+}
+
+message RegisterPush {
+  string apns_token = 1;              // alert pushes, decrypted by the notification extension
+  string apns_environment = 2;        // development | production
+  string live_activity_push_token = 3;  // per activity, empty to clear
+  bool live_activity_opt_in = 4;      // the phone's setting; the relay refuses LiveActivity when false
+}
+
+// A push to an offline phone. The relay builds the APNs request; the
+// payload it carries is `sealed`, which only the phone can open.
+message Notify {
+  string to_device = 1;
+  PushKind kind = 2;                  // the only plaintext: lets APNs set interruption level and collapse id
+  string collapse_key = 3;            // run_id for RUN_STATE and BUDGET; run_id+seq for ASK
+  bytes sealed = 4;                   // remote.SealedPush, HPKE to device_push_pubkey
+}
+
+enum PushKind { PUSH_KIND_UNKNOWN = 0; ASK = 1; RUN_STATE = 2; BUDGET = 3; WAKE = 4; }
+
+// Plaintext by necessity: APNs hands this to the system, so the relay and
+// Apple see it. The fields are the whole allowlist; adding one is a proto
+// change reviewed as such. No names, titles, paths, commands or prompts.
+// The phone maps run_ref to a run name locally.
+message LiveActivity {
+  string to_device = 1;
+  string activity_token = 2;
+  string run_ref = 3;                 // an opaque per-device alias, never the run_id
+  uint32 state = 4;                   // remote.RunStateKind as a number
+  uint32 steps = 5;
+  int64 usd_used_micros = 6;
+  int64 usd_limit_micros = 7;
+  uint32 pending_asks = 8;
+  uint32 secs_to_usd_cap = 9;
+  bool ended = 10;
+}

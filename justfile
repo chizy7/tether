@@ -80,6 +80,12 @@ typescript-test:
 typescript-fmt:
     cd sdks/typescript && npm run format
 
+# The phone app's protocols: the .proto files are the text in docs/REMOTE.md, and the signature vectors hold. Needs `pip install cryptography`.
+remote-proto:
+    python3 scripts/check_proto_docs.py
+    python3 scripts/remote_vectors.py
+    cargo test -p tether-link
+
 # Regenerate the Python gRPC stubs after changing proto/tether.proto.
 proto:
     sh sdks/python/scripts/gen_proto.sh
