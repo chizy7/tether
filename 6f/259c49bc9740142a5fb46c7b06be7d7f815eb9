@@ -1,0 +1,43 @@
+crates/tetherd/tests/daemon.rs
+  s_830eda70c48de9::t_0253c959df71d9 902-908
+examples/pi/package.json
+  s_830eda70c48de9::t_5ab780cb70f7c4 13-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "6f259c49bc9740142a5fb46c7b06be7d7f815eb9",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:b0cee8ad192d5b0d12502178ee5ee777e9d9c198ed7b03c5081978f4cb005920",
+      "stats": {
+        "total_additions": 10,
+        "total_deletions": 1,
+        "accepted_lines": 10,
+        "overriden_lines": 0,
+        "files": {
+          "crates/tetherd/tests/daemon.rs": {
+            "total_additions": 7,
+            "total_deletions": 1,
+            "accepted_lines": 7,
+            "overriden_lines": 0
+          },
+          "examples/pi/package.json": {
+            "total_additions": 3,
+            "total_deletions": 0,
+            "accepted_lines": 3,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"6f259c49bc9740142a5fb46c7b06be7d7f815eb9","tree":"c09d5846b31c6745cf51170a542226f6ac4367cb","files":{"crates/tetherd/tests/daemon.rs":"63f0d656b815a48f987d67b0acd56a44892d47be","examples/pi/package.json":"7585d6d1fcc7015f3697fb97652cbe8fc4cc957e"},"digest":"e8c1eaadc48cac0774905111e935e95175159bf01198ad23eb28c0c3a2d32033"}
+}
