@@ -1,0 +1,155 @@
+.gitignore
+  s_830eda70c48de9::t_70663b53a18a73 21-25
+CHANGELOG.md
+  s_830eda70c48de9::t_b567252d8c929e 9
+crates/tether-link/Cargo.toml
+  s_830eda70c48de9::t_b4f5ed27a9756c 12-19
+  s_830eda70c48de9::t_b594fd185c4dd8 20-21
+crates/tether-link/src/blast.rs
+  s_830eda70c48de9::t_bd642a47e8cb1b 1-91,96-102,116-119,125-158
+  s_830eda70c48de9::t_656d42cb96672c 92-95,103-115,120-124
+crates/tether-link/src/classify.rs
+  s_830eda70c48de9::t_48bef2f570cd7c 1-149
+crates/tether-link/src/lib.rs
+  s_830eda70c48de9::t_b4f5ed27a9756c 7-26
+crates/tether-link/src/signing.rs
+  s_830eda70c48de9::t_f18b31c0dda05f 1-267
+crates/tether-link/src/summarize.rs
+  s_830eda70c48de9::t_1567fa7972a109 1-18,21-221,229-428,431-700,704-720
+  s_830eda70c48de9::t_656d42cb96672c 19-20,222-228,429-430,701-703
+crates/tether-link/tests/fixtures/README.md
+  s_830eda70c48de9::t_70663b53a18a73 1-20,22-25
+  s_830eda70c48de9::t_60fe8fdb053e3c 21
+crates/tether-link/tests/summaries.rs
+  s_830eda70c48de9::t_c7c19707567e79 1-63,69-92,99-110,122-123,132-136,141-164,169-184,189-191,196-202,211-223,230,235,239-241,246-280,291-295,304-306,315-324,329-339,344-350,359-382,389-408,411-423,442-445,454-467,474-487,516-521,526-540,561-566,571-575,582-604,609-625,631-641,654-656,661-662,669-670,685-692,698-723,729-734,738-740,745,749-756,775-784,789-803,808-818
+  s_830eda70c48de9::t_656d42cb96672c 64-68,93-98,111-121,124-131,137-140,165-168,185-188,192-195,203-210,224-229,231-234,236-238,242-245,281-290,296-303,307-314,325-328,340-343,351-358,383-388,409-410,424-441,446-453,468-473,488-515,522-525,541-560,567-570,576-581,605-608,626-630,642-653,657-660,663-668,671-684,693-697,724-728,735-737,741-744,746-748,757-774,785-788,804-807
+crates/tether-link/tests/vectors.rs
+  s_830eda70c48de9::t_b191423353af29 1-26,28-115,120-122,128-154,161-269,274-309,314-319,324-340,343-346
+  s_830eda70c48de9::t_1f4f3bc2d54c2c 27
+  s_830eda70c48de9::t_656d42cb96672c 116-119,123-127,155-160,270-273,320-323
+  s_830eda70c48de9::t_c7c19707567e79 310-313
+  s_830eda70c48de9::t_99b4b58876c2de 341-342
+docs/PLAN.md
+  s_830eda70c48de9::t_b567252d8c929e 88
+docs/REMOTE.md
+  s_830eda70c48de9::t_b567252d8c929e 728-730,735-750,753,755-769
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "ca3127ed32e793387e1dfa1b9badba98a029db70",
+  "branch": "link-pure",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:cc7593a3511429595254e5f5b5600e378451f13c0ce627c4dba07b5c2fa88278",
+      "total_additions": 2662,
+      "total_deletions": 124,
+      "accepted_lines": 2555,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:cc7593a3511429595254e5f5b5600e378451f13c0ce627c4dba07b5c2fa88278",
+      "stats": {
+        "total_additions": 2662,
+        "total_deletions": 124,
+        "accepted_lines": 2555,
+        "overriden_lines": 0,
+        "files": {
+          ".gitignore": {
+            "total_additions": 5,
+            "total_deletions": 0,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/Cargo.toml": {
+            "total_additions": 12,
+            "total_deletions": 2,
+            "accepted_lines": 10,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/blast.rs": {
+            "total_additions": 163,
+            "total_deletions": 5,
+            "accepted_lines": 158,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/classify.rs": {
+            "total_additions": 149,
+            "total_deletions": 0,
+            "accepted_lines": 149,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/lib.rs": {
+            "total_additions": 20,
+            "total_deletions": 5,
+            "accepted_lines": 20,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/signing.rs": {
+            "total_additions": 268,
+            "total_deletions": 1,
+            "accepted_lines": 267,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/summarize.rs": {
+            "total_additions": 728,
+            "total_deletions": 8,
+            "accepted_lines": 720,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/fixtures/README.md": {
+            "total_additions": 26,
+            "total_deletions": 1,
+            "accepted_lines": 25,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/summaries.rs": {
+            "total_additions": 898,
+            "total_deletions": 80,
+            "accepted_lines": 818,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/vectors.rs": {
+            "total_additions": 356,
+            "total_deletions": 10,
+            "accepted_lines": 346,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 35,
+            "total_deletions": 11,
+            "accepted_lines": 35,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"ca3127ed32e793387e1dfa1b9badba98a029db70","tree":"66a36524fd0117ccb4f17cdda932733944ce5c29","files":{".gitignore":"f255a8361bdff4838d3c8717a18d6d52243c79a4","CHANGELOG.md":"9237a1b8d8219bacb3f7355167a374ff321a41e3","crates/tether-link/Cargo.toml":"423b34a19ed8b723e340788c4498a2a9bbc4b676","crates/tether-link/src/blast.rs":"e16dd7390c707e30fa0e8756512098281b899b0d","crates/tether-link/src/classify.rs":"61775230755a8c8db7e7b3b8467ee3350b8fef2d","crates/tether-link/src/lib.rs":"2d5aab2fb8e665baa621f22346207a4676def0e4","crates/tether-link/src/signing.rs":"785bd844879751e163b8fc51c4f6b22e9038bd65","crates/tether-link/src/summarize.rs":"78bc8c6b4e57a7f6839f3d908e25752c0d6d6846","crates/tether-link/tests/fixtures/README.md":"2191359b8bcb57fdde773bdefbb7261105908c3c","crates/tether-link/tests/summaries.rs":"cdebc5f3ac2701d38d11940ced8e4065046b053a","crates/tether-link/tests/vectors.rs":"1869cd2ac88679a6a1040eaaad729e61fa6cd206","docs/PLAN.md":"7abeea09979d122f0fe4f5f1de9e655b8719c906","docs/REMOTE.md":"b68f7b218f830a2e39f20dcd809ff7826cee1fee"},"digest":"e72abb7a8cd018087c51b333a7536db85bd6756ec66ffdf3e85be1a3f585b2c8"}
+}
