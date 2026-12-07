@@ -51,6 +51,8 @@ fn the_relay_carries_a_frame_as_bytes_it_cannot_read() {
         kind: Some(relay::client_frame::Kind::Envelope(relay::Envelope {
             to_device: "test-device".into(),
             ciphertext: vec![0xde, 0xad, 0xbe, 0xef],
+            // Set by the relay on delivery, not by the sender.
+            from_device: String::new(),
         })),
     };
 

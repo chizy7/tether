@@ -247,11 +247,11 @@ def build():
         )
     return {
         "about": (
-            "Test vectors for SignedBytes in proto/remote.proto 0.2.0, written by "
+            "Test vectors for SignedBytes in proto/remote.proto 0.2.1, written by "
             "scripts/remote_vectors.py. The specification is docs/REMOTE.md, "
             "'Signed bytes'. Every value that is bytes is lowercase hex."
         ),
-        "protocol_version": "0.2.0",
+        "protocol_version": "0.2.1",
         "prefix": PREFIX.decode(),
         "encoding": {
             "string": "4-byte big-endian length, then UTF-8",

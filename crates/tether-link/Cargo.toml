@@ -19,6 +19,32 @@ thiserror = { workspace = true }
 sha2 = "0.11"
 p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
 ed25519-dalek = { version = "3", default-features = false }
+# The connected half. The daemon's own client and proto, so the link and
+# the daemon cannot disagree about either.
+tetherd = { path = "../tetherd", default-features = false }
+# To read an ask's timeout out of the policy a run recorded.
+tether-policy = { workspace = true }
+tokio = { workspace = true }
+tonic = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+getrandom = "0.4"
+base64 = "0.23"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# Phone to link, end to end: Noise_XX_25519_ChaChaPoly_SHA256.
+snow = "0.10"
+# A push the notification extension opens with no session: RFC 9180.
+hpke = { version = "0.15", default-features = false, features = ["getrandom", "alloc", "x25519", "chacha", "hkdfsha2"] }
+# The one outbound connection, to the relay.
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+# The pairing code a phone scans, drawn in the terminal.
+qrcode = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
 
 [build-dependencies]
 prost-build = "0.14"

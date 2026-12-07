@@ -5,7 +5,7 @@ package tether.relay.v1;
 // Phone <-> relay and link <-> relay, over one WebSocket each. The relay
 // routes Envelopes between a paired phone and link, sends APNs pushes to a
 // phone that is offline, and brokers pairing. It never sees a remote.Frame.
-// Protocol version 0.1.0.
+// Protocol version 0.1.1.
 
 message ClientFrame {
   uint64 id = 1;
@@ -80,12 +80,14 @@ message Unpair { string peer_device_id = 1; }
 
 message PeerState { string device_id = 1; bool online = 2; }
 
-// Routed only between paired peers. `ciphertext` is a remote.Frame in the
-// Noise transport. The relay drops it if the peer is offline and answers
-// PEER_OFFLINE; the link then decides whether to Notify.
+// Routed only between paired peers, and between the two sides of a pairing
+// from PairStarted on. `ciphertext` is a remote.Packet. The relay drops it
+// if the peer is offline and answers PEER_OFFLINE; the link then decides
+// whether to Notify.
 message Envelope {
   string to_device = 1;
   bytes ciphertext = 2;
+  string from_device = 3;            // set by the relay on delivery to the sender's id; what a client puts here is ignored
 }
 
 message RegisterPush {

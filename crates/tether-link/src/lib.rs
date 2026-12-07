@@ -20,9 +20,17 @@
 //! written to it. They are hints for a person reading a small screen; the
 //! policy decided the call, and the trace is the record.
 
+pub mod asks;
 pub mod blast;
 mod classify;
+pub mod daemon;
+pub mod pair;
+pub mod push;
+pub mod relay_client;
+pub mod serve;
+pub mod session;
 pub mod signing;
+pub mod store;
 pub mod summarize;
 
 /// `proto/remote.proto`: what a phone and the link say to each other.
@@ -31,7 +39,7 @@ pub mod remote {
 
     /// The version of `remote.proto` this crate was built from, as sent in
     /// `Hello` and `HelloAck`.
-    pub const PROTOCOL_VERSION: &str = "0.2.0";
+    pub const PROTOCOL_VERSION: &str = "0.2.1";
 }
 
 /// `proto/relay.proto`: what a phone or the link says to the relay.
@@ -40,5 +48,5 @@ pub mod relay {
 
     /// The version of `relay.proto` this crate was built from, as sent in
     /// `RelayHello` and `RelayHelloAck`.
-    pub const PROTOCOL_VERSION: &str = "0.1.0";
+    pub const PROTOCOL_VERSION: &str = "0.1.1";
 }
