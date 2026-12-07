@@ -1,0 +1,90 @@
+.github/dependabot.yml
+  s_830eda70c48de9::t_f73e0783f36709 5
+.github/workflows/npm.yml
+  s_830eda70c48de9::t_f73e0783f36709 2
+.github/workflows/pypi.yml
+  s_830eda70c48de9::t_f73e0783f36709 2
+.github/workflows/v-release.yml
+  s_830eda70c48de9::t_e8be639ebded78 1-296
+dist-workspace.toml
+  s_830eda70c48de9::t_e8be639ebded78 10-14
+docs/RELEASING.md
+  s_830eda70c48de9::t_f73e0783f36709 5,79,83-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "aebd2e750ce9ecf8e7284a56fcbf0829a03f1b55",
+  "branch": "fix-audit-and-proto-tags",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:cd8becd0c71de5ac279a521f9804c37402a4934a1212b33b66911b066de72602",
+      "total_additions": 310,
+      "total_deletions": 5,
+      "accepted_lines": 309,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:cd8becd0c71de5ac279a521f9804c37402a4934a1212b33b66911b066de72602",
+      "stats": {
+        "total_additions": 310,
+        "total_deletions": 5,
+        "accepted_lines": 309,
+        "overriden_lines": 0,
+        "files": {
+          ".github/dependabot.yml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          ".github/workflows/npm.yml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          ".github/workflows/pypi.yml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          ".github/workflows/v-release.yml": {
+            "total_additions": 296,
+            "total_deletions": 0,
+            "accepted_lines": 296,
+            "overriden_lines": 0
+          },
+          "dist-workspace.toml": {
+            "total_additions": 5,
+            "total_deletions": 0,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "docs/RELEASING.md": {
+            "total_additions": 6,
+            "total_deletions": 2,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"aebd2e750ce9ecf8e7284a56fcbf0829a03f1b55","tree":"8ef223e98dc478973b85c7dbfa52e68a94eb8161","files":{".github/dependabot.yml":"11e778fd63b9a6d0e62bf3a6bf027af6ca813ec8",".github/workflows/npm.yml":"b99353859e9404cad6af11cd39f8ebf6e2daf2bf",".github/workflows/pypi.yml":"08eced92e444d4752e1bc3522811c63f93a296c8",".github/workflows/v-release.yml":"c9143ef7b44480d8294f3f084b38bfabd0b129bb","dist-workspace.toml":"03d230721ee2ff568fcc3b9053e79cc6adaa7739","docs/RELEASING.md":"54c4b750b0895c62e5206575605c8c70f2fcf808"},"digest":"752bf1d0e98a6ccfe87dcff460e691c9f3897c72a43a78b3dd7c0a11bd40679b"}
+}
