@@ -1,5 +1,5 @@
 # Publishes the TypeScript SDK (sdks/typescript, `tether-agents` on npm) when
-# a version tag is pushed: the same tag that release.yml builds the `tether`
+# a version tag is pushed: the same tag that v-release.yml builds the `tether`
 # binary for and pypi.yml publishes the Python SDK for.
 #
 # Publishing uses npm trusted publishing, so there is no token to store. The

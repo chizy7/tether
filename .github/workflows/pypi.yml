@@ -1,5 +1,5 @@
 # Publishes the Python SDK (sdks/python, `tether-agents` on PyPI) when a version
-# tag is pushed: the same tag that release.yml builds the `tether` binary for.
+# tag is pushed: the same tag that v-release.yml builds the `tether` binary for.
 #
 # Publishing uses PyPI trusted publishing, so there is no token to store. The
 # PyPI project must name this repository, this workflow file (pypi.yml) and
