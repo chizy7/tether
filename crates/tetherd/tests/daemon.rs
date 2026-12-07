@@ -899,7 +899,13 @@ async fn list_runs_has_the_runs_held_and_the_traces_left_by_a_daemon_before() {
     assert_eq!(finished.steps, 1);
     let lines = types(&done.trace_path).len() as u64;
     assert_eq!(finished.last_seq, lines - 1);
-    assert!(finished.started_at <= finished.updated_at);
+    // As times, not as text: a trace writes `.33Z` for 330 ms, and that
+    // sorts after `.331Z`.
+    let time = |text: &str| {
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|e| panic!("{text}: {e}"))
+    };
+    assert!(time(&finished.started_at) <= time(&finished.updated_at));
     let budget = finished.budget.expect("a budget");
     assert_eq!(budget.tool_calls_used, 1, "{budget:?}");
     assert_eq!(budget.tool_calls_limit, None);
