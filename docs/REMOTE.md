@@ -725,24 +725,48 @@ tells the person what the relay and Apple can see when they turn it on.
 How a step summary is derived:
 
 - Step boundaries are the trace's `step` field; `first_seq` and `last_seq`
-  fall out.
+  fall out. Step 0, the run starting, is no turn and has no summary. A
+  resumed run is summarized as it finally went: the stretch a resume
+  abandoned is left out, so the step done again appears once.
 - `kind`: no tool calls, `REASONING`; sandbox `read_file` or `list_dir`,
   `READ`; `write_file`, `EDIT`; `exec`, `RUN`; an external server's tool,
   `TOOL` unless its name matches `read_*`, `list_*`, `get_*` (read),
   `write_*`, `edit_*`, `create_*`, `delete_*` (edit), `exec*`, `run_*`,
-  `bash` (run). Several kinds in one step: the heaviest wins (run over edit
-  over read) and the rest go in `also`. A `policy.ask` adds `ASK`; the step
-  on which `run.state` became halted adds `HALT`.
-- `title`: for tools, the verb and the first path or `argv[0]` plus one
-  argument (`Edit src/main.rs`, `Run cargo test`); for reasoning, the
-  reply's first text line cut at 80 characters.
+  `bash` (run). The match is on the tool's own name without the server in
+  front, ignores case, and takes the verb alone too, so an agent's `Write`
+  is an edit and its `Bash` a run. Several kinds in one step: the heaviest
+  wins (run over edit over `TOOL` over read) and the rest go in `also`. A
+  `policy.ask` adds `ASK`; the step on which `run.state` became halted adds
+  `HALT`. A step with nothing but the halt is `HALT` itself.
+- `title`: for tools, the verb and the first path (`path` or `file_path`)
+  or `argv[0]` plus one argument (`Edit src/main.rs`, `Run cargo test`); a
+  `command` string is read by its first two words, and a path over 40
+  characters is shown by its last two parts. For reasoning, the reply's
+  first text line. Cut at 80 characters.
+- `detail`: why the step was refused (`Denied: <reason>`) or halted
+  (`Halted: <reason>`) if it was; otherwise, for a step with tool calls,
+  the reply's first text line; otherwise empty.
+- `denied`: the rules' denies on the step and each ask a person answered
+  no.
 - `cost_usd_micros`: this step's last `budget.tick` minus the previous
   step's; `cumulative` is the tick. Tokens likewise. `usd_per_minute_micros`
-  over the last five steps.
+  is what the last five steps cost over the time they took.
 - `markers`: `ASKED` and `DENIED` from policy events; `COST_SPIKE` when a
-  step costs more than three times the running mean; `CHECKPOINT` from
-  `checkpoint` events; `DIVERGED` only on a replay with a recorded
-  divergence. All `derived = true`.
+  step costs more than three times the mean of the steps before it;
+  `CHECKPOINT` from `checkpoint` events; `DIVERGED` only on a replay with a
+  recorded divergence, which the trace does not hold and the caller
+  supplies. All `derived = true`.
+- `ToolCallView.args_blob`: the trace keeps a call's arguments in the event
+  whatever their size, so over the inline cap this is the hash of their
+  JSON, which the link serves from the event.
+
+How a blast radius is derived, from the same reading of the call: `touches`
+is its path and, for a run, the command's arguments that are not flags, at
+most eight; `where` is `sandbox` or the server's name, outside the sandbox;
+`reversible` is `YES` for a read, `VIA_SNAPSHOT` for an edit or a run in a
+sandbox that can snapshot, `NO` for any other edit or run, and unknown for a
+tool it cannot classify. A snapshot does not cover a tool outside the
+sandbox.
 
 What the link refuses to do, by construction: it has no request that edits
 policy and no path from a phone message to a command line.

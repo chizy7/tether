@@ -1,0 +1,1 @@
+{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01HwQJGtVF9cDdJpEuBRUWvf","name":"write_file","arguments":{"content":"hello from the sandbox","path":"hello.txt"}}]}

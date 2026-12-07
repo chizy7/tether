@@ -18,4 +18,9 @@ dist/
 # read them. See crates/tether-trace/tests/compat.rs.
 !crates/tether-trace/tests/fixtures/*.jsonl
 !crates/tether-trace/tests/fixtures/*.blobs/
+
+# Traces of three examples, which the phone's summaries are tested against.
+# See crates/tether-link/tests/fixtures/README.md.
+!crates/tether-link/tests/fixtures/*.jsonl
+!crates/tether-link/tests/fixtures/*.blobs/
 examples/*/.tether-mcp/

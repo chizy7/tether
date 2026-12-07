@@ -9,6 +9,16 @@ rust-version.workspace = true
 
 [dependencies]
 prost = { workspace = true }
+tether-types = { workspace = true }
+# For a resumed run as it finally went, and the inline cap.
+tether-trace = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+thiserror = { workspace = true }
+# What a paired device signs with: the Secure Enclave's P-256, or Ed25519.
+sha2 = "0.11"
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }
+ed25519-dalek = { version = "3", default-features = false }
 
 [build-dependencies]
 prost-build = "0.14"
