@@ -8,13 +8,14 @@ on:
   push:
     branches: [master]
   pull_request:
-    # crates/tether-cli is where every command's --help is written, so a
-    # change there can make docs/cli.md stale.
+    # crates/tether-cli and tether-link's main.rs are where every command's
+    # --help is written, so a change there can make docs/cli.md stale.
     paths:
       - "docs/**"
       - "book.toml"
       - "scripts/cli_docs.py"
       - "crates/tether-cli/**"
+      - "crates/tether-link/src/main.rs"
       - ".github/workflows/docs.yml"
 
 permissions:
@@ -34,8 +35,8 @@ jobs:
       # The toolchain rust-toolchain.toml names.
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p tether-cli
-      - run: python3 scripts/cli_docs.py target/debug/tether
+      - run: cargo build -p tether-cli -p tether-link
+      - run: python3 scripts/cli_docs.py target/debug/tether target/debug/tether-link
       - name: Command reference is current
         run: git diff --exit-code -- docs/cli.md
       - uses: taiki-e/install-action@v2

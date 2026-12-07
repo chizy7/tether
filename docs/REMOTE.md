@@ -4,7 +4,11 @@ Design for `tether-link`, `proto/remote.proto` and `proto/relay.proto`. This
 is the exact text v0.7 implements; the proto files are created from the
 blocks below, and a difference between this page and a `.proto` file is a
 bug in one of them. Status: agreed 2026-12-05, with the decisions recorded
-at the end.
+at the end. The daemon's side, both protocols and `tether-link` are in the
+tree and tested end to end against the relay stub and a stand-in phone
+(PRs 1 to 5 of the v0.7 checklist). The hosted relay and the app are not
+released. The guide for a person using it is
+[Watching a run from your phone](remote-phone.md).
 
 The phone app (`tether-apps`, closed, separate repo) talks to Tether through
 four hops:
