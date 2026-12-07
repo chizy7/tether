@@ -10,5 +10,8 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
   }
 }
