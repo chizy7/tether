@@ -1,0 +1,58 @@
+.github/workflows/ci.yml
+  s_830eda70c48de9::t_86d9ff90ab5b23 43-44
+  s_830eda70c48de9::t_f31642a7b5afb6 55
+CHANGELOG.md
+  s_830eda70c48de9::t_f31642a7b5afb6 9
+  s_830eda70c48de9::t_c61f097297e7eb 10-11
+crates/tether-link/src/session.rs
+  s_830eda70c48de9::t_55803f412d048c 110-126
+crates/tether-link/tests/session_vectors.rs
+  s_830eda70c48de9::t_2d64e383507bee 1-16,19-249,253-329,334-350,355-399,404-469,472-473,476-477
+  s_830eda70c48de9::t_d7247aa53e76c9 17-18,250-252,330-333,351-354,400-403,470-471,474-475
+docs/REMOTE.md
+  s_830eda70c48de9::t_c61f097297e7eb 7-11
+  s_830eda70c48de9::t_f31642a7b5afb6 571-582,789-790
+proto/remote-session-vectors.json
+  s_830eda70c48de9::t_9290a126d26c46 1-227
+scripts/remote_session_vectors.py
+  s_830eda70c48de9::t_969e63a13000a2 1-300,302-477,479-607
+  s_830eda70c48de9::t_9290a126d26c46 301,478
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "3423868d28c8a8f2c457a288eeae46680cd14e19",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:39edfdebf81df75b6d640fe5b1b0bd04e20f34c7519d06a18b0e10ecee60bb04",
+      "stats": {
+        "total_additions": 19,
+        "total_deletions": 9,
+        "accepted_lines": 19,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 19,
+            "total_deletions": 9,
+            "accepted_lines": 19,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"3423868d28c8a8f2c457a288eeae46680cd14e19","tree":"75aecd0fe87f157588ed0e15d429efaec8ad1415","files":{".github/workflows/ci.yml":"6df53228728ec527fd3dc8e55cfe4d43a74ca46a","CHANGELOG.md":"ec65546c2147f87e7b933c2432cb01e7af90c720","crates/tether-link/src/session.rs":"edbe9c1a3f3dc15faea221990b7879c2b17f2248","crates/tether-link/tests/session_vectors.rs":"7ab9d53c007f99aa0b4240ca32670bde031e115a","docs/REMOTE.md":"438d18a2812fb60d6f7dc8d91879b05f2fd8247b","proto/remote-session-vectors.json":"cafd5ce17c6e7691e4d7a833e99c85e6b3b25e12","scripts/remote_session_vectors.py":"a2939e531fde96925af9036c8cc4866e3cef877c"},"digest":"f18c38aad1a355e13d4a8c6784fb2880f5ea9803608e0e1a702d8f6be5ebc49b"}
+}
