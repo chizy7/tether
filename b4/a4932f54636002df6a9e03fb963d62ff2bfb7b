@@ -1,0 +1,9 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "b4a4932f54636002df6a9e03fb963d62ff2bfb7b",
+  "branch": "wss-check",
+  "prompts": {},
+  "integrity": {"v":1,"commit":"b4a4932f54636002df6a9e03fb963d62ff2bfb7b","tree":"ed74bd7492705737c8adc00f0bf543ebfd576b8c","files":{},"digest":"84a4b89aea84b365aeb865ae4b9980c7f300b47a88adaca21dbc8f1ca0bfda2f"}
+}
