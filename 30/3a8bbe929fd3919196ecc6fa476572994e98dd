@@ -1,0 +1,59 @@
+.github/workflows/docs.yml
+  s_830eda70c48de9::t_b5a35f00760086 11-12,18,38-39
+CHANGELOG.md
+  s_830eda70c48de9::t_c61f097297e7eb 9
+docs/PLAN.md
+  s_830eda70c48de9::t_97c233df05c26b 91
+docs/REMOTE.md
+  s_830eda70c48de9::t_c61f097297e7eb 7-11
+docs/SUMMARY.md
+  s_830eda70c48de9::t_c61f097297e7eb 10
+docs/cli.md
+  s_830eda70c48de9::t_b5a35f00760086 3,313-397
+docs/remote-phone.md
+  s_830eda70c48de9::t_19e81bc76ad65f 1-167,169-179
+  s_830eda70c48de9::t_c61f097297e7eb 168
+docs/wrapping-your-agent.md
+  s_830eda70c48de9::t_c61f097297e7eb 115-116
+scripts/cli_docs.py
+  s_830eda70c48de9::t_b5a35f00760086 2-3,5-8,15-21,25,48-49,53-64,69-71,73
+  s_830eda70c48de9::t_9f1163c2ee3499 72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "303a8bbe929fd3919196ecc6fa476572994e98dd",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:8ae600a851afb6b8e947d5ea1da2975962bc4e11933134f1281a6c0c5a92c279",
+      "stats": {
+        "total_additions": 1,
+        "total_deletions": 2,
+        "accepted_lines": 1,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "scripts/cli_docs.py": {
+            "total_additions": 1,
+            "total_deletions": 2,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"303a8bbe929fd3919196ecc6fa476572994e98dd","tree":"5f385050b02d9c93ef4830675baf7524cbaafb6b","files":{".github/workflows/docs.yml":"e30feb7bb27ea3768704b3e55989270e57292410","CHANGELOG.md":"a4d9e979041a5ca506a84bb98d8a8ff220c1d528","docs/PLAN.md":"ff443e83c9ba57929561efaadf898035c0e8363d","docs/REMOTE.md":"b454655665b1a9588e5fdc94586fe2b2fdb2d9b5","docs/SUMMARY.md":"8eea5f8d107a2e7d7d3d46a5a12ee83c3d3bc0d1","docs/cli.md":"af89b16b53ff36726dd6446265f2ef3550a8e789","docs/remote-phone.md":"89e53d4396cc15d11ee3f3e96508678ebf02017c","docs/wrapping-your-agent.md":"7ec34d2a3b29f3b760398a6fd0da35363ee790c5","scripts/cli_docs.py":"971f6972ad4c24fb0dd29f5a92ac27869801729c"},"digest":"14fc0f9059d438e1f8864461953b54033179e8e70f7e4d27f5adc8eb71be2093"}
+}
