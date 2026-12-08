@@ -26,11 +26,26 @@ pub struct RelayClient {
 impl RelayClient {
     /// Connects to `url` and says hello as the link. The answer lists the
     /// paired devices the relay knows and which are connected.
+    ///
+    /// A `wss://` relay is checked against the public certificate
+    /// authorities built into the link, and not those of the machine.
     pub async fn connect(url: &str, identity: &Identity) -> anyhow::Result<(Self, RelayHelloAck)> {
+        Self::connect_with(url, identity, None).await
+    }
+
+    /// [`RelayClient::connect`] with the TLS to use for `wss://` given.
+    /// For the test of `wss://`, whose relay has a certificate no public
+    /// authority signed.
+    #[doc(hidden)]
+    pub async fn connect_with(
+        url: &str,
+        identity: &Identity,
+        tls: Option<tokio_tungstenite::Connector>,
+    ) -> anyhow::Result<(Self, RelayHelloAck)> {
         if !(url.starts_with("ws://") || url.starts_with("wss://")) {
             bail!("the relay's address is a ws:// or wss:// URL, and this is not one: {url}");
         }
-        let (socket, _) = tokio_tungstenite::connect_async(url)
+        let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(url, None, false, tls)
             .await
             .with_context(|| format!("cannot reach the relay at {url}"))?;
         let mut client = Self { socket, next_id: 1 };
