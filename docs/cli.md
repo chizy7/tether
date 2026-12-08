@@ -1,6 +1,6 @@
 # Command reference
 
-Generated from the `tether` binary by `scripts/cli_docs.py`. Do not edit by hand; the text is each command's own `--help`.
+Generated from the `tether` and `tether-link` binaries by `scripts/cli_docs.py`. Do not edit by hand; the text is each command's own `--help`.
 
 ## `tether`
 
@@ -309,4 +309,90 @@ Arguments:
 Options:
       --dir <DIR>  Directory to unpack into. Default: beside the tar
   -h, --help       Print help
+```
+
+`tether-link` is a separate binary, for [watching a run from your phone](remote-phone.md).
+
+## `tether-link`
+
+```text
+Watch and answer Tether runs from a paired phone.
+
+The link runs beside the daemon and dials out to a relay, which passes encrypted frames between it and the phone and reads none of them. A phone can watch runs, answer the asks a policy raised, halt a run and resume a halted one. It cannot change a policy, and nothing it sends becomes a command line.
+
+Usage: tether-link [OPTIONS] <COMMAND>
+
+Commands:
+  serve    Serve paired phones until stopped. Run it in each project you want to reach, or name the projects
+  pair     Pair a phone: shows a QR code to scan, then asks for the six digits the phone shows. Stop `tether-link serve` first if it is running
+  devices  List the paired devices, or revoke one
+  help     Print this message or the help of the given subcommand(s)
+
+Options:
+      --config-dir <DIR>
+          Where the link keeps its identity and its paired devices. Default: `$TETHER_LINK_DIR`, else `~/.config/tether-link`
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+```
+
+## `tether-link serve`
+
+```text
+Serve paired phones until stopped. Run it in each project you want to reach, or name the projects
+
+Usage: tether-link serve [OPTIONS]
+
+Options:
+      --config-dir <DIR>  Where the link keeps its identity and its paired devices. Default: `$TETHER_LINK_DIR`, else `~/.config/tether-link`
+      --relay <URL>       The relay's address, `ws://` or `wss://`. Default: the relay the link was paired through
+      --project <DIR>     A project directory, the one holding `.tether`. Repeat for more. Default: the current directory
+  -h, --help              Print help
+```
+
+## `tether-link pair`
+
+```text
+Pair a phone: shows a QR code to scan, then asks for the six digits the phone shows. Stop `tether-link serve` first if it is running
+
+Usage: tether-link pair [OPTIONS]
+
+Options:
+      --config-dir <DIR>  Where the link keeps its identity and its paired devices. Default: `$TETHER_LINK_DIR`, else `~/.config/tether-link`
+      --relay <URL>       The relay's address, `ws://` or `wss://`. Needed the first time
+  -h, --help              Print help
+```
+
+## `tether-link devices`
+
+```text
+List the paired devices, or revoke one
+
+Usage: tether-link devices [OPTIONS] [COMMAND]
+
+Commands:
+  revoke  Unpair a device. A running `serve` drops it within a second
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --config-dir <DIR>  Where the link keeps its identity and its paired devices. Default: `$TETHER_LINK_DIR`, else `~/.config/tether-link`
+  -h, --help              Print help
+```
+
+### `tether-link devices revoke`
+
+```text
+Unpair a device. A running `serve` drops it within a second
+
+Usage: tether-link devices revoke [OPTIONS] <DEVICE_ID>
+
+Arguments:
+  <DEVICE_ID>  The device's id, as `tether-link devices` lists it
+
+Options:
+      --config-dir <DIR>  Where the link keeps its identity and its paired devices. Default: `$TETHER_LINK_DIR`, else `~/.config/tether-link`
+  -h, --help              Print help
 ```

@@ -7,6 +7,7 @@
 - [Getting started](getting-started.md)
 - [Concepts](concepts.md)
 - [Wrapping your agent](wrapping-your-agent.md)
+- [Watching a run from your phone](remote-phone.md)
 - [Policy reference](policy-reference.md)
 - [Command reference](cli.md)
 

@@ -112,6 +112,7 @@ is the whole pattern in one file.
 
 Whichever route, the agent is never told it is being watched. A denied tool
 call comes back as an ordinary failed result with the reason; an `ask` that
-nobody answers halts the run, which can be resumed once someone does. The
+nobody answers halts the run, which can be resumed once someone does, from
+the terminal or [from a paired phone](remote-phone.md). The
 policy, the sandbox backend and the tool list are all recorded in the
 trace's first event, so a trace is its own explanation.
