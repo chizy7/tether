@@ -1,0 +1,9 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "591b9104456d3bd36b049a0e58f153b3150d66e0",
+  "branch": "loopback-relay",
+  "prompts": {},
+  "integrity": {"v":1,"commit":"591b9104456d3bd36b049a0e58f153b3150d66e0","tree":"90db7090b9c3fc75ccdc68f898ddd71280dad630","files":{},"digest":"d382e99ab240754add0784825498b8ffb461a527095ff9d60a75e37c32dcd2ac"}
+}
