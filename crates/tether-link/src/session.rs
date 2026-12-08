@@ -107,6 +107,23 @@ impl Handshake {
         Ok(Self { state })
     }
 
+    /// A responder whose ephemeral key is given instead of made. Only for
+    /// reproducing `proto/remote-session-vectors.json`: a handshake that
+    /// reuses an ephemeral key protects nothing.
+    #[doc(hidden)]
+    pub fn responder_with_fixed_ephemeral(
+        static_private_key: &[u8],
+        ephemeral_private_key: &[u8],
+    ) -> anyhow::Result<Self> {
+        let state = builder()?
+            .fixed_ephemeral_key_for_testing_only(ephemeral_private_key)
+            .local_private_key(static_private_key)
+            .and_then(|builder| builder.prologue(PROLOGUE))
+            .and_then(|builder| builder.build_responder())
+            .map_err(|e| anyhow::anyhow!("cannot start a handshake: {e}"))?;
+        Ok(Self { state })
+    }
+
     /// Reads the peer's next handshake message and returns its payload.
     pub fn read(&mut self, message: &[u8]) -> anyhow::Result<Vec<u8>> {
         let mut payload = vec![0u8; NOISE_MAX];

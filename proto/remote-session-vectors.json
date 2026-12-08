@@ -1,0 +1,227 @@
+{
+  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.2.1, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing' and 'Push encryption'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
+  "protocol_version": "0.2.1",
+  "keys": {
+    "about": "Test keys only, all X25519: private_key is the 32 bytes handed to the X25519 function, which clamps them; public_key is 32 bytes. A real handshake and a real push use a new random ephemeral key each time; these are fixed so the bytes can be compared.",
+    "phone_static": {
+      "private_key": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+      "public_key": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254"
+    },
+    "phone_ephemeral": {
+      "private_key": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "public_key": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+    },
+    "link_static": {
+      "private_key": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "public_key": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f"
+    },
+    "link_ephemeral": {
+      "private_key": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "public_key": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c"
+    },
+    "push_recipient": {
+      "private_key": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "public_key": "dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44"
+    },
+    "push_ephemeral": {
+      "private_key": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+      "public_key": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519"
+    }
+  },
+  "offer": {
+    "about": "The text in the QR code: the prefix, then PairOffer as protobuf in base64url without padding.",
+    "fields": {
+      "relay_url": "wss://relay.example.test",
+      "link_device_id": "link_000102030405060708090a0b0c0d0e0f",
+      "link_static_pubkey": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f",
+      "offer_token": "offer-token-1",
+      "host_name": "test-laptop"
+    },
+    "pair_offer": "0a187773733a2f2f72656c61792e6578616d706c652e7465737412256c696e6b5f30303031303230333034303530363037303830393061306230633064306530661a20675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f220d6f666665722d746f6b656e2d312a0b746573742d6c6170746f70",
+    "text": "tether://pair#Chh3c3M6Ly9yZWxheS5leGFtcGxlLnRlc3QSJWxpbmtfMDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGYaIGdd1XTtd4kxCz0udoHzeQtGbHc7FSH-zzZXeVg3HqUvIg1vZmZlci10b2tlbi0xKgt0ZXN0LWxhcHRvcA"
+  },
+  "pairing_codes": {
+    "about": "The six digits for a handshake hash: the first 4 bytes of SHA-256(label, then the hash) as a big-endian number, modulo 1000000, with leading zeros kept.",
+    "label": "tether-remote-v1/code",
+    "vectors": [
+      {
+        "handshake_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "code": "245083"
+      },
+      {
+        "handshake_hash": "0500000000000000000000000000000000000000000000000000000000000000",
+        "code": "090176"
+      },
+      {
+        "handshake_hash": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "code": "717233"
+      },
+      {
+        "handshake_hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "code": "950495"
+      }
+    ]
+  },
+  "noise": {
+    "about": "The phone is the initiator. Each handshake message goes alone in Packet.handshake; 'packet' is that Packet as protobuf, which is what relay.Envelope.ciphertext holds. After message 3 a Frame's protobuf bytes are cut into pieces of at most chunk_bytes, each sealed as one Noise transport message with no associated data, all of them in one Packet.transport in order. pair_request is the pairing session's message 3 payload, by field.",
+    "protocol": "Noise_XX_25519_ChaChaPoly_SHA256",
+    "prologue": "tether-remote-v1/noise",
+    "chunk_bytes": 65519,
+    "pair_request": {
+      "offer_token": "offer-token-1",
+      "device_id": "test-device",
+      "device_static_pubkey": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+      "signing_alg": "ECDSA_P256_SHA256",
+      "device_signing_pubkey": "04515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f9354",
+      "device_push_pubkey": "dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d44",
+      "device_name": "Test Phone",
+      "platform": "ios"
+    },
+    "sessions": [
+      {
+        "name": "pairing",
+        "about": "A pairing: the payload of handshake message 3 is the PairRequest, and the first Frame after it is the link's PairResult.",
+        "handshake": [
+          {
+            "from": "phone",
+            "payload": "",
+            "message": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
+            "packet": "0a2079a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+          },
+          {
+            "from": "link",
+            "payload": "",
+            "message": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c8a1bfd902928994b383072a7f782dd0cb5e059af749ada4f7e4c2fb255d6d41cf73429974f1a84d3ef674035ae02337e3fcc4782b3443fdc3630a5ac1dd3f50e",
+            "packet": "0a60605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c8a1bfd902928994b383072a7f782dd0cb5e059af749ada4f7e4c2fb255d6d41cf73429974f1a84d3ef674035ae02337e3fcc4782b3443fdc3630a5ac1dd3f50e"
+          },
+          {
+            "from": "phone",
+            "payload": "0a0d6f666665722d746f6b656e2d31120b746573742d6465766963651a20358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd16625420012a4104515c3d6eb9e396b904d3feca7f54fdcd0cc1e997bf375dca515ad0a6c3b4035f4536be3a50f318fbf9a5475902a221502bef0d57e08c53b2cc0a56f17d9f93543220dc2cca31e8e43bbd91dff7e475cca3347eb478107d5bd765aba4ae4a30c35d443a0a546573742050686f6e654203696f73",
+            "message": "cb9b6a7c057c758846ccd6a2ad3e2441742362dd5a257a07f94f8bd9c897a9bfd9d4bf90b05f2595a69185c91cdaf02c7a885268f30f79528b4fb293aab394197ccdeb1ff7966d78cc81cba321f9ae9599463c08839e18859491a38b15aa5acc21b54607c86789913564d8fa3bb7e80465b18f1c34e9e29de52b18dbb3db849ead42eef8a3749ce8ea54e409eeeade78ee4a85fa77c1eda9c950da1557c6380cf3a0c83ef1bccff3269eb2832af96105e1e695e1bddcc216592db6a22f5ee23c012ea4bc7cc97ba799bcde20251cad56d192d52b24c869b09e001a4503af004a5089e797d41977fc2ff22bd1e6311a0ca6bfaacdf285",
+            "packet": "0af601cb9b6a7c057c758846ccd6a2ad3e2441742362dd5a257a07f94f8bd9c897a9bfd9d4bf90b05f2595a69185c91cdaf02c7a885268f30f79528b4fb293aab394197ccdeb1ff7966d78cc81cba321f9ae9599463c08839e18859491a38b15aa5acc21b54607c86789913564d8fa3bb7e80465b18f1c34e9e29de52b18dbb3db849ead42eef8a3749ce8ea54e409eeeade78ee4a85fa77c1eda9c950da1557c6380cf3a0c83ef1bccff3269eb2832af96105e1e695e1bddcc216592db6a22f5ee23c012ea4bc7cc97ba799bcde20251cad56d192d52b24c869b09e001a4503af004a5089e797d41977fc2ff22bd1e6311a0ca6bfaacdf285"
+          }
+        ],
+        "handshake_hash": "a150af57d30deb517be4452f36f6dd481be8345291844694a795886919898335",
+        "pairing_code": "490038",
+        "transport": [
+          {
+            "from": "link",
+            "about": "Frame id 0, Push.pair, accepted",
+            "frame_bytes": 6,
+            "frame": "220432020801",
+            "messages": [
+              "671746a06038c6c415fa3771767e0241efc92c069d7c"
+            ],
+            "packet": "1216671746a06038c6c415fa3771767e0241efc92c069d7c"
+          }
+        ]
+      },
+      {
+        "name": "session",
+        "about": "A session after pairing: no handshake payloads. The transport entries are in the order they were sent; each direction counts its own messages from 0.",
+        "handshake": [
+          {
+            "from": "phone",
+            "payload": "",
+            "message": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
+            "packet": "0a2079a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a"
+          },
+          {
+            "from": "link",
+            "payload": "",
+            "message": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c8a1bfd902928994b383072a7f782dd0cb5e059af749ada4f7e4c2fb255d6d41cf73429974f1a84d3ef674035ae02337e3fcc4782b3443fdc3630a5ac1dd3f50e",
+            "packet": "0a60605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c8a1bfd902928994b383072a7f782dd0cb5e059af749ada4f7e4c2fb255d6d41cf73429974f1a84d3ef674035ae02337e3fcc4782b3443fdc3630a5ac1dd3f50e"
+          },
+          {
+            "from": "phone",
+            "payload": "",
+            "message": "cb9b6a7c057c758846ccd6a2ad3e2441742362dd5a257a07f94f8bd9c897a9bfd9d4bf90b05f2595a69185c91cdaf02c3b4c82851cef13b45a738d2265268513",
+            "packet": "0a40cb9b6a7c057c758846ccd6a2ad3e2441742362dd5a257a07f94f8bd9c897a9bfd9d4bf90b05f2595a69185c91cdaf02c3b4c82851cef13b45a738d2265268513"
+          }
+        ],
+        "handshake_hash": "4dd6802a9412ece6ef88aa133e726a95cfbae8e2fc61d28a76db4feb225bcee2",
+        "pairing_code": "127103",
+        "transport": [
+          {
+            "from": "phone",
+            "about": "Frame id 1, Request.hello",
+            "frame_bytes": 33,
+            "frame": "0801121d0a1b0a05302e322e31120b746573742d6465766963651a05312e302e30",
+            "messages": [
+              "2e90de7a92c370ab35faaa741b3658e4b6e84801a82a3c322732dffae226d34f35909d85335c0052f6dfd0352d960d04bd"
+            ],
+            "packet": "12312e90de7a92c370ab35faaa741b3658e4b6e84801a82a3c322732dffae226d34f35909d85335c0052f6dfd0352d960d04bd"
+          },
+          {
+            "from": "phone",
+            "about": "Frame id 7, Request.get_blob, limit 70000",
+            "frame_bytes": 83,
+            "frame": "0807124f4a4d0a47626c616b65333a6162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616218f0a204",
+            "messages": [
+              "818dc5cc1c08f23a3cc3b6989a8323331f3beb55447aac77ca7d63e9e813b273766ad33a0dc133ceb88f38e6d251fd7555c5500bc7de8e99ddcfd35179ba05ba33b36efdb09225fe5ce1aaafd439d371e7e203081f7064a43f2efc0704d830132bbf53"
+            ],
+            "packet": "1263818dc5cc1c08f23a3cc3b6989a8323331f3beb55447aac77ca7d63e9e813b273766ad33a0dc133ceb88f38e6d251fd7555c5500bc7de8e99ddcfd35179ba05ba33b36efdb09225fe5ce1aaafd439d371e7e203081f7064a43f2efc0704d830132bbf53"
+          },
+          {
+            "from": "link",
+            "about": "Frame id 7, Response.blob: hash 'blake3:' then 'ab' 32 times, total_bytes 70000, offset 0, data 70000 bytes where byte i is i mod 251, content_type 'application/octet-stream'. Longer than one transport message holds, so it is cut in two.",
+            "frame_bytes": 70117,
+            "frame_sha256": "32e8885885739d7a49d241b96c49fe3cbef7c089f10f9bc6ca8731667ebe2149",
+            "message_bytes": [
+              65535,
+              4614
+            ],
+            "messages_sha256": [
+              "f6f8974631bc40b5ec02b48a7c8a41469bcc18702e671469d747b3b3d53f50d1",
+              "ca52b99da0fd177891b0ceb338a59b0b41c386b698b306a7d6243a268a99494c"
+            ],
+            "packet_sha256": "3973ab99ae9dd8fe98c7ca5ae71b0dd32bccfc99718fda75ec4c612e883caabc"
+          },
+          {
+            "from": "phone",
+            "about": "A Frame with nothing set, which is no bytes: one message, the tag alone",
+            "frame_bytes": 0,
+            "frame": "",
+            "messages": [
+              "08fd44671b42dfcda52b18cd88edc4d5"
+            ],
+            "packet": "121008fd44671b42dfcda52b18cd88edc4d5"
+          },
+          {
+            "from": "link",
+            "about": "Frame id 0, Push.pair, accepted: after the cut Frame",
+            "frame_bytes": 6,
+            "frame": "220432020801",
+            "messages": [
+              "16f821a66944d81aaf0030cc35a7b6e164686289a85c"
+            ],
+            "packet": "121616f821a66944d81aaf0030cc35a7b6e164686289a85c"
+          }
+        ]
+      }
+    ]
+  },
+  "push": {
+    "about": "HPKE, RFC 9180, base mode, one message per context: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, ChaCha20-Poly1305. sealed is what relay.Notify.sealed holds: the 32-byte encapsulated key, which here is push_ephemeral's public key, then the ciphertext and its tag. sealed_push is the plaintext, a SealedPush as protobuf. aad is one byte, the number of the relay.PushKind. The app opens these with push_recipient's private key; a sealer that uses push_ephemeral's private key as skE reproduces sealed.",
+    "info": "tether-remote-v1/push",
+    "kem_id": 32,
+    "kdf_id": 1,
+    "aead_id": 3,
+    "vectors": [
+      {
+        "name": "ask",
+        "push_kind": "ASK",
+        "aad": "01",
+        "sealed_push": "0880cbd2d80610041a4b0a1372756e5f313739363531353230303030305f30100f1a0c73616e64626f782e65786563220e52756e20636172676f20746573742a14323032362d31322d30375430303a31303a30305a",
+        "sealed": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519c9b5b2df6c08e6a5280565ffdd1c5d979d1ed6cfc1fac246823592d4f6f18ee8884a50987f16d4f512a941a5d7268f00630defbd48bfb2b5ab535c9c9796a99a28e08318a0b5d1e10838b96ac31fd1bd33d9401f70e29829d8be31febd92fb803cca3fa3ba"
+      },
+      {
+        "name": "wake",
+        "push_kind": "WAKE",
+        "aad": "04",
+        "sealed_push": "08bccbd2d80610053200",
+        "sealed": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519c989b2df6c08e6a4004e93f0e4e2ca236bfe2141be8af37863d0"
+      }
+    ]
+  }
+}
