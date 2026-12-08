@@ -10,7 +10,8 @@ halt a run, and resume a halted one.
 > phone. The phone app and the hosted relay are built in a separate, closed
 > repository and are not released yet. Until they are, this page describes
 > what the app will do against the link as it is today, and the commands
-> below need a relay address that you have been given.
+> below need a relay address that you have been given, or the test relay
+> in [Trying it on one machine](#trying-it-on-one-machine).
 
 ## The four pieces
 
@@ -171,6 +172,46 @@ The link talks to the daemon with the operator credential the daemon
 writes beside its socket, `.tether/operator.token`. Anyone who can read
 that file can answer for any run in the project, so it is created readable
 by you only. Keep it that way.
+
+## Trying it on one machine
+
+The repository has a relay for testing, the one the link's own tests use.
+It routes between a link and a phone and does nothing else: no TLS, no
+accounts, nothing kept when it stops, and no notification ever leaves it.
+It is for building an app against the link, and not a relay to run for
+anyone.
+
+```sh
+cargo run -p tether-link --example loopback_relay
+```
+
+It listens on `127.0.0.1:8787` and says what it sees: who connects, each
+pairing, and each notification it was asked to send, with the sealed bytes
+in hex. Then, in a project:
+
+```sh
+tether-link pair --relay ws://127.0.0.1:8787
+export TETHER_IDLE_SECS=0
+tether run --policy tether.toml -- python agent.py
+tether-link serve
+```
+
+An app in the iOS simulator reaches `127.0.0.1` as the machine itself
+does. For a phone on the same network, listen on every interface and give
+the address the phone is to use, which is what goes in the QR code:
+
+```sh
+cargo run -p tether-link --example loopback_relay -- \
+    --listen 0.0.0.0:8787 --url ws://192.168.1.20:8787
+```
+
+That is plain `ws://`, which an app has to be built to allow. Stopping the
+relay forgets every pairing made through it: remove the phone with
+`tether-link devices revoke` and pair again.
+
+To test with no relay and no link at all, `proto/remote-vectors.json` and
+`proto/remote-session-vectors.json` hold the exact bytes of a pairing, a
+session, a sealed notification and every signature.
 
 ## More
 

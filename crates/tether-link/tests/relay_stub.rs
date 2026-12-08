@@ -6,7 +6,8 @@
 //! with who sent them, drop one for a peer that is not connected, and keep
 //! the `Notify`s it was given so a test can read them.
 //!
-//! Other test files take it in with `#[path = "relay_stub.rs"] mod`.
+//! Other test files take it in with `#[path = "relay_stub.rs"] mod`, and
+//! `examples/loopback_relay.rs` runs it for a person.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,8 @@ struct State {
     notifies: Vec<Notify>,
     unpaired: Vec<(String, String)>,
     counter: u64,
+    /// Say on stderr what happens, for a person running it by hand.
+    verbose: bool,
 }
 
 impl State {
@@ -84,6 +87,12 @@ impl State {
         self.counter += 1;
         format!("{prefix}-{}", self.counter)
     }
+
+    fn say(&self, what: impl FnOnce() -> String) {
+        if self.verbose {
+            eprintln!("relay: {}", what());
+        }
+    }
 }
 
 fn error(code: relay_error::Code, message: &str) -> relay_frame::Kind {
@@ -101,12 +110,32 @@ pub struct Relay {
 }
 
 impl Relay {
+    /// On a loopback port of the system's choosing, saying nothing.
     pub async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let url = format!("ws://{}", listener.local_addr().expect("address"));
+        Self::start_on("127.0.0.1:0", None, false)
+            .await
+            .expect("bind")
+    }
+
+    /// Listening on `listen`. `url` is the address put in every offer, for
+    /// when a phone reaches this machine by another name than the one
+    /// listened on; without it, it is `ws://` and the address bound.
+    pub async fn start_on(
+        listen: &str,
+        url: Option<String>,
+        verbose: bool,
+    ) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(listen).await?;
+        let url = match url {
+            Some(url) => url,
+            None => format!("ws://{}", listener.local_addr()?),
+        };
         let relay = Self {
             url: url.clone(),
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(State {
+                verbose,
+                ..State::default()
+            })),
         };
         let state = relay.state.clone();
         tokio::spawn(async move {
@@ -114,7 +143,7 @@ impl Relay {
                 tokio::spawn(serve(stream, state.clone(), url.clone()));
             }
         });
-        relay
+        Ok(relay)
     }
 
     /// Every `Notify` the relay was given, oldest first.
@@ -187,6 +216,10 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 ));
                 continue;
             }
+            state.say(|| {
+                let kind = hello.kind().as_str_name().to_lowercase();
+                format!("{kind} {} connected", hello.device_id)
+            });
             state.kinds.insert(hello.device_id.clone(), hello.kind());
             state.online.insert(hello.device_id.clone(), out.clone());
             let peers = state.peers(&hello.device_id);
@@ -218,6 +251,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
             client_frame::Kind::CreateOffer(_) => {
                 let token = state.token("offer");
                 state.offers.insert(token.clone(), device.clone());
+                state.say(|| format!("{device} asked for an offer"));
                 reply(relay_frame::Kind::Offer(Offer {
                     offer_token: token,
                     relay_url: url.clone(),
@@ -230,6 +264,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                     continue;
                 };
                 state.pairing.insert((link.clone(), device.clone()));
+                state.say(|| format!("{device} joined the offer of {link}: pairing"));
                 reply(relay_frame::Kind::PairStarted(PairStarted {
                     peer_device_id: link.clone(),
                 }));
@@ -247,6 +282,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                     ));
                     continue;
                 }
+                state.say(|| format!("{} and {} are paired", pair.0, pair.1));
                 state.paired.insert(pair);
                 // A token for the link, the first time only.
                 let link_token = if state.link_tokens.contains_key(&device) {
@@ -274,6 +310,10 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                     ));
                 } else if !state.online.contains_key(&envelope.to_device) {
                     // No queue: dropped, and the sender is told.
+                    state.say(|| {
+                        let to = &envelope.to_device;
+                        format!("dropped an envelope from {device}: {to} is not connected")
+                    });
                     reply(error(
                         relay_error::Code::PeerOffline,
                         "that device is not connected",
@@ -294,6 +334,16 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
             }
             client_frame::Kind::Notify(notify) => {
                 if state.routed(&device, &notify.to_device) {
+                    state.say(|| {
+                        // In hex, to open by hand: this relay delivers none.
+                        let sealed: String =
+                            notify.sealed.iter().map(|b| format!("{b:02x}")).collect();
+                        format!(
+                            "a {} push for {}, not delivered. sealed: {sealed}",
+                            notify.kind().as_str_name(),
+                            notify.to_device,
+                        )
+                    });
                     state.notifies.push(notify);
                     reply(relay_frame::Kind::Empty(Empty {}));
                 } else {
@@ -308,6 +358,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                     state.paired.remove(&pair);
                     state.pairing.remove(&pair);
                 }
+                state.say(|| format!("{device} unpaired {}", unpair.peer_device_id));
                 state.unpaired.push((device.clone(), unpair.peer_device_id));
                 reply(relay_frame::Kind::Empty(Empty {}));
             }
@@ -326,6 +377,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
             .is_some_and(|current| current.same_channel(&out))
         {
             state.online.remove(&device);
+            state.say(|| format!("{device} disconnected"));
             for peer in state.peers(&device) {
                 let gone = PeerState {
                     device_id: device.clone(),
