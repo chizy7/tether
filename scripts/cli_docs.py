@@ -69,8 +69,7 @@ parts = [
     "Generated from the `tether` and `tether-link` binaries by `scripts/cli_docs.py`. "
     "Do not edit by hand; the text is each command's own `--help`.\n",
     *reference("tether", tether),
-    "`tether-link` is a separate binary, for "
-    "[watching a run from your phone](remote-phone.md).\n",
+    "`tether-link` is a separate binary, for [watching a run from your phone](remote-phone.md).\n",
     *reference("tether-link", link),
 ]
 
