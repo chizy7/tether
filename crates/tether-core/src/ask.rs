@@ -47,6 +47,13 @@ pub enum AskOutcome {
 
 #[async_trait]
 pub trait Answerer: Send + Sync {
+    /// Called just before the `policy.ask` for `ask` is recorded, and so
+    /// before anyone reading the trace can know of it. An answerer that is
+    /// answered from outside starts listening here: whoever sees the ask
+    /// can then answer it at once. [`Answerer::answer`] follows, unless
+    /// recording the ask failed.
+    fn expect(&self, _ask: &AskRequest) {}
+
     async fn answer(&self, ask: &AskRequest) -> AskOutcome;
 }
 

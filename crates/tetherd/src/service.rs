@@ -120,6 +120,10 @@ struct Carried {
 #[derive(Default)]
 struct Asks {
     pending: Mutex<HashMap<u64, oneshot::Sender<Given>>>,
+    /// The other end of each `pending`, from `expect` until `answer` takes
+    /// it. The ask is in the trace between the two, and an `Answer` that
+    /// comes then finds its waiter.
+    expected: Mutex<HashMap<u64, oneshot::Receiver<Given>>>,
     /// Given to the first ask that is about the same thing, once.
     carried: Mutex<Option<Carried>>,
 }
@@ -141,16 +145,27 @@ impl Asks {
 
 #[async_trait]
 impl Answerer for Asks {
+    fn expect(&self, ask: &AskRequest) {
+        let (tx, rx) = oneshot::channel();
+        lock(&self.pending).insert(ask.subject, tx);
+        lock(&self.expected).insert(ask.subject, rx);
+    }
+
     async fn answer(&self, ask: &AskRequest) -> AskOutcome {
+        let expected = lock(&self.expected).remove(&ask.subject);
         if let Some((allow, answered_by, detail)) = self.carried_for(ask.subject) {
+            lock(&self.pending).remove(&ask.subject);
             return AskOutcome::Answered {
                 allow,
                 answered_by,
                 detail,
             };
         }
-        let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(ask.subject, tx);
+        let rx = expected.unwrap_or_else(|| {
+            let (tx, rx) = oneshot::channel();
+            lock(&self.pending).insert(ask.subject, tx);
+            rx
+        });
         let waited = tokio::time::timeout(Duration::from_secs(ask.timeout_secs), rx).await;
         lock(&self.pending).remove(&ask.subject);
         match waited {
@@ -1109,8 +1124,12 @@ impl Tether for Daemon {
                 )));
             }
             // The halted run lets go of the trace, which is about to be
-            // opened again and appended to.
-            entry.run.lock().await.take();
+            // opened again and appended to. Waited for: a run that is only
+            // dropped still holds its trace for an instant.
+            let halted = entry.run.lock().await.take();
+            if let Some(halted) = halted {
+                halted.release().await;
+            }
         }
         let answer = match req.answer {
             Some(answer) if !answer.run_id.is_empty() && answer.run_id != run_id => {
@@ -1185,6 +1204,7 @@ impl Tether for Daemon {
 
         let asks = Arc::new(Asks {
             pending: Mutex::default(),
+            expected: Mutex::default(),
             carried: Mutex::new(carried),
         });
         let kill = KillSwitch::new();
@@ -1236,4 +1256,66 @@ fn read_lines(path: &Path, skip: usize) -> Vec<String> {
     // A last line with no newline yet is an event still being written.
     let whole = text.rfind('\n').map_or("", |end| &text[..end]);
     whole.lines().skip(skip).map(str::to_owned).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(subject: u64) -> AskRequest {
+        AskRequest {
+            subject,
+            prompt: String::new(),
+            rule: None,
+            timeout_secs: 5,
+        }
+    }
+
+    fn yes() -> Given {
+        (true, "operator".to_owned(), AnswerDetail::default())
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_comes_before_the_wait_starts_is_the_answer() {
+        // The order a quick operator makes: the ask is expected, it is
+        // recorded and seen, the answer arrives, and only then does the
+        // run start to wait.
+        let asks = Asks::default();
+        asks.expect(&ask(7));
+        let waiting = lock(&asks.pending)
+            .remove(&7)
+            .expect("a waiter from the moment the ask is expected");
+        waiting.send(yes()).expect("the run has not gone away");
+
+        let outcome = asks.answer(&ask(7)).await;
+        let (allow, answered_by, detail) = yes();
+        assert_eq!(
+            outcome,
+            AskOutcome::Answered {
+                allow,
+                answered_by,
+                detail
+            }
+        );
+        assert!(lock(&asks.pending).is_empty());
+        assert!(lock(&asks.expected).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_ask_nobody_expected_still_waits_for_its_answer() {
+        let asks = Arc::new(Asks::default());
+        let waiter = asks.clone();
+        let waited = tokio::spawn(async move { waiter.answer(&ask(3)).await });
+        let waiting = loop {
+            if let Some(waiting) = lock(&asks.pending).remove(&3) {
+                break waiting;
+            }
+            tokio::task::yield_now().await;
+        };
+        waiting.send(yes()).expect("send");
+        assert!(matches!(
+            waited.await.expect("join"),
+            AskOutcome::Answered { allow: true, .. }
+        ));
+    }
 }

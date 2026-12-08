@@ -691,6 +691,16 @@ impl Run {
         Ok(())
     }
 
+    /// Let go of the trace, and return once it is free.
+    ///
+    /// Dropping a run frees its trace as well, a moment afterwards: the
+    /// writer finishes on its own thread. Whoever is about to open the
+    /// same trace for writing, as a resume does, waits here instead of
+    /// finding it still held.
+    pub async fn release(self) {
+        let _ = self.trace.close().await;
+    }
+
     /// Write a `checkpoint` for the step just completed, if one is due.
     ///
     /// The checkpoint is the trace up to this event; `snapshot` adds the
@@ -868,6 +878,9 @@ impl Run {
             rule: verdict.rule.clone(),
             timeout_secs: self.deps.policy.ask_timeout_secs(),
         };
+        // Before the ask can be seen, so that an answer cannot arrive
+        // ahead of whoever is to take it.
+        self.deps.answerer.expect(&request);
         self.emit(Some(subject), EventType::PolicyAsk { subject, prompt })
             .await?;
         self.transition(RunState::Suspended, "policy.ask").await?;

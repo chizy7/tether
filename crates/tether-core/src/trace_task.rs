@@ -3,7 +3,7 @@
 //! One thread owns the `TraceWriter`. Everything that wants an event in the
 //! trace sends it here, so events have one total order and the hash chain is
 //! computed in one place. The thread flushes and exits when the last handle
-//! is dropped.
+//! is dropped, or when it is told to close.
 
 use tether_trace::{NewEvent, TraceError, TraceWriter};
 use tether_types::Event;
@@ -15,6 +15,8 @@ enum Cmd {
     Append(Box<NewEvent>, Reply<Event>),
     PutBlob(Vec<u8>, Reply<String>),
     Sync(Reply<()>),
+    /// Flush, let go of the file, and only then reply.
+    Close(Reply<()>),
 }
 
 #[derive(Debug, Clone)]
@@ -30,6 +32,7 @@ impl TraceHandle {
     pub(crate) fn spawn(mut writer: TraceWriter) -> Self {
         let (tx, mut rx) = mpsc::channel(64);
         std::thread::spawn(move || {
+            let mut closing = None;
             // A failed send means the caller stopped waiting; nothing to do.
             while let Some(cmd) = rx.blocking_recv() {
                 match cmd {
@@ -42,9 +45,19 @@ impl TraceHandle {
                     Cmd::Sync(reply) => {
                         let _ = reply.send(writer.sync());
                     }
+                    Cmd::Close(reply) => {
+                        closing = Some(reply);
+                        break;
+                    }
                 }
             }
-            let _ = writer.sync();
+            let synced = writer.sync();
+            // The writer's lock on the trace goes with it. Whoever asked
+            // for the close hears of it after that, not before.
+            drop(writer);
+            if let Some(reply) = closing {
+                let _ = reply.send(synced);
+            }
         });
         Self { tx }
     }
@@ -65,5 +78,12 @@ impl TraceHandle {
 
     pub(crate) async fn sync(&self) -> Result<(), TraceError> {
         self.ask(Cmd::Sync).await
+    }
+
+    /// Ends the writer. When this returns the trace is on disk and no
+    /// longer held, so another writer can open it. Dropping the last
+    /// handle ends the writer too, but some time later.
+    pub(crate) async fn close(&self) -> Result<(), TraceError> {
+        self.ask(Cmd::Close).await
     }
 }

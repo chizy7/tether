@@ -13,6 +13,10 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 - An operator credential and a `Resume` RPC on the daemon, for what watches and answers runs it did not create. The daemon writes `operator.token` (mode 0600) beside its socket at start; a call carrying it as `x-tether-operator` can `Answer`, `Halt` and read `Events` of any run, and `Resume` a halted one, which the daemon then carries on itself as `tether resume` would. `policy.answer` gains four optional fields in `data`: `note`, from anyone who may answer, and `device`, `signature` and `signature_alg` for an answer a paired device signed, recorded with `answered_by` as `link:<device_id>`. On a deny the note is part of what the agent is told. `tether inspect` shows them. `Resume` can carry an answer to the ask the run halted on. No change to the envelope and no new event type; older readers ignore the fields. (#97)
 - The daemon can be listed and left running: a `ListRuns` RPC returns one summary per run, for the runs the daemon holds and for the traces in its directory from runs it does not, each read from the trace (`run.created`, the last `run.state`, the last `budget.tick`); `Events` takes `from_seq`, so a tail that stopped at seq N picks up at N + 1 instead of reading the trace again; and `tetherd --idle-secs 0` (`TETHER_IDLE_SECS=0` for the daemon `tether run` starts) never exits by itself. The first piece of v0.7. No change to the trace. (#96)
 
+### Fixed
+
+- The daemon no longer refuses an answer that arrives the instant an ask appears. It started listening for the answer only after writing `policy.ask`, so a quick `Answer` could get "no ask is waiting"; it now listens first. Resuming a halted run the daemon holds could fail the same way, with "is being written by another process", when the resume came before the halted run had let go of its trace; the daemon now waits for that. (#110)
+
 ## v0.6.0 - 2026-11-29
 
 "It replays anything." An agent that was never written for Tether is recorded by pointing it at Tether as its model provider, and a denied call is explained by the rule that decided it.
