@@ -1,0 +1,9 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "714fc9b3237cced32ad3e25f92a718413298b1b4",
+  "branch": "ask-race",
+  "prompts": {},
+  "integrity": {"v":1,"commit":"714fc9b3237cced32ad3e25f92a718413298b1b4","tree":"e696368b5e4d34030e01335437a48978e08fc5da","files":{},"digest":"585f19f83b1f8ad97a89981a69d84438e6aefdfd6ddb15a5b0bb9f0c58a77c0b"}
+}
