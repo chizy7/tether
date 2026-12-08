@@ -58,6 +58,9 @@ match the phone is paired. On anything else nothing is paired and you run
 phone.
 
 The relay's address is needed the first time only. The link remembers it.
+A `wss://` relay has to show a certificate from a public certificate
+authority: the link carries its own list of them and does not read the
+machine's.
 
 ## Serve
 
