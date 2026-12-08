@@ -525,15 +525,25 @@ async fn a_phone_pairs_by_typing_the_code_watches_a_run_and_answers_its_ask() {
     assert_eq!(done.answered_by, "link:phone-1");
     assert!(done.nonce.is_empty(), "nothing left to answer with");
 
-    // The step's detail has the call, the decision and the refusal.
-    let detail = phone
-        .request(request::Kind::GetStep(GetStep {
-            run_id: run_id.clone(),
-            step: 2,
-        }))
-        .await;
-    let response::Kind::Step(detail) = detail else {
-        panic!("{detail:?}");
+    // The step's detail has the call, the decision and the refusal. The
+    // link follows the trace a little behind the daemon, so the refusal,
+    // which is written after the answer, may be a moment in coming.
+    let asked_at = tokio::time::Instant::now();
+    let detail = loop {
+        let detail = phone
+            .request(request::Kind::GetStep(GetStep {
+                run_id: run_id.clone(),
+                step: 2,
+            }))
+            .await;
+        let response::Kind::Step(detail) = detail else {
+            panic!("{detail:?}");
+        };
+        let refused = detail.tools.first().is_some_and(|tool| tool.is_error);
+        if refused || asked_at.elapsed() > Duration::from_secs(5) {
+            break detail;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
     };
     assert_eq!(detail.model_text, "I will tidy up.");
     assert_eq!(detail.tools.len(), 1);
