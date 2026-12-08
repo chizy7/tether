@@ -40,7 +40,8 @@ jobs:
   # The phone app's contract: proto/remote.proto and proto/relay.proto. The
   # files must be the text in docs/REMOTE.md, compile with the generator the
   # link uses (prost) and with the one the app uses (swift-protobuf), and the
-  # signature vectors beside them must hold. On macOS, where the app is built.
+  # signature and session vectors beside them must hold. On macOS, where
+  # the app is built.
   remote-proto:
     runs-on: macos-latest
     steps:
@@ -51,6 +52,7 @@ jobs:
           python-version: "3.12"
       - run: pip install cryptography
       - run: python3 scripts/remote_vectors.py
+      - run: python3 scripts/remote_session_vectors.py
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build -p tether-link

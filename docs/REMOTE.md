@@ -568,6 +568,18 @@ How a `Frame` crosses the relay, exactly:
 - A refused `Answer`, `Halt` or `Resume` says `UNAUTHORIZED` and no more.
   Which check failed is in the link's log on its own machine.
 
+`proto/remote-session-vectors.json` holds test vectors for everything on
+this page that comes before a signature, so a phone can be built with no
+link to talk to: the QR code's text for a `PairOffer`; two whole
+handshakes with fixed static and ephemeral keys, message by message, one
+of them a pairing with its `PairRequest` and `PairResult`; the handshake
+hash and the six digits it gives; `Frame`s sealed in both directions,
+among them one cut in two and one that is empty; and sealed pushes with
+the key that opens them. `scripts/remote_session_vectors.py` writes the
+file from its own Noise and HPKE, worked out from their specifications,
+and the link's tests reproduce it with the `snow` and `hpke` crates. CI
+runs both.
+
 ## relay.proto 0.1.1
 
 Phone to relay and link to relay, one WebSocket each. Two rules: the relay
@@ -774,7 +786,8 @@ at that moment. A device in a session gets the `Push` frame instead.
 `BUDGET` pushes and Live Activity updates are not sent yet.
 
 The link uses the `hpke` crate. The relay sees `PushKind` and the collapse
-key and nothing else.
+key and nothing else. `proto/remote-session-vectors.json` has sealed pushes
+and the private key that opens them.
 
 ## Live Activities
 

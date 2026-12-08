@@ -1,0 +1,477 @@
+//! The link against `proto/remote-session-vectors.json`: the offer text,
+//! the Noise handshake byte for byte, the pairing code, a Frame cut into
+//! transport messages, and a sealed push. The file is written by a second
+//! implementation (`scripts/remote_session_vectors.py`, which works Noise
+//! and HPKE out from their specifications) and is what the app's tests run
+//! against too.
+//!
+//! The link's side is this crate. The phone's side is the Noise library
+//! used directly, with the phone's keys from the file.
+
+use prost::Message as _;
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
+use tether_link::pair::{offer_text, parse_offer};
+use tether_link::relay::PushKind;
+use tether_link::remote::{
+    frame, push, request, response, sealed_push, Frame, Packet, PairOffer, PairRequest, SealedPush,
+    SigningAlg,
+};
+use tether_link::session::{pairing_code, Handshake, Transport, CHUNK, NOISE_PARAMS, PROLOGUE};
+
+fn file() -> Value {
+    let path = format!(
+        "{}/../../proto/remote-session-vectors.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    serde_json::from_str(&text).expect("the vectors file is JSON")
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "odd hex: {text}");
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().expect("a string").to_owned()
+}
+
+fn bytes(value: &Value) -> Vec<u8> {
+    unhex(value.as_str().expect("a hex string"))
+}
+
+fn list(value: &Value) -> &Vec<Value> {
+    value.as_array().expect("a list")
+}
+
+fn private_key(file: &Value, name: &str) -> Vec<u8> {
+    bytes(&file["keys"][name]["private_key"])
+}
+
+fn public_key(file: &Value, name: &str) -> Vec<u8> {
+    bytes(&file["keys"][name]["public_key"])
+}
+
+fn sha256(data: &[u8]) -> String {
+    hex(&Sha256::digest(data))
+}
+
+/// The phone's side of a handshake, with the file's keys.
+fn phone(file: &Value) -> snow::HandshakeState {
+    let static_key = private_key(file, "phone_static");
+    let ephemeral = private_key(file, "phone_ephemeral");
+    snow::Builder::new(NOISE_PARAMS.parse().expect("params"))
+        .fixed_ephemeral_key_for_testing_only(&ephemeral)
+        .local_private_key(&static_key)
+        .expect("key")
+        .prologue(PROLOGUE)
+        .expect("prologue")
+        .build_initiator()
+        .expect("initiator")
+}
+
+fn link(file: &Value) -> Handshake {
+    Handshake::responder_with_fixed_ephemeral(
+        &private_key(file, "link_static"),
+        &private_key(file, "link_ephemeral"),
+    )
+    .expect("responder")
+}
+
+/// A handshake message alone in a Packet, as it crosses the relay.
+fn handshake_packet(message: &[u8]) -> Vec<u8> {
+    Packet {
+        handshake: message.to_vec(),
+        transport: vec![],
+    }
+    .encode_to_vec()
+}
+
+/// Runs the session's handshake, checking every message against the file,
+/// and returns the phone's transport, the link's, and the payload the link
+/// read from message 3.
+fn shake(file: &Value, session: &Value) -> (snow::TransportState, Transport, Vec<u8>) {
+    let name = &session["name"];
+    let steps = list(&session["handshake"]);
+    assert_eq!(steps.len(), 3, "{name}");
+    let mut phone = phone(file);
+    let mut link = link(file);
+    let mut buffer = vec![0u8; 65535];
+    let mut third = Vec::new();
+
+    for (at, step) in steps.iter().enumerate() {
+        let payload = bytes(&step["payload"]);
+        let expected = bytes(&step["message"]);
+        let from_phone = at != 1;
+        assert_eq!(step["from"], if from_phone { "phone" } else { "link" });
+        let sent = if from_phone {
+            let n = phone.write_message(&payload, &mut buffer).expect("write");
+            let sent = buffer[..n].to_vec();
+            let read = link.read(&sent).expect("the link reads");
+            assert_eq!(read, payload, "{name} message {}", at + 1);
+            third = read;
+            sent
+        } else {
+            let sent = link.write(&payload).expect("the link writes");
+            let n = phone.read_message(&sent, &mut buffer).expect("read");
+            assert_eq!(buffer[..n], payload[..]);
+            sent
+        };
+        assert_eq!(hex(&sent), hex(&expected), "{name} message {}", at + 1);
+        assert_eq!(
+            hex(&handshake_packet(&sent)),
+            text(&step["packet"]),
+            "{name} packet {}",
+            at + 1
+        );
+    }
+
+    assert!(link.is_finished());
+    assert_eq!(
+        link.remote_static().expect("static"),
+        public_key(file, "phone_static")
+    );
+    assert_eq!(
+        phone.get_remote_static().expect("static"),
+        public_key(file, "link_static")
+    );
+    let phone_hash = phone.get_handshake_hash().to_vec();
+    let (transport, link_hash) = link.finish().expect("finish");
+    assert_eq!(hex(&link_hash), text(&session["handshake_hash"]), "{name}");
+    assert_eq!(phone_hash, link_hash);
+    assert_eq!(
+        pairing_code(&link_hash),
+        text(&session["pairing_code"]),
+        "{name}"
+    );
+    (
+        phone.into_transport_mode().expect("transport"),
+        transport,
+        third,
+    )
+}
+
+/// The Frame a transport entry is about, and its bytes. A Frame too long
+/// to be in the file is made here, the way the entry describes.
+fn entry_frame(entry: &Value) -> (Frame, Vec<u8>) {
+    let plain = if entry["frame"].is_string() {
+        bytes(&entry["frame"])
+    } else {
+        let data: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+        Frame {
+            id: 7,
+            body: Some(frame::Body::Response(tether_link::remote::Response {
+                kind: Some(response::Kind::Blob(tether_link::remote::Blob {
+                    hash: format!("blake3:{}", "ab".repeat(32)),
+                    total_bytes: 70_000,
+                    offset: 0,
+                    data,
+                    content_type: "application/octet-stream".into(),
+                })),
+            })),
+        }
+        .encode_to_vec()
+    };
+    assert_eq!(
+        plain.len() as u64,
+        entry["frame_bytes"].as_u64().expect("frame_bytes")
+    );
+    if entry["frame_sha256"].is_string() {
+        assert_eq!(sha256(&plain), text(&entry["frame_sha256"]));
+    }
+    let frame = Frame::decode(plain.as_slice()).expect("a Frame");
+    // What the file holds is what this crate would write for that Frame.
+    assert_eq!(frame.encode_to_vec(), plain);
+    (frame, plain)
+}
+
+/// Checks a Packet's transport messages against an entry, which gives
+/// them whole or, for a long Frame, by length and hash.
+fn assert_packet(entry: &Value, packet: &Packet, context: &str) {
+    let encoded = packet.encode_to_vec();
+    assert!(packet.handshake.is_empty());
+    if entry["messages"].is_array() {
+        let expected: Vec<String> = list(&entry["messages"]).iter().map(text).collect();
+        let ours: Vec<String> = packet.transport.iter().map(|m| hex(m)).collect();
+        assert_eq!(ours, expected, "{context}");
+        assert_eq!(hex(&encoded), text(&entry["packet"]), "{context}");
+    } else {
+        let lengths: Vec<u64> = list(&entry["message_bytes"])
+            .iter()
+            .map(|n| n.as_u64().expect("a length"))
+            .collect();
+        let ours: Vec<u64> = packet.transport.iter().map(|m| m.len() as u64).collect();
+        assert_eq!(ours, lengths, "{context}");
+        let hashes: Vec<String> = list(&entry["messages_sha256"]).iter().map(text).collect();
+        let ours: Vec<String> = packet.transport.iter().map(|m| sha256(m)).collect();
+        assert_eq!(ours, hashes, "{context}");
+        assert_eq!(sha256(&encoded), text(&entry["packet_sha256"]), "{context}");
+    }
+}
+
+#[test]
+fn the_offer_text_is_the_one_in_the_file() {
+    let file = file();
+    let offer = &file["offer"];
+    let fields = &offer["fields"];
+    let ours = PairOffer {
+        relay_url: text(&fields["relay_url"]),
+        link_device_id: text(&fields["link_device_id"]),
+        link_static_pubkey: bytes(&fields["link_static_pubkey"]),
+        offer_token: text(&fields["offer_token"]),
+        host_name: text(&fields["host_name"]),
+    };
+    assert_eq!(hex(&ours.encode_to_vec()), text(&offer["pair_offer"]));
+    assert_eq!(offer_text(&ours), text(&offer["text"]));
+    assert_eq!(parse_offer(&text(&offer["text"])).expect("parse"), ours);
+    assert_eq!(ours.link_static_pubkey, public_key(&file, "link_static"));
+}
+
+#[test]
+fn the_pairing_codes_are_the_ones_in_the_file() {
+    let file = file();
+    let codes = list(&file["pairing_codes"]["vectors"]);
+    assert!(codes.len() >= 4);
+    for case in codes {
+        assert_eq!(
+            pairing_code(&bytes(&case["handshake_hash"])),
+            text(&case["code"])
+        );
+    }
+    // One that starts with a zero, so a number printed bare would be short.
+    assert!(codes
+        .iter()
+        .any(|case| text(&case["code"]).starts_with('0')));
+}
+
+#[test]
+fn the_file_names_the_protocol_this_crate_speaks() {
+    let file = file();
+    let noise = &file["noise"];
+    assert_eq!(noise["protocol"], NOISE_PARAMS);
+    assert_eq!(text(&noise["prologue"]).as_bytes(), PROLOGUE);
+    assert_eq!(noise["chunk_bytes"], CHUNK as u64);
+    assert_eq!(
+        file["protocol_version"],
+        tether_link::remote::PROTOCOL_VERSION
+    );
+    assert_eq!(
+        text(&file["push"]["info"]).as_bytes(),
+        tether_link::push::INFO
+    );
+}
+
+#[test]
+fn every_handshake_and_transport_message_is_the_one_in_the_file() {
+    let file = file();
+    let sessions = list(&file["noise"]["sessions"]);
+    assert!(sessions.len() >= 2);
+    for session in sessions {
+        let name = &session["name"];
+        let (mut phone, mut link, _) = shake(&file, session);
+        let mut buffer = vec![0u8; 65535];
+        for (at, entry) in list(&session["transport"]).iter().enumerate() {
+            let context = format!("{name} transport {at}");
+            let (frame, plain) = entry_frame(entry);
+            if entry["from"] == "link" {
+                let packet = link.seal(&frame).expect("seal");
+                assert_packet(entry, &packet, &context);
+                let mut joined = Vec::new();
+                for message in &packet.transport {
+                    let n = phone.read_message(message, &mut buffer).expect("open");
+                    joined.extend_from_slice(&buffer[..n]);
+                }
+                assert_eq!(joined, plain, "{context}");
+            } else {
+                // The phone's side of the cut, done by hand.
+                let mut pieces: Vec<&[u8]> = plain.chunks(CHUNK).collect();
+                if pieces.is_empty() {
+                    pieces.push(&[]);
+                }
+                let mut transport = Vec::new();
+                for piece in pieces {
+                    let n = phone.write_message(piece, &mut buffer).expect("seal");
+                    transport.push(buffer[..n].to_vec());
+                }
+                let packet = Packet {
+                    handshake: vec![],
+                    transport,
+                };
+                assert_packet(entry, &packet, &context);
+                assert_eq!(link.open(&packet).expect("open"), frame, "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_sessions_cover_a_cut_frame_an_empty_one_and_both_directions() {
+    let file = file();
+    let entries: Vec<&Value> = list(&file["noise"]["sessions"])
+        .iter()
+        .flat_map(|session| list(&session["transport"]))
+        .collect();
+    let messages = |entry: &Value| {
+        entry["messages"]
+            .as_array()
+            .or(entry["message_bytes"].as_array())
+            .expect("messages")
+            .len()
+    };
+    assert!(entries.iter().any(|e| messages(e) > 1), "a cut frame");
+    assert!(
+        entries.iter().any(|e| e["frame_bytes"] == 0),
+        "an empty one"
+    );
+    for side in ["phone", "link"] {
+        // Twice from each side, so each direction's counter moves.
+        assert!(entries.iter().filter(|e| e["from"] == side).count() >= 2);
+    }
+}
+
+#[test]
+fn the_pairing_session_carries_the_pair_request_and_a_pair_result() {
+    let file = file();
+    let session = list(&file["noise"]["sessions"])
+        .iter()
+        .find(|session| session["name"] == "pairing")
+        .expect("a pairing session");
+    let (_, _, payload) = shake(&file, session);
+    let request = PairRequest::decode(payload.as_slice()).expect("a PairRequest");
+    let fields = &file["noise"]["pair_request"];
+    assert_eq!(request.offer_token, text(&fields["offer_token"]));
+    assert_eq!(
+        request.offer_token,
+        text(&file["offer"]["fields"]["offer_token"])
+    );
+    assert_eq!(request.device_id, text(&fields["device_id"]));
+    assert_eq!(request.device_name, text(&fields["device_name"]));
+    assert_eq!(request.platform, text(&fields["platform"]));
+    assert_eq!(request.signing_alg(), SigningAlg::EcdsaP256Sha256);
+    assert_eq!(fields["signing_alg"], "ECDSA_P256_SHA256");
+    assert_eq!(
+        request.device_static_pubkey,
+        public_key(&file, "phone_static")
+    );
+    assert_eq!(
+        request.device_push_pubkey,
+        public_key(&file, "push_recipient")
+    );
+    assert_eq!(
+        request.device_signing_pubkey,
+        bytes(&fields["device_signing_pubkey"])
+    );
+    // Nothing in it the file does not say.
+    assert_eq!(request.encode_to_vec(), payload);
+
+    let (first, _) = entry_frame(&list(&session["transport"])[0]);
+    assert_eq!(first.id, 0);
+    let Some(frame::Body::Push(pushed)) = first.body else {
+        panic!("the first Frame after a pairing handshake is a Push");
+    };
+    let Some(push::Kind::Pair(result)) = pushed.kind else {
+        panic!("and the Push is a PairResult");
+    };
+    assert!(result.accepted);
+}
+
+#[test]
+fn a_session_starts_with_hello() {
+    let file = file();
+    let session = list(&file["noise"]["sessions"])
+        .iter()
+        .find(|session| session["name"] == "session")
+        .expect("a session");
+    let (first, _) = entry_frame(&list(&session["transport"])[0]);
+    let Some(frame::Body::Request(asked)) = first.body else {
+        panic!("a Request");
+    };
+    let Some(request::Kind::Hello(hello)) = asked.kind else {
+        panic!("Hello first");
+    };
+    assert_eq!(
+        hello.protocol_version,
+        tether_link::remote::PROTOCOL_VERSION
+    );
+}
+
+fn push_kind(name: &str) -> PushKind {
+    PushKind::from_str_name(name).unwrap_or_else(|| panic!("no PushKind {name}"))
+}
+
+#[test]
+fn the_sealed_pushes_open_with_the_recipient_key() {
+    let file = file();
+    let private = private_key(&file, "push_recipient");
+    let vectors = list(&file["push"]["vectors"]);
+    assert!(vectors.len() >= 2);
+    for vector in vectors {
+        let name = &vector["name"];
+        let kind = push_kind(&text(&vector["push_kind"]));
+        assert_eq!(bytes(&vector["aad"]), [kind as i32 as u8], "{name}");
+        let sealed = bytes(&vector["sealed"]);
+        // The encapsulated key first: here, the fixed ephemeral public key.
+        assert_eq!(sealed[..32], public_key(&file, "push_ephemeral")[..]);
+
+        let plain = bytes(&vector["sealed_push"]);
+        let expected = SealedPush::decode(plain.as_slice()).expect("a SealedPush");
+        assert_eq!(expected.encode_to_vec(), plain, "{name}");
+        let opened = tether_link::push::open(&private, kind, &sealed).expect("open");
+        assert_eq!(opened, expected, "{name}");
+
+        // Under another kind, or with a bit changed, it does not open.
+        let other = if kind == PushKind::Ask {
+            PushKind::Wake
+        } else {
+            PushKind::Ask
+        };
+        assert!(tether_link::push::open(&private, other, &sealed).is_err());
+        let mut bent = sealed.clone();
+        *bent.last_mut().expect("bytes") ^= 1;
+        assert!(tether_link::push::open(&private, kind, &bent).is_err());
+    }
+}
+
+#[test]
+fn the_ask_push_says_what_the_file_describes() {
+    let file = file();
+    let vector = list(&file["push"]["vectors"])
+        .iter()
+        .find(|vector| vector["name"] == "ask")
+        .expect("an ask");
+    let private = private_key(&file, "push_recipient");
+    let opened =
+        tether_link::push::open(&private, PushKind::Ask, &bytes(&vector["sealed"])).expect("open");
+    assert_eq!(opened.counter, 4);
+    let Some(sealed_push::Kind::Ask(ask)) = opened.kind else {
+        panic!("an ask");
+    };
+    assert_eq!(ask.subject_seq, 15);
+    assert_eq!(ask.tool, "sandbox.exec");
+}
+
+#[test]
+fn what_the_link_seals_opens_the_same_way() {
+    // The link's own sealing uses a new ephemeral key each time, so its
+    // bytes cannot be in the file. It is the same construction: what it
+    // seals to the file's recipient opens with the file's private key.
+    let file = file();
+    let vector = &list(&file["push"]["vectors"])[0];
+    let push = SealedPush::decode(bytes(&vector["sealed_push"]).as_slice()).expect("push");
+    let kind = push_kind(&text(&vector["push_kind"]));
+    let sealed =
+        tether_link::push::seal(&public_key(&file, "push_recipient"), kind, &push).expect("seal");
+    assert_ne!(hex(&sealed), text(&vector["sealed"]));
+    assert_eq!(sealed.len(), bytes(&vector["sealed"]).len());
+    let opened = tether_link::push::open(&private_key(&file, "push_recipient"), kind, &sealed)
+        .expect("open");
+    assert_eq!(opened, push);
+}
