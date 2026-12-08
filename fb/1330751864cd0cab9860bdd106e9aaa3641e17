@@ -1,0 +1,107 @@
+.github/workflows/ci.yml
+  s_830eda70c48de9::t_86d9ff90ab5b23 43-44
+  s_830eda70c48de9::t_f31642a7b5afb6 55
+CHANGELOG.md
+  s_830eda70c48de9::t_f31642a7b5afb6 9
+crates/tether-link/src/session.rs
+  s_830eda70c48de9::t_55803f412d048c 110-126
+crates/tether-link/tests/session_vectors.rs
+  s_830eda70c48de9::t_2d64e383507bee 1-16,19-249,253-329,334-350,355-399,404-469,472-473,476-477
+  s_830eda70c48de9::t_d7247aa53e76c9 17-18,250-252,330-333,351-354,400-403,470-471,474-475
+docs/REMOTE.md
+  s_830eda70c48de9::t_f31642a7b5afb6 571-582,789-790
+proto/remote-session-vectors.json
+  s_830eda70c48de9::t_9290a126d26c46 1-227
+scripts/remote_session_vectors.py
+  s_830eda70c48de9::t_969e63a13000a2 1-300,302-477,479-607
+  s_830eda70c48de9::t_9290a126d26c46 301,478
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "fb1330751864cd0cab9860bdd106e9aaa3641e17",
+  "branch": "remote-vectors",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:8a64d9d69a148910f8ac20dcd5187f8d898e83a5d20d49883338584db537b5c2",
+      "total_additions": 1361,
+      "total_deletions": 17,
+      "accepted_lines": 1346,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:8a64d9d69a148910f8ac20dcd5187f8d898e83a5d20d49883338584db537b5c2",
+      "stats": {
+        "total_additions": 1361,
+        "total_deletions": 17,
+        "accepted_lines": 1346,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/ci.yml": {
+            "total_additions": 4,
+            "total_deletions": 2,
+            "accepted_lines": 3,
+            "overriden_lines": 0
+          },
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/session.rs": {
+            "total_additions": 17,
+            "total_deletions": 0,
+            "accepted_lines": 17,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/session_vectors.rs": {
+            "total_additions": 487,
+            "total_deletions": 10,
+            "accepted_lines": 477,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 14,
+            "total_deletions": 1,
+            "accepted_lines": 14,
+            "overriden_lines": 0
+          },
+          "proto/remote-session-vectors.json": {
+            "total_additions": 227,
+            "total_deletions": 0,
+            "accepted_lines": 227,
+            "overriden_lines": 0
+          },
+          "scripts/remote_session_vectors.py": {
+            "total_additions": 611,
+            "total_deletions": 4,
+            "accepted_lines": 607,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"fb1330751864cd0cab9860bdd106e9aaa3641e17","tree":"75aecd0fe87f157588ed0e15d429efaec8ad1415","files":{".github/workflows/ci.yml":"6df53228728ec527fd3dc8e55cfe4d43a74ca46a","CHANGELOG.md":"ec65546c2147f87e7b933c2432cb01e7af90c720","crates/tether-link/src/session.rs":"edbe9c1a3f3dc15faea221990b7879c2b17f2248","crates/tether-link/tests/session_vectors.rs":"7ab9d53c007f99aa0b4240ca32670bde031e115a","docs/REMOTE.md":"438d18a2812fb60d6f7dc8d91879b05f2fd8247b","proto/remote-session-vectors.json":"cafd5ce17c6e7691e4d7a833e99c85e6b3b25e12","scripts/remote_session_vectors.py":"a2939e531fde96925af9036c8cc4866e3cef877c"},"digest":"6d62b049a360217d2ec75dbab88e18b13e6661943bcfb38660f81eeabfa9b9f7"}
+}
