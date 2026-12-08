@@ -1495,3 +1495,87 @@ async fn a_model_only_run_says_so_in_run_created() {
     };
     assert_eq!(created["model_only"], true);
 }
+
+/// Says yes, and notes what was in the trace when it was told to expect
+/// the ask.
+struct Early {
+    path: PathBuf,
+    /// The subject it was told to expect, and whether the trace already
+    /// held a `policy.ask` at that moment.
+    expected: std::sync::Mutex<Vec<(u64, bool)>>,
+}
+
+#[async_trait]
+impl Answerer for Early {
+    fn expect(&self, ask: &AskRequest) {
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let recorded = text.contains(r#""type":"policy.ask""#);
+        self.expected
+            .lock()
+            .expect("lock")
+            .push((ask.subject, recorded));
+    }
+
+    async fn answer(&self, ask: &AskRequest) -> AskOutcome {
+        let expected = self.expected.lock().expect("lock").clone();
+        assert_eq!(expected.len(), 1, "expect comes first, once");
+        assert_eq!(expected[0].0, ask.subject);
+        AskOutcome::Answered {
+            allow: true,
+            answered_by: "tester".into(),
+            detail: AnswerDetail::default(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_answerer_is_told_of_an_ask_before_the_ask_is_in_the_trace() {
+    // Whoever answers from outside reads the trace to learn of an ask. If
+    // the answerer heard of it only afterwards, an answer could arrive
+    // with nobody yet there to take it.
+    let path = trace_path("expect_before_ask");
+    let answerer = Arc::new(Early {
+        path: path.clone(),
+        expected: std::sync::Mutex::default(),
+    });
+    let config = RunConfig::new(RunId("run_test".into()), path.clone());
+    let deps = RunDeps {
+        model: Arc::new(script()),
+        tools: Arc::new(EchoTools::default()),
+        policy: Arc::new(RulePolicy::from_toml(ASK_ECHO).expect("policy")),
+        sandbox: None,
+        answerer: answerer.clone(),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+        replay: None,
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    run.complete(request("say hi")).await.expect("completion");
+    run.call_tool("call_1", "sandbox.echo", json!({"say": "hi"}))
+        .await
+        .expect("allowed");
+
+    let expected = answerer.expected.lock().expect("lock").clone();
+    assert_eq!(expected.len(), 1);
+    assert!(!expected[0].1, "the ask was already in the trace");
+    let text = std::fs::read_to_string(&path).expect("trace");
+    assert!(text.contains(r#""type":"policy.ask""#), "and it is now");
+}
+
+#[tokio::test]
+async fn a_released_run_has_let_go_of_its_trace() {
+    // A resume opens the trace for writing straight after the halted run
+    // is put down. A trace has one writer, so it must be free by then,
+    // every time and not only usually.
+    for round in 0..25 {
+        let path = trace_path(&format!("release_{round}"));
+        let mut run = start(&path, Arc::new(EchoTools::default()), Arc::new(AllowAll))
+            .await
+            .expect("start");
+        run.complete(request("say hi")).await.expect("completion");
+        run.halt_as_recorded("stopped", false).await.expect("halt");
+        run.release().await;
+        tether_trace::TraceWriter::open_append(&path).expect("the trace is free");
+        verify(&path).expect("and whole");
+    }
+}
