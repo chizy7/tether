@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Test vectors for what a phone and the link say to each other before any
 signature: the pairing offer's text, the Noise handshake, the pairing code,
-how a Frame is cut into transport messages, and a sealed push.
-docs/REMOTE.md, "Sessions", "Pairing" and "Push encryption", is the
-specification; this is a second implementation of it, apart from the link's
+how a Frame is cut into transport messages, and a sealed push. It also
+holds messages from a link newer than the reader, with values the reader
+does not know. docs/REMOTE.md, "Sessions", "Pairing", "Push encryption" and
+"Unknown values", is the specification; this is a second implementation of it, apart from the link's
 Rust (which uses the `snow` and `hpke` crates) and the app's Swift, which
 both test against the file this writes.
 
@@ -515,13 +516,184 @@ def push_vectors():
     return vectors
 
 
+# What a newer link might send: a number no enum of this version has, and a
+# field no message of this version has.
+UNKNOWN_ENUM = 42
+UNKNOWN_FIELD = 15
+
+RUN_ID = "run_1796515200000_0"
+
+UNKNOWN_RUN = {
+    "run_id": RUN_ID,
+    "project_id": "tether",
+    "agent": "fixer",
+    "model": "claude-opus-5-5",
+    "state": UNKNOWN_ENUM,
+    "state_reason": "waiting for a reviewer",
+    "started_at": "2026-12-07T00:00:00Z",
+    "updated_at": "2026-12-07T00:04:10Z",
+    "steps": 3,
+    "last_seq": 21,
+    "last_step": {
+        "run_id": RUN_ID,
+        "step": 3,
+        "kind": UNKNOWN_ENUM,
+        "title": "Hand the change to a reviewer",
+        "tool_calls": 1,
+        "cost_usd_micros": 4200,
+        "cumulative_usd_micros": 18900,
+        "tokens": 1310,
+        "started_at": "2026-12-07T00:04:02Z",
+        "duration_ms": 8000,
+        "first_seq": 16,
+        "last_seq": 21,
+    },
+    "pending_asks": 1,
+    "sandbox": "process",
+}
+
+UNKNOWN_ASK = {
+    "run_id": RUN_ID,
+    "subject_seq": 15,
+    "step": 2,
+    "prompt": "Run cargo test?",
+    "tool": "exec",
+    "server": "sandbox",
+    "args_json": '{"command":"cargo test"}',
+    "rule": "ask-before-exec",
+    "raised_at": "2026-12-07T00:00:00Z",
+    "expires_at": "2026-12-07T00:10:00Z",
+    "on_timeout": "halt",
+    "status": UNKNOWN_ENUM,
+    "nonce": bytes(range(0x10, 0x20)).hex(),
+}
+
+UNKNOWN_PUSH = {
+    "sent_at_unix": 1796515320,
+    "counter": 6,
+    "unknown_field": UNKNOWN_FIELD,
+    "unknown_field_bytes": (text(1, RUN_ID) + text(2, "fixer")).hex(),
+}
+
+
+def step_summary(fields):
+    return (
+        text(1, fields["run_id"])
+        + number(2, fields["step"])
+        + number(3, fields["kind"])
+        + text(5, fields["title"])
+        + number(7, fields["tool_calls"])
+        + number(9, fields["cost_usd_micros"])
+        + number(10, fields["cumulative_usd_micros"])
+        + number(11, fields["tokens"])
+        + text(12, fields["started_at"])
+        + number(13, fields["duration_ms"])
+        + number(14, fields["first_seq"])
+        + number(15, fields["last_seq"])
+    )
+
+
+def run_summary(fields):
+    return (
+        text(1, fields["run_id"])
+        + text(2, fields["project_id"])
+        + text(3, fields["agent"])
+        + text(4, fields["model"])
+        + number(5, fields["state"])
+        + text(6, fields["state_reason"])
+        + text(7, fields["started_at"])
+        + text(8, fields["updated_at"])
+        + number(9, fields["steps"])
+        + number(10, fields["last_seq"])
+        + message(11, step_summary(fields["last_step"]))
+        + number(13, fields["pending_asks"])
+        + text(17, fields["sandbox"])
+    )
+
+
+def ask(fields):
+    return (
+        text(1, fields["run_id"])
+        + number(2, fields["subject_seq"])
+        + number(3, fields["step"])
+        + text(4, fields["prompt"])
+        + text(5, fields["tool"])
+        + text(6, fields["server"])
+        + text(7, fields["args_json"])
+        + text(9, fields["rule"])
+        + text(10, fields["raised_at"])
+        + text(11, fields["expires_at"])
+        + text(12, fields["on_timeout"])
+        + number(14, fields["status"])
+        + blob(16, bytes.fromhex(fields["nonce"]))
+    )
+
+
+def unknown_push(fields):
+    return (
+        number(1, fields["sent_at_unix"])
+        + number(2, fields["counter"])
+        + message(fields["unknown_field"], bytes.fromhex(fields["unknown_field_bytes"]))
+    )
+
+
+def unknown_value_vectors():
+    push = unknown_push(UNKNOWN_PUSH)
+    aad = bytes([UNKNOWN_ENUM])
+    sealed = hpke_seal(PUSH_EPHEMERAL, x25519_public(PUSH_RECIPIENT), PUSH_INFO, aad, push)
+    assert hpke_open(PUSH_RECIPIENT, PUSH_INFO, aad, sealed) == push
+    return [
+        {
+            "name": "run_summary",
+            "message": "remote.RunSummary",
+            "about": (
+                f"state is {UNKNOWN_ENUM} and last_step.kind is {UNKNOWN_ENUM}, which "
+                "no RunStateKind and no StepKind is. The run is shown, as "
+                f"'state {UNKNOWN_ENUM}' with state_reason as its text, among the "
+                "active runs; its last step is shown as TOOL with its title, cost "
+                "and seqs intact."
+            ),
+            "fields": UNKNOWN_RUN,
+            "protobuf": run_summary(UNKNOWN_RUN).hex(),
+        },
+        {
+            "name": "ask",
+            "message": "remote.Ask",
+            "about": (
+                f"status is {UNKNOWN_ENUM}, which no Ask.Status is. The ask is "
+                "shown, read-only; no Answer and no Resume is sent for it."
+            ),
+            "fields": UNKNOWN_ASK,
+            "protobuf": ask(UNKNOWN_ASK).hex(),
+        },
+        {
+            "name": "sealed_push",
+            "message": "remote.SealedPush",
+            "about": (
+                f"What the push is about is in field {UNKNOWN_FIELD}, which is not "
+                "one of the kinds, so a reader of this version finds no kind set. "
+                "It shows a generic notification and does not drop the push. "
+                "unknown_field_bytes is that field's content, which such a reader "
+                "cannot interpret. sealed is the push sealed as in 'push' above, "
+                f"with aad the one byte {UNKNOWN_ENUM}, a relay.PushKind this "
+                "version does not have either."
+            ),
+            "fields": UNKNOWN_PUSH,
+            "protobuf": push.hex(),
+            "aad": aad.hex(),
+            "sealed": sealed.hex(),
+        },
+    ]
+
+
 def build():
     return {
         "about": (
             "Test vectors for a session between a phone and the link in "
             f"proto/remote.proto {PROTOCOL_VERSION}, written by "
             "scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, "
-            "'Sessions', 'Pairing' and 'Push encryption'. Every value that is bytes "
+            "'Sessions', 'Pairing', 'Push encryption' and 'Unknown values'. Every "
+            "value that is bytes "
             "is lowercase hex. The signatures are in remote-vectors.json."
         ),
         "protocol_version": PROTOCOL_VERSION,
@@ -582,6 +754,17 @@ def build():
             "aead_id": 0x0003,
             "vectors": push_vectors(),
         },
+        "unknown_values": {
+            "about": (
+                "Messages as a link newer than the reader might send them, each as "
+                "protobuf: an enum value this version does not define, and a field "
+                "it does not have. A reader decodes every one without error, keeps "
+                "the number it does not know, and shows what docs/REMOTE.md, "
+                "'Unknown values', says. fields is what each message holds; a field "
+                "that is not listed is not set."
+            ),
+            "vectors": unknown_value_vectors(),
+        },
     }
 
 
@@ -603,5 +786,6 @@ else:
     print(
         f"{out.name}: {len(sessions)} handshakes, {frames} frames, "
         f"{len(built['pairing_codes']['vectors'])} codes and "
-        f"{len(built['push']['vectors'])} pushes hold"
+        f"{len(built['push']['vectors'])} pushes hold, with "
+        f"{len(built['unknown_values']['vectors'])} messages of unknown values"
     )
