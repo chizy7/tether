@@ -14,8 +14,8 @@ use sha2::{Digest as _, Sha256};
 use tether_link::pair::{offer_text, parse_offer};
 use tether_link::relay::PushKind;
 use tether_link::remote::{
-    frame, push, request, response, sealed_push, Frame, Packet, PairOffer, PairRequest, SealedPush,
-    SigningAlg,
+    ask, frame, push, request, response, sealed_push, Ask, Frame, Packet, PairOffer, PairRequest,
+    RunStateKind, RunSummary, SealedPush, SigningAlg, StepKind,
 };
 use tether_link::session::{pairing_code, Handshake, Transport, CHUNK, NOISE_PARAMS, PROLOGUE};
 
@@ -474,4 +474,85 @@ fn what_the_link_seals_opens_the_same_way() {
     let opened = tether_link::push::open(&private_key(&file, "push_recipient"), kind, &sealed)
         .expect("open");
     assert_eq!(opened, push);
+}
+
+/// The forward-compat entry called `name`: its fields and its protobuf.
+fn unknown_value(file: &Value, name: &str, message: &str) -> (Value, Vec<u8>) {
+    let vector = list(&file["unknown_values"]["vectors"])
+        .iter()
+        .find(|vector| vector["name"] == name)
+        .unwrap_or_else(|| panic!("no unknown-values entry {name}"));
+    assert_eq!(vector["message"], message, "{name}");
+    (vector["fields"].clone(), bytes(&vector["protobuf"]))
+}
+
+#[test]
+fn a_run_summary_with_an_unknown_state_and_step_kind_is_read_and_kept() {
+    // docs/REMOTE.md, "Unknown values": a newer link sends an enum value
+    // this version does not have. It decodes, and the number is kept.
+    let file = file();
+    let (fields, plain) = unknown_value(&file, "run_summary", "remote.RunSummary");
+    let run = RunSummary::decode(plain.as_slice()).expect("a RunSummary");
+
+    assert_eq!(i64::from(run.state), fields["state"]);
+    assert_eq!(run.state, 42);
+    assert!(RunStateKind::try_from(run.state).is_err());
+    let step = run.last_step.as_ref().expect("a last step");
+    assert_eq!(i64::from(step.kind), fields["last_step"]["kind"]);
+    assert_eq!(step.kind, 42);
+    assert!(StepKind::try_from(step.kind).is_err());
+
+    // Nothing else is lost to the values that are not known.
+    assert_eq!(run.run_id, text(&fields["run_id"]));
+    assert_eq!(run.agent, text(&fields["agent"]));
+    assert_eq!(run.state_reason, text(&fields["state_reason"]));
+    assert_eq!(u64::from(run.pending_asks), fields["pending_asks"]);
+    assert_eq!(step.title, text(&fields["last_step"]["title"]));
+    assert_eq!(step.cost_usd_micros, fields["last_step"]["cost_usd_micros"]);
+    assert_eq!(step.first_seq, fields["last_step"]["first_seq"]);
+    assert_eq!(step.last_seq, fields["last_step"]["last_seq"]);
+    // Written again, it is the same bytes: 42 goes on as 42.
+    assert_eq!(run.encode_to_vec(), plain);
+}
+
+#[test]
+fn an_ask_with_an_unknown_status_is_read_and_kept() {
+    let file = file();
+    let (fields, plain) = unknown_value(&file, "ask", "remote.Ask");
+    let ask = Ask::decode(plain.as_slice()).expect("an Ask");
+
+    assert_eq!(i64::from(ask.status), fields["status"]);
+    assert_eq!(ask.status, 42);
+    assert!(ask::Status::try_from(ask.status).is_err());
+
+    assert_eq!(ask.run_id, text(&fields["run_id"]));
+    assert_eq!(ask.subject_seq, fields["subject_seq"]);
+    assert_eq!(ask.prompt, text(&fields["prompt"]));
+    assert_eq!(ask.args_json, text(&fields["args_json"]));
+    assert_eq!(ask.on_timeout, text(&fields["on_timeout"]));
+    assert_eq!(ask.nonce, bytes(&fields["nonce"]));
+    assert_eq!(ask.encode_to_vec(), plain);
+}
+
+#[test]
+fn a_sealed_push_of_an_unknown_kind_is_read_with_no_kind_set() {
+    let file = file();
+    let (fields, plain) = unknown_value(&file, "sealed_push", "remote.SealedPush");
+
+    // The field really is one this version does not have: the bytes end
+    // with its tag, its length and its content.
+    let number = fields["unknown_field"].as_u64().expect("a field number");
+    assert!(!(3..=6).contains(&number), "{number} is a kind");
+    assert!(number < 16, "a one-byte tag");
+    let content = bytes(&fields["unknown_field_bytes"]);
+    let mut field = vec![(number as u8) << 3 | 2, content.len() as u8];
+    field.extend_from_slice(&content);
+    assert!(plain.ends_with(&field));
+
+    let push = SealedPush::decode(plain.as_slice()).expect("a SealedPush");
+    assert_eq!(push.kind, None);
+    assert_eq!(push.sent_at_unix, fields["sent_at_unix"]);
+    assert_eq!(push.counter, fields["counter"]);
+    // Everything before the unknown field is what the link read.
+    assert_eq!(push.encode_to_vec(), plain[..plain.len() - field.len()]);
 }

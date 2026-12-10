@@ -1,5 +1,5 @@
 {
-  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.2.1, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing' and 'Push encryption'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
+  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.2.1, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing', 'Push encryption' and 'Unknown values'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
   "protocol_version": "0.2.1",
   "keys": {
     "about": "Test keys only, all X25519: private_key is the 32 bytes handed to the X25519 function, which clamps them; public_key is 32 bytes. A real handshake and a real push use a new random ephemeral key each time; these are fixed so the bytes can be compared.",
@@ -221,6 +221,80 @@
         "aad": "04",
         "sealed_push": "08bccbd2d80610053200",
         "sealed": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519c989b2df6c08e6a4004e93f0e4e2ca236bfe2141be8af37863d0"
+      }
+    ]
+  },
+  "unknown_values": {
+    "about": "Messages as a link newer than the reader might send them, each as protobuf: an enum value this version does not define, and a field it does not have. A reader decodes every one without error, keeps the number it does not know, and shows what docs/REMOTE.md, 'Unknown values', says. fields is what each message holds; a field that is not listed is not set.",
+    "vectors": [
+      {
+        "name": "run_summary",
+        "message": "remote.RunSummary",
+        "about": "state is 42 and last_step.kind is 42, which no RunStateKind and no StepKind is. The run is shown, as 'state 42' with state_reason as its text, among the active runs; its last step is shown as TOOL with its title, cost and seqs intact.",
+        "fields": {
+          "run_id": "run_1796515200000_0",
+          "project_id": "tether",
+          "agent": "fixer",
+          "model": "claude-opus-5-5",
+          "state": 42,
+          "state_reason": "waiting for a reviewer",
+          "started_at": "2026-12-07T00:00:00Z",
+          "updated_at": "2026-12-07T00:04:10Z",
+          "steps": 3,
+          "last_seq": 21,
+          "last_step": {
+            "run_id": "run_1796515200000_0",
+            "step": 3,
+            "kind": 42,
+            "title": "Hand the change to a reviewer",
+            "tool_calls": 1,
+            "cost_usd_micros": 4200,
+            "cumulative_usd_micros": 18900,
+            "tokens": 1310,
+            "started_at": "2026-12-07T00:04:02Z",
+            "duration_ms": 8000,
+            "first_seq": 16,
+            "last_seq": 21
+          },
+          "pending_asks": 1,
+          "sandbox": "process"
+        },
+        "protobuf": "0a1372756e5f313739363531353230303030305f3012067465746865721a056669786572220f636c617564652d6f7075732d352d35282a321677616974696e6720666f7220612072657669657765723a14323032362d31322d30375430303a30303a30305a4214323032362d31322d30375430303a30343a31305a480350155a610a1372756e5f313739363531353230303030305f301003182a2a1d48616e6420746865206368616e676520746f2061207265766965776572380148e82050d49301589e0a6214323032362d31322d30375430303a30343a30325a68c03e7010781568018a010770726f63657373"
+      },
+      {
+        "name": "ask",
+        "message": "remote.Ask",
+        "about": "status is 42, which no Ask.Status is. The ask is shown, read-only; no Answer and no Resume is sent for it.",
+        "fields": {
+          "run_id": "run_1796515200000_0",
+          "subject_seq": 15,
+          "step": 2,
+          "prompt": "Run cargo test?",
+          "tool": "exec",
+          "server": "sandbox",
+          "args_json": "{\"command\":\"cargo test\"}",
+          "rule": "ask-before-exec",
+          "raised_at": "2026-12-07T00:00:00Z",
+          "expires_at": "2026-12-07T00:10:00Z",
+          "on_timeout": "halt",
+          "status": 42,
+          "nonce": "101112131415161718191a1b1c1d1e1f"
+        },
+        "protobuf": "0a1372756e5f313739363531353230303030305f30100f1802220f52756e20636172676f20746573743f2a0465786563320773616e64626f783a187b22636f6d6d616e64223a22636172676f2074657374227d4a0f61736b2d6265666f72652d657865635214323032362d31322d30375430303a30303a30305a5a14323032362d31322d30375430303a31303a30305a620468616c74702a820110101112131415161718191a1b1c1d1e1f"
+      },
+      {
+        "name": "sealed_push",
+        "message": "remote.SealedPush",
+        "about": "What the push is about is in field 15, which is not one of the kinds, so a reader of this version finds no kind set. It shows a generic notification and does not drop the push. unknown_field_bytes is that field's content, which such a reader cannot interpret. sealed is the push sealed as in 'push' above, with aad the one byte 42, a relay.PushKind this version does not have either.",
+        "fields": {
+          "sent_at_unix": 1796515320,
+          "counter": 6,
+          "unknown_field": 15,
+          "unknown_field_bytes": "0a1372756e5f313739363531353230303030305f3012056669786572"
+        },
+        "protobuf": "08f8cbd2d80610067a1c0a1372756e5f313739363531353230303030305f3012056669786572",
+        "aad": "2a",
+        "sealed": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519c9cdb2df6c08e6a7485265ffdd1c5d979d1ed6cfc1fac246823592d4f6f18eea823635937b0a0b900f7ba5646c85a990bec489f6dc06"
       }
     ]
   }
