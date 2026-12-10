@@ -580,6 +580,45 @@ file from its own Noise and HPKE, worked out from their specifications,
 and the link's tests reproduce it with the `snow` and `hpke` crates. CI
 runs both.
 
+## Unknown values
+
+"Additive within a major" means a phone will meet values it does not know:
+a newer link sends an enum value or a field that was added in a later
+minor. The rule, for both sides: **an unknown value never hides data and
+never makes an action more permissive.** Display degrades to a generic
+form; actions fail closed; the record stays complete.
+
+| Where | Unknown value is | Why |
+| --- | --- | --- |
+| `RunStateKind` in `RunSummary`, `RunState`, `RunStatePush` | Shown. The run appears in the fleet with the label "state N" and `state_reason` as its text, grouped with active runs. `Halt` stays available (it only stops things). `Answer` is available only for asks the run lists; `Resume` only when `resumable` is true, which is a bool and never unknown | A run that vanishes from the phone because the link grew a state is the one failure the app exists to prevent |
+| `StepKind` | Shown as `TOOL` with the step's `title`, `cost` and seqs intact; never dropped | The scrubber's job is every step |
+| `StepKind` in `also` | Left out | A hint |
+| `Marker.Kind` | Left out | A hint, and `derived` anyway |
+| `Ask.Status` | The ask is shown, read-only, with "update the app to act on this"; no `Answer` or `Resume` is sent for it | An action against a status the phone cannot read must not be guessed at |
+| `on_timeout` (a string) | Shown as its text | |
+| `Reversible` | Treated as `REVERSIBLE_UNKNOWN`: the strongest confirmation the app has | Conservative by construction |
+| `ToolCallView.decision` (a string) | Shown as its text | |
+| `Error.Code` | The generic error, with `message` shown verbatim | The message is written for a person |
+| `SealedPush.kind` (notification extension) | A generic notification: "activity on <agent>" if `agent` is readable, else "activity on a run"; never silently dropped | A push that is dropped is an ask nobody saw |
+| `PushKind` at the relay | Delivered at the default interruption level | The relay only routes |
+| `Request.kind` at the link | `UNSUPPORTED` | The link is older than the phone; the phone shows "update tether-link" |
+| `Push.kind` at the phone | Ignored and logged once | |
+| Any unknown field | Ignored, as protobuf does | |
+
+Two more rules that follow from it:
+
+- When a phone sees a `HelloAck.protocol_version` with a higher minor than
+  its own, or meets any unknown value, it shows one banner per session:
+  "tether-link is newer than this app; some details may show generically."
+  It keeps working.
+- The session vectors (`proto/remote-session-vectors.json`) carry one
+  `RunSummary` with `state = 42` and `last_step.kind = 42`, one `Ask` with
+  `status = 42`, and one `SealedPush` whose `kind` is an unknown field
+  number, so a phone's mapper is tested against them, not against the
+  happy path alone. CI checks the link reads them without error.
+
+This changes nothing on the wire, so the proto version does not move.
+
 ## relay.proto 0.1.1
 
 Phone to relay and link to relay, one WebSocket each. Two rules: the relay
@@ -913,3 +952,4 @@ Designs agreed 2026-12-05; no checklist yet.
 | 17 | Framing on the relay | `remote.Packet` in `Envelope.ciphertext`: one handshake message, or the transport messages of one `Frame`; a new handshake per session, started by the phone | 2026-12-06 |
 | 18 | Who an envelope is from | The relay stamps `Envelope.from_device` on delivery; the link trusts it only to pick the stored key the handshake must then prove | 2026-12-06 |
 | 19 | Where `PairRequest` and `PairResult` travel | `PairRequest` is the payload of handshake message 3; `PairResult` is a `Push` | 2026-12-06 |
+| 20 | Unknown enum values and fields | Never hide data, never widen an action: runs and steps with unknown kinds are shown generically, asks with an unknown status are shown read-only, hints are dropped, errors fall back to the message text, unknown pushes show a generic notification. Tested by forward-compat entries in the session vectors | 2026-12-09 |
