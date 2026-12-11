@@ -1,0 +1,182 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_c8d2ebb0fc2fc6 11
+crates/tether-link/examples/loopback_relay.rs
+  s_830eda70c48de9::t_6e9be1ce0043dc 29-34,53-62,68-75,82-89
+crates/tether-link/src/lib.rs
+  s_830eda70c48de9::t_45953100400a89 51-61
+crates/tether-link/src/main.rs
+  s_830eda70c48de9::t_cb90ade2d4c4fd 129,131-135,137,145-149
+crates/tether-link/src/relay_client.rs
+  s_830eda70c48de9::t_37e35cfff49a59 16-17,21-34,69
+  s_830eda70c48de9::t_45953100400a89 84-108
+crates/tether-link/src/serve.rs
+  s_830eda70c48de9::t_cb90ade2d4c4fd 36,142-146,291-295,318-362,458-459,465-466,472,811-813,818-821,824-832,845-849,1413-1414,1433,1436-1437,1440-1441,1492,1496-1498
+  s_830eda70c48de9::t_c2b28494dca3d0 392,396-414
+crates/tether-link/src/session.rs
+  s_830eda70c48de9::t_c2b28494dca3d0 49-54,559-589
+crates/tether-link/src/store.rs
+  s_830eda70c48de9::t_37e35cfff49a59 13-16,148-157,221-224,300-346,448-454,470-499
+crates/tether-link/tests/end_to_end.rs
+  s_830eda70c48de9::t_82d2c817ed3019 19,21,865-874,879-1068
+crates/tether-link/tests/phone_stub.rs
+  s_830eda70c48de9::t_82d2c817ed3019 20-21,142-154
+crates/tether-link/tests/relay_alone.rs
+  s_830eda70c48de9::t_c8d2ebb0fc2fc6 1-149
+crates/tether-link/tests/relay_stub.rs
+  s_830eda70c48de9::t_6e9be1ce0043dc 7-9,46-50,112-138,149,152-154,161-163,194-199,243-256,274,280,288,414-417,420-439,463
+  s_830eda70c48de9::t_c2b28494dca3d0 355-360,362-363
+  s_830eda70c48de9::t_2d566d7aa49b28 361
+docs/REMOTE.md
+  s_830eda70c48de9::t_9e1aa9220cb813 622-649,658-682,729,908-911,1068-1069
+  s_830eda70c48de9::t_c2b28494dca3d0 683-692
+  s_830eda70c48de9::t_dd20f321016819 693-728,824-826
+  s_830eda70c48de9::t_0f1043b7d31506 738-741,775,777,814-819
+docs/remote-phone.md
+  s_830eda70c48de9::t_5373b40715ad2e 167-179,224-231
+proto/relay.proto
+  s_830eda70c48de9::t_0f1043b7d31506 8-11,45,47,84-89
+  s_830eda70c48de9::t_dd20f321016819 94-96
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "18a337e68a3706671d6acfa556b00941d84a56e6",
+  "branch": "relay-unpair-version",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:e740f1700c0f5c9f61a06a37e7099946fa88cf4bdff52febc2af707edcf958e1",
+      "total_additions": 1092,
+      "total_deletions": 68,
+      "accepted_lines": 972,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:e740f1700c0f5c9f61a06a37e7099946fa88cf4bdff52febc2af707edcf958e1",
+      "stats": {
+        "total_additions": 1092,
+        "total_deletions": 68,
+        "accepted_lines": 972,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 2,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/examples/loopback_relay.rs": {
+            "total_additions": 33,
+            "total_deletions": 1,
+            "accepted_lines": 32,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/lib.rs": {
+            "total_additions": 11,
+            "total_deletions": 1,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/main.rs": {
+            "total_additions": 14,
+            "total_deletions": 1,
+            "accepted_lines": 12,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/relay_client.rs": {
+            "total_additions": 42,
+            "total_deletions": 3,
+            "accepted_lines": 42,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/serve.rs": {
+            "total_additions": 115,
+            "total_deletions": 10,
+            "accepted_lines": 113,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/session.rs": {
+            "total_additions": 39,
+            "total_deletions": 0,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/store.rs": {
+            "total_additions": 104,
+            "total_deletions": 1,
+            "accepted_lines": 102,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 204,
+            "total_deletions": 2,
+            "accepted_lines": 202,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/phone_stub.rs": {
+            "total_additions": 19,
+            "total_deletions": 1,
+            "accepted_lines": 15,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/relay_alone.rs": {
+            "total_additions": 149,
+            "total_deletions": 0,
+            "accepted_lines": 149,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/relay_stub.rs": {
+            "total_additions": 101,
+            "total_deletions": 22,
+            "accepted_lines": 99,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/relay_versions.rs": {
+            "total_additions": 92,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 131,
+            "total_deletions": 17,
+            "accepted_lines": 121,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 21,
+            "total_deletions": 3,
+            "accepted_lines": 21,
+            "overriden_lines": 0
+          },
+          "proto/relay.proto": {
+            "total_additions": 15,
+            "total_deletions": 5,
+            "accepted_lines": 15,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"18a337e68a3706671d6acfa556b00941d84a56e6","tree":"d4a7042303792f9b9f1173ee99097234c1f0fffd","files":{"CHANGELOG.md":"04f7c5cd7fc8da5a89ffa772be67522db190f916","crates/tether-link/examples/loopback_relay.rs":"db486c89b541582b37eafbc9d88612fe51af7a31","crates/tether-link/src/lib.rs":"6cca9a2c2f3f9140a6cc2a82131e578dc77611d5","crates/tether-link/src/main.rs":"c50014020474ef9ac8eb48183f4af0ddd779bb22","crates/tether-link/src/relay_client.rs":"8b09910e353b4468e4dfa0b4dc82a5dc74c4201b","crates/tether-link/src/serve.rs":"8edf56fb34ed657ed4420355668cfced280ce9b9","crates/tether-link/src/session.rs":"602b002eb98715e4f58756d910bd298dad87f328","crates/tether-link/src/store.rs":"907fd7aa2b3cf749cd354102c94493c04317c764","crates/tether-link/tests/end_to_end.rs":"2f5d553e7e77eae91793d1cb64e2fb28dc162f7e","crates/tether-link/tests/phone_stub.rs":"b8e58078d0f332d301ca5ee5bfe02a9771874670","crates/tether-link/tests/relay_alone.rs":"7e4ba0140df0a9e8e96634fdbd5366d536c38cba","crates/tether-link/tests/relay_stub.rs":"8b9ab6f5d9d19f441d227a2483c4270ead2c79f3","docs/REMOTE.md":"8dd01e7cb48b214a1ea55565dbe5df159f5473b1","docs/remote-phone.md":"a9a9e00bf4ba66b745483395d8f3804b1231a2e9","proto/relay.proto":"447294cfaada13ea7571195cb7b72768eb3fdb1a"},"digest":"1e00770a7859b77b60ded93511149be34f5b1cb99a89ee8851a65b6344ad710c"}
+}
