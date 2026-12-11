@@ -619,7 +619,34 @@ Two more rules that follow from it:
 
 This changes nothing on the wire, so the proto version does not move.
 
-## relay.proto 0.1.1
+## Versions and tags
+
+Three numbers, and they are not the same number:
+
+- **Each protocol file has its own version**, in its header comment and in
+  its hello: `remote.proto` in `Hello` and `HelloAck`, `relay.proto` in
+  `RelayHello` and `RelayHelloAck`. A change that adds to the wire (a field,
+  a message, an enum value) bumps the second number and sets the third to
+  zero. A change that adds nothing to the wire and only pins down what was
+  loose (a comment, a rule in this document) bumps the third.
+- **Nothing inside a package breaks.** A break is a new package
+  (`tether.remote.v2`, `tether.relay.v2`), so two versions in one package
+  are compatible by construction. Only the first number is ever compared,
+  by anyone; the second and third are for people reading a log. A side that
+  meets a higher second number than its own carries on, and
+  [Unknown values](#unknown-values) says what it does with what it does
+  not know.
+- **The tag `remote-proto/vX.Y.Z` is its own series** over everything the
+  app pins in `proto/`: both protocol files and both vectors files. Its
+  last number goes up by one each time any of them changes, so it matches
+  neither file's version and is not meant to. `remote-proto/v0.2.4` is
+  `remote.proto` 0.2.1 with `relay.proto` 0.2.0.
+
+`remote.proto` 0.2.1 and `relay.proto` 0.1.1 each added to the wire and
+bumped the third number. That was before this rule was written down, and
+they are not renumbered.
+
+## relay.proto 0.2.0
 
 Phone to relay and link to relay, one WebSocket each. Two rules: the relay
 keeps no queue (a frame to an offline peer is dropped with `PEER_OFFLINE`
@@ -627,6 +654,78 @@ and the link decides whether to `Notify`; the phone re-syncs from the link
 on connect), and a push can wake a phone but never carries anything it can
 act on. The relay's account system is the app's; this file sees it only as
 an opaque bearer token.
+
+**Versions.** A relay refuses a `RelayHello` whose `protocol_version` has
+another first number than one it serves, or that it cannot read, with
+`UNSUPPORTED_VERSION` and a `message` naming what it serves, and closes the
+connection. It never refuses over the second or third number. Both clients
+check `RelayHelloAck.protocol_version` the same way: on another first
+number they disconnect and tell the person to update (`tether-link`, or the
+app), and on anything else they carry on. A client from before the code
+existed is shown the relay's `message`, which is why the message says it
+all. See [Versions and tags](#versions-and-tags).
+
+**Unpairing.** `Unpair` comes from either side and takes effect at the
+relay at once: nothing more is routed between the two. If the other side
+is connected the relay tells it, once, with a `peer` frame whose
+`PeerState` has `unpaired` set and `online` false. A client from before
+the field existed reads that as the peer going offline and ends the
+session, which is the right half of it. Nothing is queued for a side that
+is not connected, as nothing ever is: at its next `RelayHello` the device
+is missing from `RelayHelloAck.peers`, and that is the signal that lasts.
+So a client treats three things as one, "this pairing is gone at the
+relay":
+
+- a `peer` frame with `unpaired` set;
+- a device it holds as paired that is not in `RelayHelloAck.peers`;
+- `NOT_PAIRED` in answer to an `Envelope` or a `Notify` for that device.
+
+None of the three is authenticated by the other side: the relay says so
+and that is all. So they may only take access away. The link ends the
+device's session, reads nothing more from it and sends it no push, and
+marks it unpaired in `tether-link devices`; it keeps the device's record
+and its keys, and does not delete them. The mark stays until the device is
+paired again or revoked. A relay that lies about this can stop a phone
+reaching a link, which a relay can do anyway by not routing. The phone
+does the same for a link: it shows that the computer no longer has this
+phone paired, and offers to pair again.
+
+**Sizes.** `Envelope.ciphertext` is at most **1,048,915 bytes**, in both
+directions. That is the largest `Packet` a session makes. The session
+layer reads no `Frame` over 1 MiB (1,048,576 bytes as protobuf), and a
+frame of exactly that is cut into 16 pieces of 65,519 bytes and one of
+272. Each piece gains its 16-byte tag, and each is one `transport` entry
+with a one-byte field number and a length (three bytes for the 16 full
+ones, two for the last): 16 x 65,539 + 291 = 1,048,915. A handshake
+`Packet` is a few hundred bytes.
+
+A relay enforces that number on `ciphertext` and nothing else about what
+is inside, which it cannot read:
+
+- An `Envelope` whose `ciphertext` is larger is passed on to nobody. The
+  relay answers it with `UNKNOWN`, the frame's `id`, and a `message` that
+  names the limit, and keeps the connection open. For the sender this is a
+  packet that was lost, so the session it belonged to is over and the
+  phone starts another.
+- A relay need not read a WebSocket message that could not hold an
+  allowed frame at all. One over 1,114,112 bytes (1 MiB and 64 KiB, which
+  leaves room for the device ids around the largest `ciphertext`) it may
+  refuse unread, closing the connection with WebSocket status 1009,
+  "message too big". There is no frame `id` to answer at that point.
+
+Neither side should ever meet either. The link does not send a `Frame`
+over 1 MiB: a request whose answer would be larger is answered with an
+`Error` instead, and the phone asks for less (a smaller `limit`, or a blob
+in parts). A phone's frames are requests and are small. A sender that cuts
+a frame into more and smaller pieces than it has to pays 18 bytes or so
+for each and can go over the limit with a frame under 1 MiB; it is refused
+the same, so cut in full pieces.
+
+**Other refusals.** Asking for what the other kind of device asks for (a
+link sending `JoinOffer`, a phone sending `CreateOffer` or `AcceptPair`)
+is answered `UNKNOWN`. A `RelayHello` from a device id the relay knows as
+the other `DeviceKind` is answered `UNAUTHORIZED`. Both are mistakes in a
+client and not something a person is shown.
 
 ```protobuf
 syntax = "proto3";
@@ -636,7 +735,10 @@ package tether.relay.v1;
 // Phone <-> relay and link <-> relay, over one WebSocket each. The relay
 // routes Envelopes between a paired phone and link, sends APNs pushes to a
 // phone that is offline, and brokers pairing. It never sees a remote.Frame.
-// Protocol version 0.1.1.
+// Protocol version 0.2.0, also in RelayHello and RelayHelloAck. Only the
+// first number is compared: the relay refuses a RelayHello of another one
+// with UNSUPPORTED_VERSION, and a client leaves a relay whose RelayHelloAck
+// shows another one.
 
 message ClientFrame {
   uint64 id = 1;
@@ -670,9 +772,9 @@ message RelayFrame {
 message Empty {}
 
 message RelayError {
-  enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; }
+  enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; UNSUPPORTED_VERSION = 6; }
   Code code = 1;
-  string message = 2;
+  string message = 2;                 // for UNSUPPORTED_VERSION, names the versions the relay serves
 }
 
 enum DeviceKind { DEVICE_KIND_UNKNOWN = 0; PHONE = 1; LINK = 2; }
@@ -709,12 +811,19 @@ message Paired {
 
 message Unpair { string peer_device_id = 1; }
 
-message PeerState { string device_id = 1; bool online = 2; }
+// As a `peer` frame: the paired peer went online or offline, or, with
+// `unpaired`, the pairing is gone. That one is sent once, with `online`
+// false, to the other side of an Unpair if it is connected, and is never in
+// RelayHelloAck.peers. Nothing is kept for a peer that is not connected: it
+// finds the device missing from `peers` at its next RelayHello.
+message PeerState { string device_id = 1; bool online = 2; bool unpaired = 3; }
 
 // Routed only between paired peers, and between the two sides of a pairing
 // from PairStarted on. `ciphertext` is a remote.Packet. The relay drops it
 // if the peer is offline and answers PEER_OFFLINE; the link then decides
-// whether to Notify.
+// whether to Notify. `ciphertext` is at most 1048915 bytes, the largest
+// Packet a session makes; the relay passes on nothing larger and answers
+// UNKNOWN.
 message Envelope {
   string to_device = 1;
   bytes ciphertext = 2;
@@ -796,7 +905,10 @@ zeros. For a handshake hash of 32 zero bytes it is `245083`.
 `tether-link devices` lists paired devices; `tether-link devices revoke
 <id>` removes one. A running `serve` reads `devices.json` again within a
 second of the change, ends that device's session, and sends the relay
-`Unpair`.
+`Unpair`, which the relay passes on to the phone if it is connected (see
+"Unpairing" under [relay.proto](#relayproto-020)). A device the relay
+reports as unpaired is listed with `unpaired` and the time the link learnt
+of it.
 
 `pair` and `serve` both hold the link's one connection to the relay, so
 `pair` asks for `serve` to be stopped first.
@@ -953,3 +1065,5 @@ Designs agreed 2026-12-05; no checklist yet.
 | 18 | Who an envelope is from | The relay stamps `Envelope.from_device` on delivery; the link trusts it only to pick the stored key the handshake must then prove | 2026-12-06 |
 | 19 | Where `PairRequest` and `PairResult` travel | `PairRequest` is the payload of handshake message 3; `PairResult` is a `Push` | 2026-12-06 |
 | 20 | Unknown enum values and fields | Never hide data, never widen an action: runs and steps with unknown kinds are shown generically, asks with an unknown status are shown read-only, hints are dropped, errors fall back to the message text, unknown pushes show a generic notification. Tested by forward-compat entries in the session vectors | 2026-12-09 |
+| 21 | Telling the other side of an `Unpair` | `PeerState.unpaired`, sent once to a connected peer; nothing queued; a device missing from `RelayHelloAck.peers` is the durable signal and `NOT_PAIRED` on an `Envelope` or `Notify` means the same. Unauthenticated, so it only takes access away: the link marks the device unpaired and keeps its record and keys. Not a new frame (an older client would ignore it whole) and not a close code (one connection carries several pairings) | 2026-12-10 |
+| 22 | Relay protocol version | Compatibility is by the first number only, as for `Hello`; a break is a new package. The relay refuses another first number with `UNSUPPORTED_VERSION`, and the message names what it serves; clients check `RelayHelloAck.protocol_version` and on another first number disconnect and say to update. Numbering of the files and of the `remote-proto` tag is in "Versions and tags" | 2026-12-10 |

@@ -13,9 +13,24 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::relay::{
-    client_frame, relay_frame, ClientFrame, DeviceKind, RelayFrame, RelayHello, RelayHelloAck,
+    self, client_frame, relay_error, relay_frame, ClientFrame, DeviceKind, RelayFrame, RelayHello,
+    RelayHelloAck,
 };
 use crate::store::Identity;
+
+/// The relay and the link do not speak the same relay protocol: the relay
+/// refused the link's version, or answered with one of another first
+/// number. Trying again changes nothing; one of the two has to be updated.
+#[derive(Debug)]
+pub struct OtherVersion(pub String);
+
+impl std::fmt::Display for OtherVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for OtherVersion {}
 
 /// A connection to the relay that has said hello.
 pub struct RelayClient {
@@ -51,7 +66,7 @@ impl RelayClient {
         let mut client = Self { socket, next_id: 1 };
         let id = client
             .send(client_frame::Kind::Hello(RelayHello {
-                protocol_version: crate::relay::PROTOCOL_VERSION.to_owned(),
+                protocol_version: relay::PROTOCOL_VERSION.to_owned(),
                 kind: DeviceKind::Link as i32,
                 device_id: identity.device_id.clone(),
                 token: identity.link_token.clone(),
@@ -66,7 +81,31 @@ impl RelayClient {
                 continue;
             }
             return match frame.kind {
-                Some(relay_frame::Kind::HelloAck(ack)) => Ok((client, ack)),
+                Some(relay_frame::Kind::HelloAck(ack)) => {
+                    // The relay may not check, so the link does.
+                    if relay::major(&ack.protocol_version) != relay::major(relay::PROTOCOL_VERSION)
+                    {
+                        return Err(OtherVersion(format!(
+                            "the relay at {url} speaks relay protocol {:?} and this link {}: \
+                             update tether-link",
+                            ack.protocol_version,
+                            relay::PROTOCOL_VERSION
+                        ))
+                        .into());
+                    }
+                    Ok((client, ack))
+                }
+                Some(relay_frame::Kind::Error(error))
+                    if error.code() == relay_error::Code::UnsupportedVersion =>
+                {
+                    Err(OtherVersion(format!(
+                        "the relay at {url} does not serve this link's relay protocol, {}: \
+                         update tether-link. The relay said: {}",
+                        relay::PROTOCOL_VERSION,
+                        error.message
+                    ))
+                    .into())
+                }
                 Some(relay_frame::Kind::Error(error)) => {
                     bail!("the relay refused this link: {}", error.message)
                 }

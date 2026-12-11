@@ -46,6 +46,12 @@ pub const CHUNK: usize = NOISE_MAX - TAG;
 /// keeps a paired device from making the link hold arbitrary amounts.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
+/// The largest `Packet` as protobuf, which is the most a relay passes on
+/// in `Envelope.ciphertext`: a Frame of `MAX_FRAME` bytes cut into 16 full
+/// pieces and one of 272 bytes, each with its tag, its field number and its
+/// length. `docs/REMOTE.md`, "Sizes".
+pub const MAX_PACKET: usize = 1_048_915;
+
 /// A `Halt` or `Resume` further than this from the link's clock is refused.
 pub const MAX_SKEW_SECS: i64 = 5 * 60;
 
@@ -548,6 +554,39 @@ mod tests {
         bent.transport[0][3] ^= 1;
         assert!(link.open(&bent).is_err());
         assert!(link.open(&Packet::default()).is_err());
+    }
+
+    #[test]
+    fn the_largest_frame_makes_the_largest_packet() {
+        use crate::remote::{frame, response, Blob, Response};
+        // A Frame that is exactly `MAX_FRAME` bytes as protobuf.
+        let of = |bytes: usize| Frame {
+            id: 7,
+            body: Some(frame::Body::Response(Response {
+                kind: Some(response::Kind::Blob(Blob {
+                    data: vec![0xab; bytes],
+                    ..Blob::default()
+                })),
+            })),
+        };
+        let around = of(MAX_FRAME).encoded_len() - MAX_FRAME;
+        let largest = of(MAX_FRAME - around);
+        assert_eq!(largest.encoded_len(), MAX_FRAME);
+
+        let (mut phone, mut link, ..) = shake(&[]);
+        let packet = link.seal(&largest).expect("seal");
+        assert_eq!(packet.transport.len(), 17);
+        assert_eq!(packet.transport[0].len(), NOISE_MAX);
+        assert_eq!(packet.transport[16].len(), 272 + TAG);
+        assert_eq!(packet.encoded_len(), MAX_PACKET);
+
+        // The other side reads it, and one byte more is one byte over.
+        let mut buffer = vec![0u8; NOISE_MAX];
+        for message in &packet.transport {
+            phone.read_message(message, &mut buffer).expect("opens");
+        }
+        let over = link.seal(&of(MAX_FRAME - around + 1)).expect("seal");
+        assert_eq!(over.encoded_len(), MAX_PACKET + 1);
     }
 
     #[test]

@@ -17,7 +17,8 @@ use p256::ecdsa::signature::Signer as _;
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
 use tether_link::relay::{
-    client_frame, relay_frame, ClientFrame, DeviceKind, Envelope, JoinOffer, RelayFrame, RelayHello,
+    client_frame, relay_frame, ClientFrame, DeviceKind, Envelope, JoinOffer, RelayFrame,
+    RelayHello, Unpair,
 };
 use tether_link::remote::{
     frame, push, request, response, Answer, Frame, Halt, Hello, HelloAck, Packet, PairOffer,
@@ -134,6 +135,23 @@ impl Phone {
             if let Message::Binary(bytes) = message {
                 let frame = RelayFrame::decode(bytes.as_ref()).expect("a RelayFrame");
                 return frame.kind.expect("a kind");
+            }
+        }
+    }
+
+    /// Tells the relay this phone is no longer paired with the link.
+    pub async fn unpair(&mut self) {
+        let peer_device_id = self.link_id.clone();
+        self.send_relay(client_frame::Kind::Unpair(Unpair { peer_device_id }))
+            .await;
+    }
+
+    /// The next thing the relay itself says, other than an envelope.
+    pub async fn told_by_relay(&mut self) -> relay_frame::Kind {
+        loop {
+            match self.recv_relay().await {
+                relay_frame::Kind::Envelope(_) => {}
+                other => return other,
             }
         }
     }

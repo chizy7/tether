@@ -16,9 +16,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use phone_stub::Phone;
-use relay_stub::Relay;
+use relay_stub::{Options, Relay};
 use serde_json::{json, Value};
-use tether_link::relay::PushKind;
+use tether_link::relay::{relay_frame, PushKind};
 use tether_link::remote::{
     ask, error, push, request, response, Ask, GetStep, ListAsks, ListRuns, RunStateKind,
     SigningAlg, StepKind, Tail, WatchRuns,
@@ -862,8 +862,210 @@ async fn a_phone_that_is_away_gets_a_sealed_push_and_a_revoked_one_is_dropped() 
             .contains(&(link_id, PHONE.to_owned())),
         "serve tells the relay to stop routing to a revoked device"
     );
+    // The relay passes it on to the phone, which is connected: the link is
+    // gone for it, not merely offline.
+    let told = loop {
+        if let relay_frame::Kind::Peer(peer) = phone.told_by_relay().await {
+            break peer;
+        }
+    };
+    assert_eq!(told.device_id, phone.link_id);
+    assert!(told.unpaired);
+    assert!(!told.online);
     let listing = world.link(&["devices"]).output().await.expect("devices");
     assert!(String::from_utf8_lossy(&listing.stdout).contains("No device is paired"));
+}
+
+impl World {
+    /// What `tether-link devices` prints.
+    async fn devices(&self) -> String {
+        let listing = self.link(&["devices"]).output().await.expect("devices");
+        assert!(listing.status.success());
+        String::from_utf8_lossy(&listing.stdout).into_owned()
+    }
+
+    /// Waits for `tether-link devices` to list the phone as unpaired.
+    async fn listed_as_unpaired(&self) -> String {
+        for _ in 0..200 {
+            let listing = self.devices().await;
+            if listing.contains("  unpaired 20") {
+                return listing;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("never listed as unpaired: {}", self.devices().await);
+    }
+
+    /// The phone's record in `devices.json`.
+    fn record(&self) -> Value {
+        let text =
+            std::fs::read_to_string(self.config.path().join("devices.json")).expect("devices.json");
+        let file: Value = serde_json::from_str(&text).expect("JSON");
+        file["devices"]
+            .as_array()
+            .expect("devices")
+            .iter()
+            .find(|device| device["device_id"] == PHONE)
+            .expect("the phone's record")
+            .clone()
+    }
+
+    /// A phone paired through this world's relay, and not connected.
+    async fn paired_phone(&self) -> Phone {
+        let mut phone = Phone::new(PHONE);
+        let status = self.pair(&mut phone, |digits| digits.to_owned()).await;
+        assert!(status.success());
+        assert!(phone.pair_result().await.accepted);
+        phone.disconnect().await;
+        phone
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_unpairs_is_marked_and_its_record_is_kept() {
+    let mut world = World::start(POLICY).await;
+    let mut phone = world.paired_phone().await;
+    let before = world.record();
+    let (_serve, mut lines) = world.serve().await;
+    phone.open_session(&world.relay.url).await;
+
+    // From the phone's side this time. The relay tells the link at once.
+    phone.unpair().await;
+    let listing = world.listed_as_unpaired().await;
+    assert!(listing.contains(PHONE), "{listing}");
+    assert!(listing.contains("Pair it again"), "{listing}");
+    // The person at the terminal is told.
+    let said = loop {
+        let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+            .await
+            .expect("serve says so")
+            .expect("read")
+            .expect("serve is running");
+        if line.contains("no longer paired") {
+            break line;
+        }
+    };
+    assert!(said.contains(PHONE), "{said}");
+
+    // Nothing was deleted: the record, keys and all, is what it was.
+    assert_eq!(world.record(), before);
+    assert_eq!(before["static_public_key"].as_str().map(str::len), Some(64));
+
+    // And no push is sent to it: an ask is raised, and the relay is asked
+    // for nothing.
+    let (_run, _waiting) = world.run_to_the_ask().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(world.relay.notifies().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_the_relay_refuses_as_not_paired_marks_the_device() {
+    let mut world = World::start(POLICY).await;
+    let phone = world.paired_phone().await;
+    let (_serve, _) = world.serve().await;
+    assert!(!world.devices().await.contains("unpaired"));
+
+    // The relay loses the pairing and tells nobody. The link finds out
+    // when its next push for the phone is refused.
+    world.relay.forget(&phone.link_id, PHONE);
+    let (_run, _waiting) = world.run_to_the_ask().await;
+    world.listed_as_unpaired().await;
+    assert!(world.relay.notifies().is_empty(), "refused, so not kept");
+    assert_eq!(world.record()["device_id"], PHONE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_the_relay_does_not_list_at_hello_is_marked() {
+    let world = World::start(POLICY).await;
+    let _phone = world.paired_phone().await;
+
+    // Another relay, which has never heard of the pairing: what a relay
+    // that was unpaired while the link was away answers hello with.
+    let other = Relay::start().await;
+    let project = world.project.path().to_string_lossy().into_owned();
+    let _serve = world
+        .link(&["serve", "--project", &project, "--relay", &other.url])
+        .spawn()
+        .expect("tether-link serve");
+    world.listed_as_unpaired().await;
+    assert_eq!(world.record()["device_id"], PHONE);
+}
+
+/// A relay that says it speaks `version`.
+async fn relay_of_version(version: &str, check_version: bool) -> Relay {
+    let options = Options {
+        version: version.to_owned(),
+        check_version,
+        ..Options::default()
+    };
+    Relay::start_with(options).await.expect("bind")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_of_another_major_version_is_left_with_a_word_to_update() {
+    let world = World::start(POLICY).await;
+    let _phone = world.paired_phone().await;
+    let project = world.project.path().to_string_lossy().into_owned();
+
+    // One that refuses the link, and one that lets it in and says what it
+    // speaks: the link's own check. Either way `serve` stops and does not
+    // try again, since trying again changes nothing.
+    for check_version in [true, false] {
+        let relay = relay_of_version("1.0.0", check_version).await;
+        let serve = world
+            .link(&["serve", "--project", &project, "--relay", &relay.url])
+            .stderr(Stdio::piped())
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(30), serve)
+            .await
+            .expect("serve ends")
+            .expect("serve");
+        assert!(!output.status.success(), "check_version {check_version}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("update tether-link"), "{said}");
+        assert!(said.contains("1.0.0"), "{said}");
+        assert!(
+            said.contains(tether_link::relay::PROTOCOL_VERSION),
+            "{said}"
+        );
+
+        let pair = world
+            .link(&["pair", "--relay", &relay.url])
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .expect("pair");
+        assert!(!pair.status.success());
+        let said = String::from_utf8_lossy(&pair.stderr);
+        assert!(said.contains("update tether-link"), "{said}");
+    }
+    // Nothing was taken from the phone over it.
+    assert!(!world.devices().await.contains("unpaired"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_of_another_minor_version_is_served() {
+    // Only the first number is compared: a relay ahead or behind in the
+    // others is the same protocol.
+    let world = World::start(POLICY).await;
+    for version in ["0.9.0", "0.1.1"] {
+        let relay = relay_of_version(version, true).await;
+        let mut phone = Phone::new(PHONE);
+        let mut child = world
+            .link(&["pair", "--relay", &relay.url])
+            .spawn()
+            .expect("tether-link pair");
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        let offer = loop {
+            let line = lines.next_line().await.expect("read").expect("an offer");
+            if line.starts_with("tether://pair#") {
+                break line;
+            }
+        };
+        // It got as far as an offer, and the phone as far as the digits.
+        assert_eq!(phone.scan(&offer).await.len(), 6, "{version}");
+        child.kill().await.expect("stop");
+    }
 }
 
 /// The path is only ever used through `World`.
