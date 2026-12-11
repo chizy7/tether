@@ -1,0 +1,114 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_5cd139972914d3 11
+crates/tether-link/src/main.rs
+  s_830eda70c48de9::t_5cd139972914d3 147-150
+crates/tether-link/src/serve.rs
+  s_830eda70c48de9::t_5cd139972914d3 143-144,323-324,346-347,352-372,378-380,841-846,878
+crates/tether-link/src/store.rs
+  s_830eda70c48de9::t_5cd139972914d3 15-16,347-360,504-509
+crates/tether-link/tests/end_to_end.rs
+  s_830eda70c48de9::t_d8eb83b165662d 936
+  s_830eda70c48de9::t_5cd139972914d3 994-1035,1037-1038
+  s_830eda70c48de9::t_02b7f3d57606fb 1036
+crates/tetherd/tests/daemon.rs
+  s_830eda70c48de9::t_32c03c3938decd 1409-1418
+docs/REMOTE.md
+  s_830eda70c48de9::t_5cd139972914d3 687-699,921,1078
+docs/remote-phone.md
+  s_830eda70c48de9::t_5cd139972914d3 175-178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "00a4da67c970700cb1f1ed5992af8b2d2d31a82a",
+  "branch": "relay-unpair-version",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:f585e6d6286233d39976926058e31785b1a97570cbedf94ed9051f3515e0a377",
+      "total_additions": 141,
+      "total_deletions": 21,
+      "accepted_lines": 139,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:f585e6d6286233d39976926058e31785b1a97570cbedf94ed9051f3515e0a377",
+      "stats": {
+        "total_additions": 141,
+        "total_deletions": 21,
+        "accepted_lines": 139,
+        "overriden_lines": 0,
+        "files": {
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/main.rs": {
+            "total_additions": 4,
+            "total_deletions": 3,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/serve.rs": {
+            "total_additions": 37,
+            "total_deletions": 6,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/store.rs": {
+            "total_additions": 23,
+            "total_deletions": 2,
+            "accepted_lines": 22,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 47,
+            "total_deletions": 2,
+            "accepted_lines": 46,
+            "overriden_lines": 0
+          },
+          "crates/tetherd/tests/daemon.rs": {
+            "total_additions": 10,
+            "total_deletions": 1,
+            "accepted_lines": 10,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 15,
+            "total_deletions": 5,
+            "accepted_lines": 15,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 4,
+            "total_deletions": 1,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"00a4da67c970700cb1f1ed5992af8b2d2d31a82a","tree":"24c6c148a8baf19b1aedafec87c53b643b064114","files":{"CHANGELOG.md":"caa7992bc0a8fa9b2a4adfcefe96c7528ec7fc26","crates/tether-link/src/main.rs":"ba18d7f6bfdc0b89fb6623de2d13fd6a36e895f4","crates/tether-link/src/serve.rs":"5775b7a5ffaa969d90016a45de81987e20115b88","crates/tether-link/src/store.rs":"92a5f941ad29eafefd9e0371fc0ff7cd0ce4c5c2","crates/tether-link/tests/end_to_end.rs":"68046a4163a1daa5f4f7b8edfd2fd10d130f1d26","crates/tetherd/tests/daemon.rs":"fbf229e1dc25dfe778ea2abbf2256e966387f077","docs/REMOTE.md":"199e74f8100bbd3cb03b04546e886ce0cdd3354d","docs/remote-phone.md":"bc3ffa2433b15694cb8fa5672119a41022ec6318"},"digest":"e15611ce4b0da3bafc0435475305e675349585214c82a2439af25e94be811c9f"}
+}
