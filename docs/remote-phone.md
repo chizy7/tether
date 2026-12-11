@@ -172,7 +172,10 @@ relay no longer has the pairing, the link is told and `tether-link devices`
 lists the phone with `unpaired` and when. The link then reads nothing from
 that phone and sends it no notification. It keeps the phone's record and
 keys and deletes nothing, because the relay's word is all it has that the
-phone asked for this. Pair the phone again, or remove it with `revoke`.
+phone asked for this. If the relay lists the phone again, as after a fault
+at the relay, the mark comes off by itself and the phone is let back in.
+Otherwise pair the phone again, or remove it with `revoke`, which is the
+only removal that lasts.
 
 If the relay speaks another major version of the relay protocol than the
 link does, `pair` and `serve` stop and say to update `tether-link`. A

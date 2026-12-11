@@ -684,9 +684,19 @@ None of the three is authenticated by the other side: the relay says so
 and that is all. So they may only take access away. The link ends the
 device's session, reads nothing more from it and sends it no push, and
 marks it unpaired in `tether-link devices`; it keeps the device's record
-and its keys, and does not delete them. The mark stays until the device is
-paired again or revoked. A relay that lies about this can stop a phone
-reaching a link, which a relay can do anyway by not routing. The phone
+and its keys, and does not delete them. A relay that lies about this can
+stop a phone reaching a link, which a relay can do anyway by not routing.
+
+The mark is recoverable. It comes off when the relay lists the device as a
+peer again: in `RelayHelloAck.peers`, or in a `peer` frame that does not
+have `unpaired` set. The device is then let in as before, with a new
+handshake. This gives the relay nothing, because the relay's word never
+made a device trusted: the keys the link stored at pairing do, and every
+session proves them end to end. A relay that says "unpaired" and then
+"paired" has delayed a phone and no more. A mark that could not come off
+would only turn a relay's passing fault into every phone having to pair
+again. The one removal that lasts is the local one, `tether-link devices
+revoke`, which deletes the record. The phone
 does the same for a link: it shows that the computer no longer has this
 phone paired, and offers to pair again.
 
@@ -908,7 +918,7 @@ second of the change, ends that device's session, and sends the relay
 `Unpair`, which the relay passes on to the phone if it is connected (see
 "Unpairing" under [relay.proto](#relayproto-020)). A device the relay
 reports as unpaired is listed with `unpaired` and the time the link learnt
-of it.
+of it, until the relay lists it again.
 
 `pair` and `serve` both hold the link's one connection to the relay, so
 `pair` asks for `serve` to be stopped first.
@@ -1065,5 +1075,5 @@ Designs agreed 2026-12-05; no checklist yet.
 | 18 | Who an envelope is from | The relay stamps `Envelope.from_device` on delivery; the link trusts it only to pick the stored key the handshake must then prove | 2026-12-06 |
 | 19 | Where `PairRequest` and `PairResult` travel | `PairRequest` is the payload of handshake message 3; `PairResult` is a `Push` | 2026-12-06 |
 | 20 | Unknown enum values and fields | Never hide data, never widen an action: runs and steps with unknown kinds are shown generically, asks with an unknown status are shown read-only, hints are dropped, errors fall back to the message text, unknown pushes show a generic notification. Tested by forward-compat entries in the session vectors | 2026-12-09 |
-| 21 | Telling the other side of an `Unpair` | `PeerState.unpaired`, sent once to a connected peer; nothing queued; a device missing from `RelayHelloAck.peers` is the durable signal and `NOT_PAIRED` on an `Envelope` or `Notify` means the same. Unauthenticated, so it only takes access away: the link marks the device unpaired and keeps its record and keys. Not a new frame (an older client would ignore it whole) and not a close code (one connection carries several pairings) | 2026-12-10 |
+| 21 | Telling the other side of an `Unpair` | `PeerState.unpaired`, sent once to a connected peer; nothing queued; a device missing from `RelayHelloAck.peers` is the durable signal and `NOT_PAIRED` on an `Envelope` or `Notify` means the same. Unauthenticated, so it only takes access away: the link marks the device unpaired and keeps its record and keys. The mark is recoverable: it clears when the relay lists the device as a peer again, since trust comes from the stored keys and the authenticated session and never from the relay's word; only a local `tether-link devices revoke` is permanent. Not a new frame (an older client would ignore it whole) and not a close code (one connection carries several pairings) | 2026-12-10 |
 | 22 | Relay protocol version | Compatibility is by the first number only, as for `Hello`; a break is a new package. The relay refuses another first number with `UNSUPPORTED_VERSION`, and the message names what it serves; clients check `RelayHelloAck.protocol_version` and on another first number disconnect and say to update. Numbering of the files and of the `remote-proto` tag is in "Versions and tags" | 2026-12-10 |

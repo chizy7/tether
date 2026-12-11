@@ -140,7 +140,8 @@ struct Engine {
     devices: Vec<Device>,
     devices_read_at: Option<std::time::SystemTime>,
     /// The paired devices the relay has said are unpaired. Their records
-    /// are kept; nothing is read from them or sent to them.
+    /// are kept; nothing is read from them or sent to them until the relay
+    /// lists them as peers again.
     unpaired: HashSet<String>,
     /// What the person at the terminal is to be told, in order.
     notices: Vec<String>,
@@ -319,7 +320,8 @@ impl Engine {
     /// `device_id` paired with this link. Nothing proves the device asked
     /// for that, so all this does is take access away: the session ends,
     /// nothing more is read from the device or sent to it, and its record
-    /// and keys stay where they are, marked.
+    /// and keys stay where they are, marked. The mark comes off when the
+    /// relay lists the device again: see [`Engine::paired_again`].
     fn mark_unpaired(&mut self, device_id: &str, how: &str) {
         let Some(device) = self.device(device_id) else {
             return;
@@ -341,8 +343,30 @@ impl Engine {
         self.end_session(device_id);
         self.notices.push(format!(
             "\"{name}\" ({device_id}) is no longer paired at the relay ({how}). Its record \
-             is kept. Pair it again with `tether-link pair`, or remove it with \
+             is kept, and it is let in again if the relay lists it again. Otherwise pair \
+             it again with `tether-link pair`, or remove it with \
              `tether-link devices revoke {device_id}`"
+        ));
+    }
+
+    /// The relay lists a marked device as a peer again, so the mark comes
+    /// off. That gives the relay nothing: it was never the relay's word
+    /// that made the device trusted. Its stored keys do that, and a session
+    /// still has to prove them. A mark that could not come off would only
+    /// turn a relay's passing fault into every phone pairing again.
+    fn paired_again(&mut self, device_id: &str) {
+        if !self.unpaired.remove(device_id) {
+            return;
+        }
+        if let Err(e) = self.store.clear_unpaired(device_id) {
+            tracing::warn!(device = %device_id, "cannot record that a device is paired again: {e:#}");
+        }
+        let name = self
+            .device(device_id)
+            .map(|device| device.name.clone())
+            .unwrap_or_default();
+        self.notices.push(format!(
+            "\"{name}\" ({device_id}) is paired at the relay again"
         ));
     }
 
@@ -351,6 +375,9 @@ impl Engine {
     /// the link was away, or the relay has forgotten it.
     fn on_hello_ack(&mut self, ack: &relay::RelayHelloAck) {
         self.refresh_devices();
+        for peer in &ack.peers {
+            self.paired_again(&peer.device_id);
+        }
         let missing: Vec<String> = self
             .devices
             .iter()
@@ -811,8 +838,12 @@ impl Engine {
             Some(relay_frame::Kind::Peer(peer)) if peer.unpaired => {
                 self.mark_unpaired(&peer.device_id, "it was unpaired from the phone");
             }
-            Some(relay_frame::Kind::Peer(peer)) if !peer.online => {
-                self.end_session(&peer.device_id);
+            Some(relay_frame::Kind::Peer(peer)) => {
+                // Only a paired peer is spoken of this way.
+                self.paired_again(&peer.device_id);
+                if !peer.online {
+                    self.end_session(&peer.device_id);
+                }
             }
             Some(relay_frame::Kind::Error(error)) => {
                 // The device an `Envelope` or a `Notify` was for.
@@ -844,7 +875,7 @@ impl Engine {
         };
         if self.unpaired.contains(&device_id) {
             // Unpaired at the relay, which should not be routing this. It
-            // is let in again when it is paired again.
+            // is let in again when the relay lists it as a peer.
             return;
         }
         let Ok(packet) = Packet::decode(envelope.ciphertext.as_slice()) else {

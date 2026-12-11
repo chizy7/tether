@@ -12,8 +12,8 @@
 //!   by `serve`.
 //! - `unpaired.json`: the devices the relay has said are no longer paired
 //!   with this link. Written by `serve`. A device named here keeps its
-//!   record in `devices.json`, keys and all, and is let in no more until it
-//!   is paired again.
+//!   record in `devices.json`, keys and all, and is not let in until the
+//!   relay lists it as a peer again, or it is paired again.
 //!
 //! No run state is here. What the link shows of a run comes from its trace.
 
@@ -344,6 +344,20 @@ impl Store {
         Ok(true)
     }
 
+    /// Takes the mark off a device: the relay lists it as a peer again.
+    /// False if it was not marked.
+    pub fn clear_unpaired(&self, device_id: &str) -> anyhow::Result<bool> {
+        let mut marks = self.unpaired()?;
+        if marks.remove(device_id).is_none() {
+            return Ok(false);
+        }
+        write_private(
+            &self.unpaired_path(),
+            &serde_json::to_string_pretty(&marks)?,
+        )?;
+        Ok(true)
+    }
+
     /// The next push counter for `device_id`: one more than the last, kept
     /// across restarts so a phone never sees a number twice.
     pub fn next_push_counter(&self, device_id: &str) -> anyhow::Result<u64> {
@@ -486,6 +500,13 @@ mod tests {
         // The record and its keys are where they were.
         assert_eq!(store.devices().expect("devices").len(), 2);
         assert!(store.devices().expect("devices").contains(&device("a")));
+
+        // The relay lists it again: the mark comes off, and can go back on.
+        assert!(store.clear_unpaired("a").expect("clear"));
+        assert!(!store.clear_unpaired("a").expect("not marked"));
+        assert!(store.unpaired().expect("marks").is_empty());
+        assert!(store.devices().expect("devices").contains(&device("a")));
+        assert!(store.mark_unpaired("a", "t").expect("mark again"));
 
         // Paired again: a new pairing, which the old mark says nothing of.
         let mut again = device("a");

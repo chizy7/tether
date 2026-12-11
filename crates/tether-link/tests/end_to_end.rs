@@ -933,7 +933,7 @@ async fn a_phone_that_unpairs_is_marked_and_its_record_is_kept() {
     phone.unpair().await;
     let listing = world.listed_as_unpaired().await;
     assert!(listing.contains(PHONE), "{listing}");
-    assert!(listing.contains("Pair it again"), "{listing}");
+    assert!(listing.contains("pair it again"), "{listing}");
     // The person at the terminal is told.
     let said = loop {
         let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
@@ -989,6 +989,51 @@ async fn a_device_the_relay_does_not_list_at_hello_is_marked() {
         .expect("tether-link serve");
     world.listed_as_unpaired().await;
     assert_eq!(world.record()["device_id"], PHONE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_comes_off_when_the_relay_lists_the_device_again() {
+    let world = World::start(POLICY).await;
+    let mut phone = world.paired_phone().await;
+    let before = world.record();
+
+    // Marked, by a relay that does not list the phone at hello: a relay
+    // that has lost the pairing for a while looks like this.
+    let other = Relay::start().await;
+    let project = world.project.path().to_string_lossy().into_owned();
+    let mut away = world
+        .link(&["serve", "--project", &project, "--relay", &other.url])
+        .spawn()
+        .expect("tether-link serve");
+    world.listed_as_unpaired().await;
+    away.kill().await.expect("stop serve");
+
+    // The relay the pairing was made through lists it. The mark is gone,
+    // the record is the one from pairing, and the person is told.
+    let (_serve, mut lines) = world.serve().await;
+    let said = loop {
+        let line = tokio::time::timeout(Duration::from_secs(20), lines.next_line())
+            .await
+            .expect("serve says so")
+            .expect("read")
+            .expect("serve is running");
+        if line.contains("paired at the relay again") {
+            break line;
+        }
+    };
+    assert!(said.contains(PHONE), "{said}");
+    let listing = world.devices().await;
+    assert!(listing.contains(PHONE), "{listing}");
+    assert!(!listing.contains("unpaired"), "{listing}");
+    assert_eq!(world.record(), before);
+
+    // And the session works: a handshake against the stored keys, hello,
+    // and a request answered.
+    phone.open_session(&world.relay.url).await;
+    let listed = phone
+        .request(request::Kind::ListRuns(ListRuns::default()))
+        .await;
+    assert!(matches!(listed, response::Kind::RunList(_)), "{listed:?}");
 }
 
 /// A relay that says it speaks `version`.
