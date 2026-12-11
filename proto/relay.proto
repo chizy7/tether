@@ -5,7 +5,10 @@ package tether.relay.v1;
 // Phone <-> relay and link <-> relay, over one WebSocket each. The relay
 // routes Envelopes between a paired phone and link, sends APNs pushes to a
 // phone that is offline, and brokers pairing. It never sees a remote.Frame.
-// Protocol version 0.1.1.
+// Protocol version 0.2.0, also in RelayHello and RelayHelloAck. Only the
+// first number is compared: the relay refuses a RelayHello of another one
+// with UNSUPPORTED_VERSION, and a client leaves a relay whose RelayHelloAck
+// shows another one.
 
 message ClientFrame {
   uint64 id = 1;
@@ -39,9 +42,9 @@ message RelayFrame {
 message Empty {}
 
 message RelayError {
-  enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; }
+  enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; UNSUPPORTED_VERSION = 6; }
   Code code = 1;
-  string message = 2;
+  string message = 2;                 // for UNSUPPORTED_VERSION, names the versions the relay serves
 }
 
 enum DeviceKind { DEVICE_KIND_UNKNOWN = 0; PHONE = 1; LINK = 2; }
@@ -78,12 +81,19 @@ message Paired {
 
 message Unpair { string peer_device_id = 1; }
 
-message PeerState { string device_id = 1; bool online = 2; }
+// As a `peer` frame: the paired peer went online or offline, or, with
+// `unpaired`, the pairing is gone. That one is sent once, with `online`
+// false, to the other side of an Unpair if it is connected, and is never in
+// RelayHelloAck.peers. Nothing is kept for a peer that is not connected: it
+// finds the device missing from `peers` at its next RelayHello.
+message PeerState { string device_id = 1; bool online = 2; bool unpaired = 3; }
 
 // Routed only between paired peers, and between the two sides of a pairing
 // from PairStarted on. `ciphertext` is a remote.Packet. The relay drops it
 // if the peer is offline and answers PEER_OFFLINE; the link then decides
-// whether to Notify.
+// whether to Notify. `ciphertext` is at most 1048915 bytes, the largest
+// Packet a session makes; the relay passes on nothing larger and answers
+// UNKNOWN.
 message Envelope {
   string to_device = 1;
   bytes ciphertext = 2;

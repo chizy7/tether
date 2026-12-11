@@ -164,7 +164,22 @@ tether-link devices revoke <device id>
 ```
 
 A revoked phone is dropped by a running `serve` within a second, and the
-relay is told to stop passing messages to it.
+relay is told to stop passing messages to it. The relay tells the phone, if
+it is connected.
+
+It works the other way too. When a phone is unpaired from the app, or the
+relay no longer has the pairing, the link is told and `tether-link devices`
+lists the phone with `unpaired` and when. The link then reads nothing from
+that phone and sends it no notification. It keeps the phone's record and
+keys and deletes nothing, because the relay's word is all it has that the
+phone asked for this. If the relay lists the phone again, as after a fault
+at the relay, the mark comes off by itself and the phone is let back in.
+Otherwise pair the phone again, or remove it with `revoke`, which is the
+only removal that lasts.
+
+If the relay speaks another major version of the relay protocol than the
+link does, `pair` and `serve` stop and say to update `tether-link`. A
+difference in the later numbers of the version is not a problem.
 
 The link keeps its files in `~/.config/tether-link` (or `$TETHER_LINK_DIR`,
 or `--config-dir`), readable by you only: its own identity, the paired
@@ -209,8 +224,14 @@ cargo run -p tether-link --example loopback_relay -- \
 ```
 
 That is plain `ws://`, which an app has to be built to allow. Stopping the
-relay forgets every pairing made through it: remove the phone with
-`tether-link devices revoke` and pair again.
+relay forgets every pairing made through it: when `serve` reaches the new
+one, it marks each phone as unpaired. Pair again.
+
+Two flags are for testing what a client does with a relay of another
+protocol version. `--protocol-version 1.0.0` makes this relay one: it
+refuses every client of today's version. Add `--no-version-check` and it
+lets them in and answers with that version, which tests the client's own
+check.
 
 To test with no relay and no link at all, `proto/remote-vectors.json` and
 `proto/remote-session-vectors.json` hold the exact bytes of a pairing, a

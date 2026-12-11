@@ -126,14 +126,28 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             if devices.is_empty() {
                 println!("No device is paired. `tether-link pair` pairs one.");
             }
+            let unpaired = store.unpaired()?;
             for device in devices {
+                // The relay said so; the record and its keys are kept.
+                let gone = match unpaired.get(&device.device_id) {
+                    Some(mark) => format!("  unpaired {}", mark.noticed_at),
+                    None => String::new(),
+                };
                 println!(
-                    "{}  {}  {}  {}  paired {}",
+                    "{}  {}  {}  {}  paired {}{gone}",
                     device.device_id,
                     device.name,
                     device.platform,
                     device.signing_alg,
                     device.paired_at
+                );
+            }
+            if !unpaired.is_empty() {
+                println!(
+                    "\nA device marked unpaired is not paired at the relay and cannot reach \
+                     this link. The mark comes off if the relay lists it again. Otherwise \
+                     pair it again with `tether-link pair`, or remove it with \
+                     `tether-link devices revoke <id>`."
                 );
             }
             Ok(())

@@ -4,7 +4,9 @@
 //! what the link needs a relay to do: hand out an offer, start a pairing
 //! when a phone joins it, route `Envelope`s between the two sides stamped
 //! with who sent them, drop one for a peer that is not connected, and keep
-//! the `Notify`s it was given so a test can read them.
+//! the `Notify`s it was given so a test can read them. It refuses a client
+//! of another protocol version by the first number, and tells the other
+//! side of an `Unpair` if it is connected.
 //!
 //! Other test files take it in with `#[path = "relay_stub.rs"] mod`, and
 //! `examples/loopback_relay.rs` runs it for a person.
@@ -41,6 +43,11 @@ struct State {
     counter: u64,
     /// Say on stderr what happens, for a person running it by hand.
     verbose: bool,
+    /// The protocol version this relay says it speaks.
+    version: String,
+    /// False for a relay that lets any version in, to try a client's own
+    /// check of what the relay answers.
+    check_version: bool,
 }
 
 impl State {
@@ -102,6 +109,33 @@ fn error(code: relay_error::Code, message: &str) -> relay_frame::Kind {
     })
 }
 
+/// How a relay is started.
+pub struct Options {
+    pub listen: String,
+    /// The address put in every offer, for when a phone reaches this
+    /// machine by another name than the one listened on; without it, it is
+    /// `ws://` and the address bound.
+    pub url: Option<String>,
+    pub verbose: bool,
+    /// The protocol version the relay says it speaks. A client whose
+    /// version has another first number is refused.
+    pub version: String,
+    /// False to let a client of any version in.
+    pub check_version: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            listen: "127.0.0.1:0".to_owned(),
+            url: None,
+            verbose: false,
+            version: tether_link::relay::PROTOCOL_VERSION.to_owned(),
+            check_version: true,
+        }
+    }
+}
+
 /// A relay listening on a loopback port.
 #[derive(Clone)]
 pub struct Relay {
@@ -112,28 +146,21 @@ pub struct Relay {
 impl Relay {
     /// On a loopback port of the system's choosing, saying nothing.
     pub async fn start() -> Self {
-        Self::start_on("127.0.0.1:0", None, false)
-            .await
-            .expect("bind")
+        Self::start_with(Options::default()).await.expect("bind")
     }
 
-    /// Listening on `listen`. `url` is the address put in every offer, for
-    /// when a phone reaches this machine by another name than the one
-    /// listened on; without it, it is `ws://` and the address bound.
-    pub async fn start_on(
-        listen: &str,
-        url: Option<String>,
-        verbose: bool,
-    ) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(listen).await?;
-        let url = match url {
+    pub async fn start_with(options: Options) -> std::io::Result<Self> {
+        let listener = TcpListener::bind(&options.listen).await?;
+        let url = match options.url {
             Some(url) => url,
             None => format!("ws://{}", listener.local_addr()?),
         };
         let relay = Self {
             url: url.clone(),
             state: Arc::new(Mutex::new(State {
-                verbose,
+                verbose: options.verbose,
+                version: options.version,
+                check_version: options.check_version,
                 ..State::default()
             })),
         };
@@ -163,6 +190,12 @@ impl Relay {
     /// Every `Unpair` the relay was sent, as (from, peer).
     pub fn unpaired(&self) -> Vec<(String, String)> {
         self.state.lock().expect("lock").unpaired.clone()
+    }
+
+    /// Forgets a pairing and tells nobody, as a relay that lost it would.
+    pub fn forget(&self, link: &str, phone: &str) {
+        let pair = (link.to_owned(), phone.to_owned());
+        self.state.lock().expect("lock").paired.remove(&pair);
     }
 }
 
@@ -207,6 +240,20 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 reply(error(relay_error::Code::Unauthorized, "say hello first"));
                 continue;
             };
+            // Only the first number is compared: within it, everything is
+            // compatible. Refused, and the connection is closed.
+            let major = tether_link::relay::major;
+            if state.check_version && major(&hello.protocol_version) != major(&state.version) {
+                let message = format!(
+                    "this relay serves relay protocol {} (version {}), and the client said {:?}",
+                    major(&state.version).map_or("?".to_owned(), |first| format!("{first}.x")),
+                    state.version,
+                    hello.protocol_version,
+                );
+                state.say(|| format!("refused {}: {message}", hello.device_id));
+                reply(error(relay_error::Code::UnsupportedVersion, &message));
+                break;
+            }
             // A link that has been given a token must show it.
             let expected = state.link_tokens.get(&hello.device_id);
             if expected.is_some_and(|expected| *expected != hello.token) {
@@ -224,12 +271,13 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
             state.online.insert(hello.device_id.clone(), out.clone());
             let peers = state.peers(&hello.device_id);
             reply(relay_frame::Kind::HelloAck(RelayHelloAck {
-                protocol_version: tether_link::relay::PROTOCOL_VERSION.to_owned(),
+                protocol_version: state.version.clone(),
                 peers: peers
                     .iter()
                     .map(|peer| PeerState {
                         device_id: peer.clone(),
                         online: state.online.contains_key(peer),
+                        unpaired: false,
                     })
                     .collect(),
             }));
@@ -237,6 +285,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 let here = PeerState {
                     device_id: hello.device_id.clone(),
                     online: true,
+                    unpaired: false,
                 };
                 state.send(&peer, 0, relay_frame::Kind::Peer(here));
             }
@@ -303,7 +352,15 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 state.send(&accept.peer_device_id, 0, relay_frame::Kind::Paired(paired));
             }
             client_frame::Kind::Envelope(envelope) => {
-                if !state.routed(&device, &envelope.to_device) {
+                let most = tether_link::session::MAX_PACKET;
+                if envelope.ciphertext.len() > most {
+                    // Larger than any Packet a session makes: passed on to
+                    // nobody, and the connection stays.
+                    let bytes = envelope.ciphertext.len();
+                    state.say(|| format!("refused an envelope of {bytes} bytes from {device}"));
+                    let message = format!("ciphertext is {bytes} bytes and the most is {most}");
+                    reply(error(relay_error::Code::Unknown, &message));
+                } else if !state.routed(&device, &envelope.to_device) {
                     reply(error(
                         relay_error::Code::NotPaired,
                         "not paired with that device",
@@ -354,11 +411,32 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 }
             }
             client_frame::Kind::Unpair(unpair) => {
-                if let Some(pair) = state.pair_of(&device, &unpair.peer_device_id) {
-                    state.paired.remove(&pair);
+                let peer = &unpair.peer_device_id;
+                let mut was_paired = false;
+                if let Some(pair) = state.pair_of(&device, peer) {
+                    was_paired = state.paired.remove(&pair);
                     state.pairing.remove(&pair);
                 }
-                state.say(|| format!("{device} unpaired {}", unpair.peer_device_id));
+                // The other side is told, once, if it is here. Nothing is
+                // kept for one that is not: it finds this device missing
+                // from `peers` at its next hello.
+                let told = was_paired && state.online.contains_key(peer);
+                if told {
+                    let gone = PeerState {
+                        device_id: device.clone(),
+                        online: false,
+                        unpaired: true,
+                    };
+                    state.send(peer, 0, relay_frame::Kind::Peer(gone));
+                }
+                state.say(|| {
+                    let after = match (was_paired, told) {
+                        (false, _) => "they were not paired",
+                        (true, true) => "it was told",
+                        (true, false) => "it is not connected and is not told",
+                    };
+                    format!("{device} unpaired {peer}: {after}")
+                });
                 state.unpaired.push((device.clone(), unpair.peer_device_id));
                 reply(relay_frame::Kind::Empty(Empty {}));
             }
@@ -382,6 +460,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 let gone = PeerState {
                     device_id: device.clone(),
                     online: false,
+                    unpaired: false,
                 };
                 state.send(&peer, 0, relay_frame::Kind::Peer(gone));
             }

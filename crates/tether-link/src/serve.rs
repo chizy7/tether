@@ -33,7 +33,7 @@ use crate::push;
 use crate::relay::{
     self, client_frame, relay_frame, Envelope, Notify, PushKind, RelayFrame, Unpair,
 };
-use crate::relay_client::RelayClient;
+use crate::relay_client::{OtherVersion, RelayClient};
 use crate::remote::{
     self, error, frame, request, response, sealed_push, Frame, Packet, Request, Response,
     RunStateKind,
@@ -139,6 +139,12 @@ struct Engine {
     host_name: String,
     devices: Vec<Device>,
     devices_read_at: Option<std::time::SystemTime>,
+    /// The paired devices the relay has said are unpaired. Their records
+    /// are kept; nothing is read from them or sent to them until the relay
+    /// lists them as peers again.
+    unpaired: HashSet<String>,
+    /// What the person at the terminal is to be told, in order.
+    notices: Vec<String>,
     projects: Vec<ProjectState>,
     runs: HashMap<String, Run>,
     sessions: HashMap<String, Session>,
@@ -283,6 +289,11 @@ impl Engine {
             return;
         };
         self.devices_read_at = modified;
+        // A device paired again is a new pairing, and no longer marked.
+        self.unpaired = match self.store.unpaired() {
+            Ok(marks) => marks.into_keys().collect(),
+            Err(_) => HashSet::new(),
+        };
         let gone: Vec<String> = self
             .devices
             .iter()
@@ -303,6 +314,79 @@ impl Engine {
     fn end_session(&mut self, device_id: &str) {
         self.sessions.remove(device_id);
         self.nonces.forget_device(device_id);
+    }
+
+    /// The relay says, in one way or another, that it no longer has
+    /// `device_id` paired with this link. Nothing proves the device asked
+    /// for that, so all this does is take access away: the session ends,
+    /// nothing more is read from the device or sent to it, and its record
+    /// and keys stay where they are, marked. The mark comes off when the
+    /// relay lists the device again: see [`Engine::paired_again`].
+    fn mark_unpaired(&mut self, device_id: &str, how: &str) {
+        let Some(device) = self.device(device_id) else {
+            return;
+        };
+        if self.unpaired.contains(device_id) {
+            return;
+        }
+        let name = device.name.clone();
+        let now = OffsetDateTime::now_utc()
+            .replace_nanosecond(0)
+            .ok()
+            .and_then(|now| now.format(&Rfc3339).ok())
+            .unwrap_or_default();
+        if let Err(e) = self.store.mark_unpaired(device_id, &now) {
+            // Still unpaired for as long as this process runs.
+            tracing::warn!(device = %device_id, "cannot record that a device is unpaired: {e:#}");
+        }
+        self.unpaired.insert(device_id.to_owned());
+        self.end_session(device_id);
+        self.notices.push(format!(
+            "\"{name}\" ({device_id}) is no longer paired at the relay ({how}). Its record \
+             is kept, and it is let in again if the relay lists it again. Otherwise pair \
+             it again with `tether-link pair`, or remove it with \
+             `tether-link devices revoke {device_id}`"
+        ));
+    }
+
+    /// The relay lists a marked device as a peer again, so the mark comes
+    /// off. That gives the relay nothing: it was never the relay's word
+    /// that made the device trusted. Its stored keys do that, and a session
+    /// still has to prove them. A mark that could not come off would only
+    /// turn a relay's passing fault into every phone pairing again.
+    fn paired_again(&mut self, device_id: &str) {
+        if !self.unpaired.remove(device_id) {
+            return;
+        }
+        if let Err(e) = self.store.clear_unpaired(device_id) {
+            tracing::warn!(device = %device_id, "cannot record that a device is paired again: {e:#}");
+        }
+        let name = self
+            .device(device_id)
+            .map(|device| device.name.clone())
+            .unwrap_or_default();
+        self.notices.push(format!(
+            "\"{name}\" ({device_id}) is paired at the relay again"
+        ));
+    }
+
+    /// The relay's answer to hello lists every device it has paired with
+    /// this link. One the link holds that is not there was unpaired while
+    /// the link was away, or the relay has forgotten it.
+    fn on_hello_ack(&mut self, ack: &relay::RelayHelloAck) {
+        self.refresh_devices();
+        for peer in &ack.peers {
+            self.paired_again(&peer.device_id);
+        }
+        let missing: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|device| !ack.peers.iter().any(|p| p.device_id == device.device_id))
+            .map(|device| device.device_id.clone())
+            .collect();
+        for device_id in missing {
+            self.mark_unpaired(&device_id, "the relay does not list it");
+        }
     }
 
     /// The devices with a session that has said hello.
@@ -332,10 +416,29 @@ impl Engine {
         let Stage::Live(transport) = &mut session.stage else {
             return;
         };
-        let frame = Frame {
+        let mut frame = Frame {
             id,
             body: Some(body),
         };
+        // The other side reads no frame over the cap, and the relay passes
+        // on no packet that holds one. An answer that large is an error in
+        // its place, so the phone is not left waiting; a push is not sent.
+        let bytes = frame.encoded_len();
+        if bytes > session::MAX_FRAME {
+            let is_answer = matches!(frame.body, Some(frame::Body::Response(_)));
+            tracing::warn!(device = %device_id, "not sending a frame of {bytes} bytes");
+            if !is_answer {
+                return;
+            }
+            let kind = failure(
+                error::Code::Unknown,
+                format!(
+                    "the answer is {bytes} bytes and a frame holds {}: ask for less",
+                    session::MAX_FRAME
+                ),
+            );
+            frame.body = Some(frame::Body::Response(Response { kind: Some(kind) }));
+        }
         match transport.seal(&frame) {
             Ok(packet) => self.envelope(device_id, &packet),
             Err(e) => {
@@ -379,18 +482,21 @@ impl Engine {
                     collapse_key,
                     sealed,
                 });
-                self.out.push((notify, None));
+                // By its frame id, so `NOT_PAIRED` names the device.
+                self.out.push((notify, Some(device.device_id.clone())));
             }
             Err(e) => tracing::warn!(device = %device.device_id, "no push sent: {e:#}"),
         }
     }
 
-    /// The paired devices with no session that has said hello.
+    /// The paired devices with no session that has said hello. One the
+    /// relay has unpaired is not among them: a push to it goes nowhere.
     fn away(&self) -> Vec<Device> {
         let here = self.greeted();
         self.devices
             .iter()
             .filter(|device| !here.contains(&device.device_id))
+            .filter(|device| !self.unpaired.contains(&device.device_id))
             .cloned()
             .collect()
     }
@@ -729,16 +835,32 @@ impl Engine {
         self.refresh_devices();
         match frame.kind {
             Some(relay_frame::Kind::Envelope(envelope)) => self.on_envelope(envelope).await,
-            Some(relay_frame::Kind::Peer(peer)) if !peer.online => {
-                self.end_session(&peer.device_id);
+            Some(relay_frame::Kind::Peer(peer)) if peer.unpaired => {
+                self.mark_unpaired(&peer.device_id, "it was unpaired from the phone");
+            }
+            Some(relay_frame::Kind::Peer(peer)) => {
+                // Only a paired peer is spoken of this way.
+                self.paired_again(&peer.device_id);
+                if !peer.online {
+                    self.end_session(&peer.device_id);
+                }
             }
             Some(relay_frame::Kind::Error(error)) => {
-                if error.code() == relay::relay_error::Code::PeerOffline {
-                    if let Some(device_id) = self.sent.remove(&frame.id) {
+                // The device an `Envelope` or a `Notify` was for.
+                let device_id = self.sent.remove(&frame.id);
+                match (error.code(), device_id) {
+                    (relay::relay_error::Code::PeerOffline, Some(device_id)) => {
                         self.end_session(&device_id);
                     }
-                } else {
-                    tracing::warn!("the relay said no: {}", error.message);
+                    (relay::relay_error::Code::PeerOffline, None) => {}
+                    (relay::relay_error::Code::NotPaired, Some(device_id))
+                        if self.device(&device_id).is_some() =>
+                    {
+                        self.mark_unpaired(&device_id, "the relay will not route to it");
+                    }
+                    // A device revoked here since: the relay agrees.
+                    (relay::relay_error::Code::NotPaired, Some(_)) => {}
+                    _ => tracing::warn!("the relay said no: {}", error.message),
                 }
             }
             _ => {}
@@ -751,6 +873,11 @@ impl Engine {
             // Not paired, or revoked: nothing it sends is read.
             return;
         };
+        if self.unpaired.contains(&device_id) {
+            // Unpaired at the relay, which should not be routing this. It
+            // is let in again when the relay lists it as a peer.
+            return;
+        }
         let Ok(packet) = Packet::decode(envelope.ciphertext.as_slice()) else {
             return;
         };
@@ -1314,6 +1441,8 @@ pub async fn serve(
     let mut engine = Engine {
         devices: Vec::new(),
         devices_read_at: None,
+        unpaired: HashSet::new(),
+        notices: Vec::new(),
         host_name: crate::pair::host_name(),
         store,
         identity,
@@ -1332,12 +1461,15 @@ pub async fn serve(
     let mut wait = Duration::from_secs(1);
     loop {
         match RelayClient::connect(&relay_url, &engine.identity).await {
-            Ok((relay, _)) => {
+            Ok((relay, ack)) => {
                 status(format!("connected to the relay at {relay_url}"));
                 wait = Duration::from_secs(1);
-                let lost = engine.run(relay, &mut rx).await;
+                engine.on_hello_ack(&ack);
+                let lost = engine.run(relay, &mut rx, &mut status).await;
                 status(format!("lost the relay: {lost:#}; connecting again"));
             }
+            // Another relay protocol: no use trying again.
+            Err(e) if e.is::<OtherVersion>() => return Err(e),
             Err(e) => status(format!("{e:#}; trying again in {} s", wait.as_secs())),
         }
         // Every session went with the connection.
@@ -1388,9 +1520,13 @@ impl Engine {
         &mut self,
         mut relay: RelayClient,
         rx: &mut mpsc::Receiver<Input>,
+        status: &mut impl FnMut(String),
     ) -> anyhow::Error {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         loop {
+            for notice in std::mem::take(&mut self.notices) {
+                status(notice);
+            }
             tokio::select! {
                 frame = relay.recv() => match frame {
                     Ok(Some(frame)) => self.on_frame(frame).await,

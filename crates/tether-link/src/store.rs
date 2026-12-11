@@ -10,6 +10,10 @@
 //!   revocation is never undone by a process that read the file earlier.
 //! - `push-counters.json`: the count of pushes sent to each device. Written
 //!   by `serve`.
+//! - `unpaired.json`: the devices the relay has said are no longer paired
+//!   with this link. Written by `serve`. A device named here keeps its
+//!   record in `devices.json`, keys and all, and is not let in until the
+//!   relay lists it as a peer again, or it is paired again.
 //!
 //! No run state is here. What the link shows of a run comes from its trace.
 
@@ -141,6 +145,16 @@ struct DevicesFile {
     devices: Vec<Device>,
 }
 
+/// A device the relay no longer has paired with this link.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unpaired {
+    /// The `paired_at` of the pairing that is gone. Pairing the device
+    /// again makes a new one, which this does not speak of.
+    pub paired_at: String,
+    /// When the link learnt of it, RFC 3339.
+    pub noticed_at: String,
+}
+
 /// The link's directory.
 #[derive(Debug, Clone)]
 pub struct Store {
@@ -202,6 +216,10 @@ impl Store {
 
     fn counters_path(&self) -> PathBuf {
         self.dir.join("push-counters.json")
+    }
+
+    fn unpaired_path(&self) -> PathBuf {
+        self.dir.join("unpaired.json")
     }
 
     /// The link's identity, if it has one yet.
@@ -276,6 +294,67 @@ impl Store {
             return Ok(false);
         }
         self.save_devices(devices)?;
+        Ok(true)
+    }
+
+    /// The paired devices the relay has said are unpaired, by device id,
+    /// with when the link learnt of it. A device that was revoked, or
+    /// paired again since, is not among them.
+    pub fn unpaired(&self) -> anyhow::Result<BTreeMap<String, Unpaired>> {
+        let marks: BTreeMap<String, Unpaired> = match fs::read_to_string(self.unpaired_path()) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Err(_) => BTreeMap::new(),
+        };
+        let devices = self.devices()?;
+        Ok(marks
+            .into_iter()
+            .filter(|(device_id, mark)| {
+                devices
+                    .iter()
+                    .any(|d| d.device_id == *device_id && d.paired_at == mark.paired_at)
+            })
+            .collect())
+    }
+
+    /// Marks a paired device as unpaired at the relay. Its record stays.
+    /// False if it was marked already, or is not a paired device.
+    pub fn mark_unpaired(&self, device_id: &str, noticed_at: &str) -> anyhow::Result<bool> {
+        let Some(device) = self
+            .devices()?
+            .into_iter()
+            .find(|device| device.device_id == device_id)
+        else {
+            return Ok(false);
+        };
+        // What is read back is already without the marks of devices that
+        // are gone, so the file does not grow.
+        let mut marks = self.unpaired()?;
+        if marks.contains_key(device_id) {
+            return Ok(false);
+        }
+        let mark = Unpaired {
+            paired_at: device.paired_at,
+            noticed_at: noticed_at.to_owned(),
+        };
+        marks.insert(device_id.to_owned(), mark);
+        write_private(
+            &self.unpaired_path(),
+            &serde_json::to_string_pretty(&marks)?,
+        )?;
+        Ok(true)
+    }
+
+    /// Takes the mark off a device: the relay lists it as a peer again.
+    /// False if it was not marked.
+    pub fn clear_unpaired(&self, device_id: &str) -> anyhow::Result<bool> {
+        let mut marks = self.unpaired()?;
+        if marks.remove(device_id).is_none() {
+            return Ok(false);
+        }
+        write_private(
+            &self.unpaired_path(),
+            &serde_json::to_string_pretty(&marks)?,
+        )?;
         Ok(true)
     }
 
@@ -380,7 +459,13 @@ mod tests {
         store.next_push_counter("a").expect("counter");
         let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
         assert_eq!(mode(store.dir()), 0o700);
-        for name in ["link.json", "devices.json", "push-counters.json"] {
+        store.mark_unpaired("a", "t").expect("mark");
+        for name in [
+            "link.json",
+            "devices.json",
+            "push-counters.json",
+            "unpaired.json",
+        ] {
             assert_eq!(mode(&store.dir().join(name)), 0o600, "{name}");
         }
     }
@@ -394,6 +479,45 @@ mod tests {
         assert_eq!(store.next_push_counter("b").expect("counter"), 1);
         let again = Store::open(dir.path()).expect("open");
         assert_eq!(again.next_push_counter("a").expect("counter"), 3);
+    }
+
+    #[test]
+    fn an_unpaired_device_keeps_its_record_until_it_is_paired_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(dir.path()).expect("open");
+        store.add_device(device("a")).expect("add");
+        store.add_device(device("b")).expect("add");
+        assert!(store.unpaired().expect("none").is_empty());
+        assert!(!store.mark_unpaired("nobody", "t").expect("not paired"));
+
+        assert!(store
+            .mark_unpaired("a", "2026-12-10T00:00:00Z")
+            .expect("mark"));
+        assert!(!store.mark_unpaired("a", "later").expect("marked already"));
+        let marks = store.unpaired().expect("marks");
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks["a"].noticed_at, "2026-12-10T00:00:00Z");
+        // The record and its keys are where they were.
+        assert_eq!(store.devices().expect("devices").len(), 2);
+        assert!(store.devices().expect("devices").contains(&device("a")));
+
+        // The relay lists it again: the mark comes off, and can go back on.
+        assert!(store.clear_unpaired("a").expect("clear"));
+        assert!(!store.clear_unpaired("a").expect("not marked"));
+        assert!(store.unpaired().expect("marks").is_empty());
+        assert!(store.devices().expect("devices").contains(&device("a")));
+        assert!(store.mark_unpaired("a", "t").expect("mark again"));
+
+        // Paired again: a new pairing, which the old mark says nothing of.
+        let mut again = device("a");
+        again.paired_at = "2026-12-11T00:00:00Z".into();
+        store.add_device(again).expect("pair again");
+        assert!(store.unpaired().expect("marks").is_empty());
+
+        // Revoked: gone from both.
+        store.mark_unpaired("b", "t").expect("mark");
+        assert!(store.revoke("b").expect("revoke"));
+        assert!(store.unpaired().expect("marks").is_empty());
     }
 
     #[test]

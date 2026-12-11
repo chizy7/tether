@@ -1406,7 +1406,16 @@ async fn resume_with_an_answer_carries_a_run_on_that_halted_on_an_ask_nobody_ans
         events.last().expect("last")["data"]["outcome"],
         "Left it alone."
     );
-    let finished = listed(&mut client, &run).await;
+    // The daemon writes `run.finished` and then lets the run go, so for a
+    // moment after the trace says finished the run is still held.
+    let mut finished = listed(&mut client, &run).await;
+    for _ in 0..200 {
+        if !finished.live {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        finished = listed(&mut client, &run).await;
+    }
     assert_eq!(finished.state(), RunState::Finished);
     assert!(!finished.live);
 
