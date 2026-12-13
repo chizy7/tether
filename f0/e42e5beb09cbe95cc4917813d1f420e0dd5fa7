@@ -1,0 +1,148 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_075c563868f0bc 10
+  s_830eda70c48de9::t_5cd139972914d3 11
+  s_830eda70c48de9::t_34a5e304db7d4a 12
+crates/tether-link/examples/loopback_relay.rs
+  s_830eda70c48de9::t_6e9be1ce0043dc 29,35-44,58-85,87-99
+  s_830eda70c48de9::t_34a5e304db7d4a 30-34
+crates/tether-link/src/lib.rs
+  s_830eda70c48de9::t_592e694977b62a 51
+  s_830eda70c48de9::t_45953100400a89 52-61
+crates/tether-link/src/serve.rs
+  s_830eda70c48de9::t_cb90ade2d4c4fd 36,142,145-147,293-298,320-324,327-347,350-353,375-379,383-391,486-488,493-495,500-501,839-842,850-851,853-856,859,870-877,884-891,893-894,904-905,907-908,1458-1459,1472-1473,1478,1481-1482,1485-1486,1492,1495-1496,1499-1500,1538,1542-1544,1553,1557-1559
+  s_830eda70c48de9::t_5cd139972914d3 143-144,325-326,348-349,354-374,380-382,843-848,892,906
+  s_830eda70c48de9::t_592e694977b62a 157-160,852,860-869,1520,1527
+  s_830eda70c48de9::t_c2b28494dca3d0 420-421,424-443
+crates/tether-link/tests/end_to_end.rs
+  s_830eda70c48de9::t_82d2c817ed3019 19,21,865-874,879-923,949-960,962-985,987-1043,1089-1145
+  s_830eda70c48de9::t_3e7af92fdb1eae 925,927-948
+  s_830eda70c48de9::t_36855de96cf4bb 926
+  s_830eda70c48de9::t_d8eb83b165662d 961,986
+  s_830eda70c48de9::t_5cd139972914d3 1044-1085,1087-1088
+  s_830eda70c48de9::t_02b7f3d57606fb 1086
+crates/tether-link/tests/phone_stub.rs
+  s_830eda70c48de9::t_82d2c817ed3019 20-21,145-160
+  s_830eda70c48de9::t_3e7af92fdb1eae 43-44,70,97,339-340,348-373,468-472
+crates/tether-link/tests/relay_alone.rs
+  s_830eda70c48de9::t_3e7af92fdb1eae 1-5,18,20-148,150-229,243,334
+  s_830eda70c48de9::t_c8d2ebb0fc2fc6 6-17,19,230-242,244-333,335-361
+crates/tether-link/tests/relay_stub.rs
+  s_830eda70c48de9::t_6e9be1ce0043dc 7-9,53-57,60-64,135-186,195,198-200,207-209,217,230-234,252,265-269,278-291,327,331-344,380,386,399,476-478,487-500,524
+  s_830eda70c48de9::t_592e694977b62a 41-47,100-115,218-229,292-307,309,312,314,316-318,388-392,414-418,479
+  s_830eda70c48de9::t_c2b28494dca3d0 413,419-422,424-425,475,480-483,485-486
+  s_830eda70c48de9::t_2d566d7aa49b28 423,484
+docs/REMOTE.md
+  s_830eda70c48de9::t_9e1aa9220cb813 622-641,644-648,723-740,743-749,790-807,810-816,882,997,999,1076,1078,1158
+  s_830eda70c48de9::t_b6d16e2778602e 642-643,649,655-693,696-721,741-742,851-854,863-867,904-905,981-982,998,1159-1160
+  s_830eda70c48de9::t_592e694977b62a 694-695
+  s_830eda70c48de9::t_c2b28494dca3d0 750-753,767-769,817-820,834-836
+  s_830eda70c48de9::t_5cd139972914d3 754-766,821-833,1000,1079,1157
+  s_830eda70c48de9::t_dd20f321016819 770-789,837-850,855-862,868-881,911-913,990-992
+  s_830eda70c48de9::t_0f1043b7d31506 892-894,900-903,906,933,935,977-980,985
+docs/remote-phone.md
+  s_830eda70c48de9::t_5373b40715ad2e 167-174,179-182,227-229,236-240,242-246
+  s_830eda70c48de9::t_5cd139972914d3 175-178
+  s_830eda70c48de9::t_34a5e304db7d4a 230-235
+proto/relay.proto
+  s_830eda70c48de9::t_b6d16e2778602e 8,44-47,56-60,65,97-98
+  s_830eda70c48de9::t_0f1043b7d31506 9-11,49,51,53,55,93-96,99,103-106,109
+  s_830eda70c48de9::t_dd20f321016819 114-116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "f0e42e5beb09cbe95cc4917813d1f420e0dd5fa7",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:7a7fdb41b9364298d1304c3feb0571b61ddea9e37dbff4d5d1bfb31ac53ba87e",
+      "stats": {
+        "total_additions": 492,
+        "total_deletions": 41,
+        "accepted_lines": 485,
+        "overriden_lines": 1,
+        "files": {
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/examples/loopback_relay.rs": {
+            "total_additions": 5,
+            "total_deletions": 0,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/lib.rs": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/serve.rs": {
+            "total_additions": 20,
+            "total_deletions": 5,
+            "accepted_lines": 20,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 26,
+            "total_deletions": 1,
+            "accepted_lines": 24,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/phone_stub.rs": {
+            "total_additions": 39,
+            "total_deletions": 4,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/relay_alone.rs": {
+            "total_additions": 220,
+            "total_deletions": 8,
+            "accepted_lines": 219,
+            "overriden_lines": 1
+          },
+          "crates/tether-link/tests/relay_stub.rs": {
+            "total_additions": 68,
+            "total_deletions": 7,
+            "accepted_lines": 68,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 93,
+            "total_deletions": 12,
+            "accepted_lines": 91,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 6,
+            "total_deletions": 0,
+            "accepted_lines": 6,
+            "overriden_lines": 0
+          },
+          "proto/relay.proto": {
+            "total_additions": 13,
+            "total_deletions": 3,
+            "accepted_lines": 13,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"f0e42e5beb09cbe95cc4917813d1f420e0dd5fa7","tree":"cdc2498f780f8d9b641318d974d87972dd8d3bc5","files":{"CHANGELOG.md":"ab72e1bf9705b1c9c52fa6fc42b4b29b8d1ec7c1","crates/tether-link/examples/loopback_relay.rs":"0d555228f254c23ae6714997d730ad1be162957f","crates/tether-link/src/lib.rs":"b4af9506d50cac2a9015fdcbb7c0fd3f492ff752","crates/tether-link/src/serve.rs":"5717933ef2dc12c5b2f7c01c1b5bce6319a6a86c","crates/tether-link/tests/end_to_end.rs":"807ce9db33741c232f538f12be375d02fd74ecba","crates/tether-link/tests/phone_stub.rs":"6633b25a2c9598e94d86a38781239e26cb32d107","crates/tether-link/tests/relay_alone.rs":"507e2f426640ed3aee6c49fb4a3961376392bf44","crates/tether-link/tests/relay_stub.rs":"362896ad855bbed6be1464f618079981a3e99ee8","docs/REMOTE.md":"6235ac9f403ad08a6b809a2169f0d4ff63bb1768","docs/remote-phone.md":"b39c828d346042e46dc143e56020954d679d18df","proto/relay.proto":"0829894aab60dc1eb80d371a1fb1f01d19368277"},"digest":"9fa9f59063517417ac5c6e09b40e0c519757eee682c78dc0d22ee3e56a84f1fd"}
+}
