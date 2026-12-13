@@ -4,6 +4,10 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ## Unreleased
 
+## v0.7.0 - 2026-12-12
+
+"It reaches you." A run can be watched, its asks answered and a halted run resumed from a paired phone, through the new `tether-link` program beside the daemon, and every `policy.answer` given that way records the device that signed it. The phone app and the hosted relay are built in a separate repository and are not released yet; [Watching a run from your phone](https://github.com/chizy7/tether/blob/master/docs/remote-phone.md) says what works today and how to try it on one machine. `tether-link` is not in the release archives: build it from source with `cargo build -p tether-link`.
+
 ### Added
 
 - `proto/remote-session-vectors.json`: test vectors for the parts of the phone protocol that come before a signature, so an app can be built and tested with no link to talk to. It holds the QR code's text for a pairing offer, two whole Noise handshakes with fixed keys (one of them a pairing), the pairing code for several handshake hashes, frames sealed in both directions including one cut across two transport messages, and sealed pushes with the key that opens them. `scripts/remote_session_vectors.py` writes it from a second implementation of Noise and HPKE, and the link's tests reproduce it. No change to either protocol. (#109)

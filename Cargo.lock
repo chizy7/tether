@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "tether-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "tether-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "tether-link"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2728,7 +2728,7 @@ dependencies = [
 
 [[package]]
 name = "tether-mcp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -2744,7 +2744,7 @@ dependencies = [
 
 [[package]]
 name = "tether-models"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "reqwest",
@@ -2758,7 +2758,7 @@ dependencies = [
 
 [[package]]
 name = "tether-policy"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "tether-sandbox"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-trait",
  "libc",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "tether-trace"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "blake3",
  "serde",
@@ -2795,7 +2795,7 @@ dependencies = [
 
 [[package]]
 name = "tether-types"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "tetherd"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-trait",

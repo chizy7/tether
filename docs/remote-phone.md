@@ -13,6 +13,12 @@ halt a run, and resume a halted one.
 > below need a relay address that you have been given, or the test relay
 > in [Trying it on one machine](#trying-it-on-one-machine).
 
+![On the left a terminal prints a pairing QR code and its link; on the right the app in the iOS simulator pairs by typing the six-digit code, shows the run in its fleet list, and at step 5 gets a notification and an Approve screen for the agent's rm, with the rule that asked and what the call would touch](media/phone.gif)
+
+The recording is the app in the iOS simulator against a relay on the same
+machine. It stops at the question: the answer, and the signed
+`policy.answer` it leaves in the trace, are not in it yet.
+
 ## The four pieces
 
 ```text

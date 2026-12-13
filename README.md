@@ -266,7 +266,7 @@ Not in scope, ever: prompt templates, RAG, memory, agent-builder UIs.
 
 ## Status
 
-Pre-alpha. The latest release is 0.6.0.
+Pre-alpha. The latest release is 0.7.0.
 
 The trace format is frozen at v0: a trace written today will be readable by
 later versions. The command line and the SDKs may still change between minor

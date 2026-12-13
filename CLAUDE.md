@@ -87,14 +87,15 @@ Dependencies point down only. Leaf crates never import each other or
 
 ## Current phase
 
-**v0.7 "it reaches you"** is next. v0.6 "it replays anything" shipped
-2026-11-29 as v0.6.0. Goal: a phone app, built in a separate private repo
-against `proto/remote.proto`, can watch runs, answer asks and resume halted
-runs through the open `tether-link` crate, with every `policy.answer`
-recording the device that signed it. The design and both protocols are in
-`docs/REMOTE.md`; the ordered checklist with a verifiable "done when" per
-PR is in `docs/PLAN.md`. Work it top to bottom, one PR per item. Two stops
-are marked there: PR 2 (fields added to `policy.answer`, `TRACE_FORMAT.md`
-in the same PR) and the check-in before PR 5 (the relay does not exist yet;
-PR 5 starts in loopback). The trace envelope stays frozen. v0.8 and v1.0
-follow.
+**v0.8 "it steers"** is next. v0.7 "it reaches you" shipped 2026-12-12 as
+v0.7.0: `ListRuns`, `Events.from_seq`, the operator credential, the
+`Resume` RPC, `remote.proto` and `relay.proto`, and the `tether-link` crate,
+with every `policy.answer` from a phone recording the device that signed
+it. The phone app and the hosted relay are in a separate private repo and
+not released; the v0.7 demo recording is the simulator on the loopback
+relay. v0.8 is fork, the steering channel, budget amend and launch specs,
+designed in `docs/REMOTE.md` under "Later". `docs/PLAN.md` has no checklist
+for it yet: write one, in dependency order and one PR per item, before
+starting, and not until the app has used v0.7. Two of its items
+(`steer.note`, `budget.amend`) are new event types: stop and ask. The trace
+envelope stays frozen. v1.0 follows.
