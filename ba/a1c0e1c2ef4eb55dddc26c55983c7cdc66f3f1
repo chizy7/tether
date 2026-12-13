@@ -1,0 +1,186 @@
+CHANGELOG.md
+  s_7ab1be32e7a814::t_c4706d93199f57 7-10
+  s_830eda70c48de9::t_075c563868f0bc 14,18
+  s_830eda70c48de9::t_5cd139972914d3 15,19
+  s_830eda70c48de9::t_34a5e304db7d4a 16,20
+CLAUDE.md
+  s_7ab1be32e7a814::t_c4706d93199f57 90-101
+Cargo.toml
+  s_7ab1be32e7a814::t_c4706d93199f57 17
+README.md
+  s_7ab1be32e7a814::t_c4706d93199f57 269
+docs/PLAN.md
+  s_7ab1be32e7a814::t_c4706d93199f57 64,70-76,78,84-86
+docs/remote-phone.md
+  s_7ab1be32e7a814::t_377a03160c37f3 16-21
+  s_830eda70c48de9::t_5373b40715ad2e 173-186,191-194,233-235,239-241,248-252,254-256
+  s_830eda70c48de9::t_5cd139972914d3 187-190
+  s_830eda70c48de9::t_34a5e304db7d4a 236-238,242-247
+sdks/python/pyproject.toml
+  s_7ab1be32e7a814::t_c4706d93199f57 3
+sdks/typescript/package.json
+  s_7ab1be32e7a814::t_c4706d93199f57 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "baa1c0e1c2ef4eb55dddc26c55983c7cdc66f3f1",
+  "prompts": {},
+  "sessions": {
+    "s_7ab1be32e7a814": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0596cd2b-de98-40b3-8279-0ea2bf911ccc",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:6833348d442f365f79a670db67efcb84c0eb1337bad9a944e4e99bf0a9595655",
+      "stats": {
+        "total_additions": 38,
+        "total_deletions": 44,
+        "accepted_lines": 38,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 4,
+            "total_deletions": 0,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "CLAUDE.md": {
+            "total_additions": 12,
+            "total_deletions": 11,
+            "accepted_lines": 12,
+            "overriden_lines": 0
+          },
+          "Cargo.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 12,
+            "total_deletions": 29,
+            "accepted_lines": 12,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 6,
+            "total_deletions": 0,
+            "accepted_lines": 6,
+            "overriden_lines": 0
+          },
+          "sdks/python/pyproject.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "sdks/typescript/package.json": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    },
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:7a7fdb41b9364298d1304c3feb0571b61ddea9e37dbff4d5d1bfb31ac53ba87e",
+      "stats": {
+        "total_additions": 492,
+        "total_deletions": 41,
+        "accepted_lines": 485,
+        "overriden_lines": 1,
+        "files": {
+          ".github/workflows/v-release.yml": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/examples/loopback_relay.rs": {
+            "total_additions": 5,
+            "total_deletions": 0,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/lib.rs": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/serve.rs": {
+            "total_additions": 20,
+            "total_deletions": 5,
+            "accepted_lines": 20,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 26,
+            "total_deletions": 1,
+            "accepted_lines": 24,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/phone_stub.rs": {
+            "total_additions": 39,
+            "total_deletions": 4,
+            "accepted_lines": 37,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/relay_alone.rs": {
+            "total_additions": 220,
+            "total_deletions": 8,
+            "accepted_lines": 219,
+            "overriden_lines": 1
+          },
+          "crates/tether-link/tests/relay_stub.rs": {
+            "total_additions": 68,
+            "total_deletions": 7,
+            "accepted_lines": 68,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 93,
+            "total_deletions": 12,
+            "accepted_lines": 91,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 6,
+            "total_deletions": 0,
+            "accepted_lines": 6,
+            "overriden_lines": 0
+          },
+          "proto/relay.proto": {
+            "total_additions": 13,
+            "total_deletions": 3,
+            "accepted_lines": 13,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"baa1c0e1c2ef4eb55dddc26c55983c7cdc66f3f1","tree":"cd21c20269425f2cc96a1b2d54b984ee822eff43","files":{"CHANGELOG.md":"341f2b17fd31bb750bb6e5894c1536b380fbc63f","CLAUDE.md":"79e83296e012586651cecdfc7dbf9450d73c8bf5","Cargo.toml":"bd07136d87853efbf05122576c504651ffb4da24","README.md":"2ecb226033327766479e01521bb8ca06752c7452","docs/PLAN.md":"f355babca6a662d2f6d159021e649ac9301b6532","docs/remote-phone.md":"f35227a7a3c0ed41a6e8c881a5f51598e6d0fa80","sdks/python/pyproject.toml":"f52e14134fec2049c20020955f40708352f4a445","sdks/typescript/package.json":"55261382a9808cd6aebdeeaef4404c36d61e3b26"},"digest":"7cadf513b374cdcbb9608710ec120ebbc231809a822231a8edb8430cd59e32e9"}
+}
