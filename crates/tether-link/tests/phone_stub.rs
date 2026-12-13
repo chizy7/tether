@@ -40,6 +40,8 @@ fn signing_key() -> p256::ecdsa::SigningKey {
 
 pub struct Phone {
     pub device_id: String,
+    /// What it shows the relay in every hello: its own, made once.
+    pub token: String,
     pub link_id: String,
     static_private: Vec<u8>,
     static_public: Vec<u8>,
@@ -65,6 +67,7 @@ impl Phone {
         let (push_private, push_public) = tether_link::push::generate_key();
         Self {
             device_id: device_id.to_owned(),
+            token: new_token(),
             link_id: String::new(),
             static_private: keys.private.to_vec(),
             static_public: keys.public.to_vec(),
@@ -91,7 +94,7 @@ impl Phone {
             protocol_version: tether_link::relay::PROTOCOL_VERSION.to_owned(),
             kind: DeviceKind::Phone as i32,
             device_id: self.device_id.clone(),
-            token: "an account token".into(),
+            token: self.token.clone(),
         }))
         .await;
         match self.recv_relay().await {
@@ -333,9 +336,8 @@ impl Phone {
         }
     }
 
-    /// Sends a request and waits for its answer. Pushes that arrive first
-    /// are kept for [`Phone::next_push`].
-    pub async fn request(&mut self, kind: request::Kind) -> response::Kind {
+    /// Sends a request and does not wait for an answer.
+    pub async fn ask(&mut self, kind: request::Kind) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.send_frame(Frame {
@@ -343,6 +345,32 @@ impl Phone {
             body: Some(frame::Body::Request(Request { kind: Some(kind) })),
         })
         .await;
+        id
+    }
+
+    /// True if no envelope comes from the link for `wait`.
+    pub async fn hears_nothing_for(&mut self, wait: Duration) -> bool {
+        let socket = self.socket.as_mut().expect("connected");
+        let until = tokio::time::Instant::now() + wait;
+        loop {
+            match tokio::time::timeout_at(until, socket.next()).await {
+                Err(_) => return true,
+                Ok(Some(Ok(Message::Binary(bytes)))) => {
+                    let frame = RelayFrame::decode(bytes.as_ref()).expect("a RelayFrame");
+                    if matches!(frame.kind, Some(relay_frame::Kind::Envelope(_))) {
+                        return false;
+                    }
+                }
+                Ok(Some(Ok(_))) => {}
+                Ok(_) => panic!("the relay closed the connection"),
+            }
+        }
+    }
+
+    /// Sends a request and waits for its answer. Pushes that arrive first
+    /// are kept for [`Phone::next_push`].
+    pub async fn request(&mut self, kind: request::Kind) -> response::Kind {
+        let id = self.ask(kind).await;
         loop {
             let frame = self.frame().await;
             match frame.body {
@@ -435,6 +463,13 @@ impl Phone {
         resume.signature = Self::sign(&tether_link::signing::resume_bytes(&resume));
         resume
     }
+}
+
+/// A phone's token for the relay: 32 random bytes, as base64url.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("randomness");
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 fn random_nonce() -> Vec<u8> {

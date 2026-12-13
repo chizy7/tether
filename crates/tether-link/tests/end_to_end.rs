@@ -922,6 +922,31 @@ impl World {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_session_the_relay_limits_is_ended_and_the_next_one_works() {
+    let world = World::start(POLICY).await;
+    let mut phone = world.paired_phone().await;
+    let (_serve, _) = world.serve().await;
+    phone.open_session(&world.relay.url).await;
+    let list = || request::Kind::ListRuns(ListRuns::default());
+    let listed = phone.request(list()).await;
+    assert!(matches!(listed, response::Kind::RunList(_)), "{listed:?}");
+
+    // The relay drops the link's next envelope, the answer to this, and
+    // says `RATE_LIMITED`. Noise counts messages, so the session is over.
+    world.relay.limit_next_envelope(&phone.link_id);
+    phone.ask(list()).await;
+    assert!(phone.hears_nothing_for(Duration::from_secs(1)).await);
+    // The link knows it: it does not answer in a session that would not
+    // open, and waits for the phone to start another.
+    phone.ask(list()).await;
+    assert!(phone.hears_nothing_for(Duration::from_secs(1)).await);
+
+    phone.open_session(&world.relay.url).await;
+    let listed = phone.request(list()).await;
+    assert!(matches!(listed, response::Kind::RunList(_)), "{listed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_phone_that_unpairs_is_marked_and_its_record_is_kept() {
     let mut world = World::start(POLICY).await;
     let mut phone = world.paired_phone().await;

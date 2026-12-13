@@ -227,6 +227,12 @@ That is plain `ws://`, which an app has to be built to allow. Stopping the
 relay forgets every pairing made through it: when `serve` reaches the new
 one, it marks each phone as unpaired. Pair again.
 
+It checks a phone's token as a real relay does. A phone shows the relay
+a secret of its own making in every hello, 43 to 128 characters, and is
+refused without one. From its first pairing the relay takes that device
+id only with that token, until the phone's last pairing is removed. It
+keeps the token itself, in memory, where a real relay keeps a hash.
+
 Two flags are for testing what a client does with a relay of another
 protocol version. `--protocol-version 1.0.0` makes this relay one: it
 refuses every client of today's version. Add `--no-version-check` and it

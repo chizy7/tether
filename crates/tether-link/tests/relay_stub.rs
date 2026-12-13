@@ -38,6 +38,13 @@ struct State {
     pairing: HashSet<(String, String)>,
     paired: HashSet<(String, String)>,
     link_tokens: HashMap<String, String>,
+    /// The token each connected device said hello with.
+    shown: HashMap<String, String>,
+    /// A phone's token, from its first pairing to the end of its last. A
+    /// relay that keeps anything keeps a hash; this one keeps nothing.
+    phone_tokens: HashMap<String, String>,
+    /// Devices whose next `Envelope` is answered `RATE_LIMITED`.
+    limited: HashSet<String>,
     notifies: Vec<Notify>,
     unpaired: Vec<(String, String)>,
     counter: u64,
@@ -88,6 +95,22 @@ impl State {
                 kind: Some(kind),
             });
         }
+    }
+
+    /// Removes a pairing. A device left with none is unclaimed: its token
+    /// is forgotten.
+    fn unpair(&mut self, pair: &(String, String)) -> bool {
+        let was_paired = self.paired.remove(pair);
+        self.pairing.remove(pair);
+        if was_paired {
+            if self.peers(&pair.0).is_empty() {
+                self.link_tokens.remove(&pair.0);
+            }
+            if self.peers(&pair.1).is_empty() {
+                self.phone_tokens.remove(&pair.1);
+            }
+        }
+        was_paired
     }
 
     fn token(&mut self, prefix: &str) -> String {
@@ -192,6 +215,18 @@ impl Relay {
         self.state.lock().expect("lock").unpaired.clone()
     }
 
+    /// Answers the next `Envelope` from `device` with `RATE_LIMITED`.
+    pub fn limit_next_envelope(&self, device: &str) {
+        let mut state = self.state.lock().expect("lock");
+        state.limited.insert(device.to_owned());
+    }
+
+    /// True while a pairing has `phone`'s device id claimed for a token.
+    pub fn is_claimed(&self, phone: &str) -> bool {
+        let state = self.state.lock().expect("lock");
+        state.phone_tokens.contains_key(phone)
+    }
+
     /// Forgets a pairing and tells nobody, as a relay that lost it would.
     pub fn forget(&self, link: &str, phone: &str) {
         let pair = (link.to_owned(), phone.to_owned());
@@ -254,15 +289,33 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 reply(error(relay_error::Code::UnsupportedVersion, &message));
                 break;
             }
-            // A link that has been given a token must show it.
-            let expected = state.link_tokens.get(&hello.device_id);
-            if expected.is_some_and(|expected| *expected != hello.token) {
+            // A phone makes its own token, and always shows one.
+            let is_phone = hello.kind() == DeviceKind::Phone;
+            if is_phone && !(43..=128).contains(&hello.token.len()) {
+                state.say(|| format!("refused {}: no token of a phone's", hello.device_id));
                 reply(error(
                     relay_error::Code::Unauthorized,
-                    "that is not this link's token",
+                    "a phone's token is 43 to 128 characters",
                 ));
-                continue;
+                break;
             }
+            // A device id that a pairing has claimed takes its token.
+            let expected = if is_phone {
+                state.phone_tokens.get(&hello.device_id)
+            } else {
+                state.link_tokens.get(&hello.device_id)
+            };
+            if expected.is_some_and(|expected| *expected != hello.token) {
+                state.say(|| format!("refused {}: not its token", hello.device_id));
+                reply(error(
+                    relay_error::Code::Unauthorized,
+                    "that is not this device's token",
+                ));
+                break;
+            }
+            state
+                .shown
+                .insert(hello.device_id.clone(), hello.token.clone());
             state.say(|| {
                 let kind = hello.kind().as_str_name().to_lowercase();
                 format!("{kind} {} connected", hello.device_id)
@@ -332,6 +385,11 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                     continue;
                 }
                 state.say(|| format!("{} and {} are paired", pair.0, pair.1));
+                // The pairing claims the phone's id for the token it said
+                // hello with, if nothing has yet.
+                if let Some(token) = state.shown.get(&pair.1).cloned() {
+                    state.phone_tokens.entry(pair.1.clone()).or_insert(token);
+                }
                 state.paired.insert(pair);
                 // A token for the link, the first time only.
                 let link_token = if state.link_tokens.contains_key(&device) {
@@ -353,7 +411,11 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
             }
             client_frame::Kind::Envelope(envelope) => {
                 let most = tether_link::session::MAX_PACKET;
-                if envelope.ciphertext.len() > most {
+                if state.limited.remove(&device) {
+                    // Dropped, not kept, and the connection stays.
+                    state.say(|| format!("limited {device}: dropped an envelope"));
+                    reply(error(relay_error::Code::RateLimited, "too many envelopes"));
+                } else if envelope.ciphertext.len() > most {
                     // Larger than any Packet a session makes: passed on to
                     // nobody, and the connection stays.
                     let bytes = envelope.ciphertext.len();
@@ -414,8 +476,7 @@ async fn serve(stream: tokio::net::TcpStream, state: Arc<Mutex<State>>, url: Str
                 let peer = &unpair.peer_device_id;
                 let mut was_paired = false;
                 if let Some(pair) = state.pair_of(&device, peer) {
-                    was_paired = state.paired.remove(&pair);
-                    state.pairing.remove(&pair);
+                    was_paired = state.unpair(&pair);
                 }
                 // The other side is told, once, if it is here. Nothing is
                 // kept for one that is not: it finds this device missing

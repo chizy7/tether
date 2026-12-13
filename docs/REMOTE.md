@@ -639,21 +639,86 @@ Three numbers, and they are not the same number:
 - **The tag `remote-proto/vX.Y.Z` is its own series** over everything the
   app pins in `proto/`: both protocol files and both vectors files. Its
   last number goes up by one each time any of them changes, so it matches
-  neither file's version and is not meant to. `remote-proto/v0.2.4` is
-  `remote.proto` 0.2.1 with `relay.proto` 0.2.0.
+  neither file's version and is not meant to. `remote-proto/v0.2.5` is
+  `remote.proto` 0.2.1 with `relay.proto` 0.2.1.
 
 `remote.proto` 0.2.1 and `relay.proto` 0.1.1 each added to the wire and
 bumped the third number. That was before this rule was written down, and
 they are not renumbered.
 
-## relay.proto 0.2.0
+## relay.proto 0.2.1
 
 Phone to relay and link to relay, one WebSocket each. Two rules: the relay
 keeps no queue (a frame to an offline peer is dropped with `PEER_OFFLINE`
 and the link decides whether to `Notify`; the phone re-syncs from the link
 on connect), and a push can wake a phone but never carries anything it can
-act on. The relay's account system is the app's; this file sees it only as
-an opaque bearer token.
+act on. Whatever accounts a relay has are the app's and are not in this
+file: what a device shows the relay is the token described next.
+
+**Tokens.** `RelayHello.token` is what proves a device id belongs to the
+device saying hello. Without it, anyone who learnt a phone's device id
+could say hello as that phone and take its connection.
+
+- **A phone makes its own.** On first run it generates 32 random bytes and
+  sends them, as base64url without padding (43 characters), in every
+  `RelayHello`. Nothing on the wire hands a phone a token, so none can be
+  lost on the way.
+- **The pairing claims the id.** The relay stores the hash of the token,
+  the one shown in the hello of the connection the phone pairs on, when
+  the pairing is committed and in the same write. Joining an offer claims
+  nothing, and neither does saying hello: until its first pairing a device
+  id has nothing to protect and the relay keeps nothing for it.
+- **From then on the token is required.** A `RelayHello` for a claimed
+  device id with another token, or none, is answered `UNAUTHORIZED` and
+  the connection is closed. So is a phone's hello whose token is shorter
+  than 43 characters or longer than 128, claimed or not.
+- **The claim ends with the last pairing.** When a device's last pairing
+  is removed the relay deletes the stored hash, and the id is unclaimed
+  again.
+- **The phone keeps its device id and its token together**, under the same
+  protection, so it has both or neither. A phone that has its id but not
+  its token cannot say hello as that id again, and makes a new device id.
+- **The relay compares hashes in constant time and never logs a token.**
+
+A link is different in one way: its token is made by the relay and comes
+in `Paired`, on the pairing that claims its id, and it says hello with
+none before that. The rest is the same, the claim ending with its last
+pairing included: its next pairing brings a new `link_token`, and until
+then the relay does not look at the one it still sends.
+
+That difference leaves the link a known limit. If its connection is lost
+after the relay commits its first pairing and before `Paired` arrives,
+the relay requires a token the link never received, and the link is
+refused with `UNAUTHORIZED`. `tether-link pair` is run by a person who
+sees it fail, and the remedy is a new link identity (remove
+`~/.config/tether-link/link.json`) and pairing again. It can only happen
+on a pairing that claims the id, so there is no other phone to lose.
+
+**A store the relay cannot read.** A relay that cannot read its store
+does not know who is paired, so it says nothing about it. It answers a
+`RelayHello` with `UNKNOWN` and closes the connection, or just closes it,
+and never sends a `RelayHelloAck` whose `peers` it is not sure of. On a
+connection already open it answers what it cannot check with `UNKNOWN`,
+never `NOT_PAIRED`: that code is only for a relay that read its store and
+found no pairing. A client for its part takes a connection that ended
+before a `RelayHelloAck` as saying nothing about its pairings: it sets no
+mark and clears none, and connects again, waiting as for `RATE_LIMITED`.
+
+**Rate limits.** `RATE_LIMITED` answers a frame the relay did not act on
+because the sender is over a limit of the relay's choosing. It carries
+that frame's `id`. The frame is dropped, not kept for later. The
+connection stays open, except in answer to a `RelayHello`, after which
+the relay closes it. What the sender does depends on the frame:
+
+- `RelayHello`: connect again, waiting 1 second the first time and twice
+  as long each time after, up to 60 seconds, with some randomness added.
+- `Envelope`: a packet of the session was lost, and Noise counts them, so
+  the session is over, as after `PEER_OFFLINE`. The phone starts a new
+  handshake, waiting as above if that is limited too. A relay therefore
+  limits hellos, offers and pushes before it limits a session's envelopes.
+- `Notify` and `LiveActivity`: that push is lost and is not sent again.
+  The next one for the same run replaces it.
+- `CreateOffer` and `JoinOffer`: the person is told to try again shortly.
 
 **Versions.** A relay refuses a `RelayHello` whose `protocol_version` has
 another first number than one it serves, or that it cannot read, with
@@ -673,6 +738,8 @@ the field existed reads that as the peer going offline and ends the
 session, which is the right half of it. Nothing is queued for a side that
 is not connected, as nothing ever is: at its next `RelayHello` the device
 is missing from `RelayHelloAck.peers`, and that is the signal that lasts.
+An `Unpair` for a pairing that does not exist is answered `Empty`, as one
+that does is, and sends nothing to anyone.
 So a client treats three things as one, "this pairing is gone at the
 relay":
 
@@ -745,7 +812,7 @@ package tether.relay.v1;
 // Phone <-> relay and link <-> relay, over one WebSocket each. The relay
 // routes Envelopes between a paired phone and link, sends APNs pushes to a
 // phone that is offline, and brokers pairing. It never sees a remote.Frame.
-// Protocol version 0.2.0, also in RelayHello and RelayHelloAck. Only the
+// Protocol version 0.2.1, also in RelayHello and RelayHelloAck. Only the
 // first number is compared: the relay refuses a RelayHello of another one
 // with UNSUPPORTED_VERSION, and a client leaves a relay whose RelayHelloAck
 // shows another one.
@@ -781,6 +848,10 @@ message RelayFrame {
 
 message Empty {}
 
+// RATE_LIMITED: the frame this answers was not acted on and is not kept.
+// The connection stays open, except after a RelayHello. NOT_PAIRED is only
+// said by a relay that read its store and found no pairing; one that could
+// not read it answers UNKNOWN.
 message RelayError {
   enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; UNSUPPORTED_VERSION = 6; }
   Code code = 1;
@@ -789,11 +860,16 @@ message RelayError {
 
 enum DeviceKind { DEVICE_KIND_UNKNOWN = 0; PHONE = 1; LINK = 2; }
 
+// `token` is what proves a device id is this device's. A phone makes its
+// own: 32 random bytes, as base64url without padding, the same in every
+// RelayHello. The relay keeps its hash from the phone's first pairing and
+// refuses any other token for that device id with UNAUTHORIZED. A link
+// sends the link token from Paired, and nothing before its first pairing.
 message RelayHello {
   string protocol_version = 1;
   DeviceKind kind = 2;
   string device_id = 3;
-  string token = 4;                   // phone: account bearer; link: the link token from Paired, empty before first pairing
+  string token = 4;
 }
 
 message RelayHelloAck {
@@ -825,7 +901,8 @@ message Unpair { string peer_device_id = 1; }
 // `unpaired`, the pairing is gone. That one is sent once, with `online`
 // false, to the other side of an Unpair if it is connected, and is never in
 // RelayHelloAck.peers. Nothing is kept for a peer that is not connected: it
-// finds the device missing from `peers` at its next RelayHello.
+// finds the device missing from `peers` at its next RelayHello. An Unpair
+// for a pairing that does not exist is answered Empty and sends nothing.
 message PeerState { string device_id = 1; bool online = 2; bool unpaired = 3; }
 
 // Routed only between paired peers, and between the two sides of a pairing
@@ -900,7 +977,9 @@ message LiveActivity {
    0) over the transport the handshake made.
 5. The relay replies `Paired` to both, with a `link_token` to the link on
    its first pairing; the link stores it and uses it in `RelayHello` from
-   then on.
+   then on. In the same write as the pairing the relay stores the hash of
+   the token the phone said hello with, if it holds none for that phone
+   (see "Tokens" under [relay.proto](#relayproto-021)).
 
 The QR code's text is `tether://pair#` followed by the `PairOffer`'s
 protobuf bytes in base64url without padding. `tether-link pair` prints the
@@ -916,7 +995,7 @@ zeros. For a handshake hash of 32 zero bytes it is `245083`.
 <id>` removes one. A running `serve` reads `devices.json` again within a
 second of the change, ends that device's session, and sends the relay
 `Unpair`, which the relay passes on to the phone if it is connected (see
-"Unpairing" under [relay.proto](#relayproto-020)). A device the relay
+"Unpairing" under [relay.proto](#relayproto-021)). A device the relay
 reports as unpaired is listed with `unpaired` and the time the link learnt
 of it, until the relay lists it again.
 
@@ -1077,3 +1156,5 @@ Designs agreed 2026-12-05; no checklist yet.
 | 20 | Unknown enum values and fields | Never hide data, never widen an action: runs and steps with unknown kinds are shown generically, asks with an unknown status are shown read-only, hints are dropped, errors fall back to the message text, unknown pushes show a generic notification. Tested by forward-compat entries in the session vectors | 2026-12-09 |
 | 21 | Telling the other side of an `Unpair` | `PeerState.unpaired`, sent once to a connected peer; nothing queued; a device missing from `RelayHelloAck.peers` is the durable signal and `NOT_PAIRED` on an `Envelope` or `Notify` means the same. Unauthenticated, so it only takes access away: the link marks the device unpaired and keeps its record and keys. The mark is recoverable: it clears when the relay lists the device as a peer again, since trust comes from the stored keys and the authenticated session and never from the relay's word; only a local `tether-link devices revoke` is permanent. Not a new frame (an older client would ignore it whole) and not a close code (one connection carries several pairings) | 2026-12-10 |
 | 22 | Relay protocol version | Compatibility is by the first number only, as for `Hello`; a break is a new package. The relay refuses another first number with `UNSUPPORTED_VERSION`, and the message names what it serves; clients check `RelayHelloAck.protocol_version` and on another first number disconnect and say to update. Numbering of the files and of the `remote-proto` tag is in "Versions and tags" | 2026-12-10 |
+| 23 | How a phone proves its device id to the relay | A secret the phone makes itself and sends in `RelayHello.token`; the relay stores its hash in the same write as the phone's first pairing, requires it from then on, and deletes it with the device's last pairing. No new field. Not a token in `Paired` as the link has, because one lost between the commit and its arrival locks the device id out, which the link accepts as a known limit; not a signed challenge, which costs fields, a round trip and a key that works in the background, to keep a hash out of the relay's store | 2026-12-12 |
+| 24 | `RATE_LIMITED` and an unreadable store | `RATE_LIMITED`: the frame is dropped, the connection stays open except after a hello, and a limited `Envelope` ends the session as `PEER_OFFLINE` does. No retry-after field: clients wait 1 s doubling to 60 s. A relay that cannot read its store answers `UNKNOWN` and never `NOT_PAIRED`, and sends no `RelayHelloAck` | 2026-12-12 |

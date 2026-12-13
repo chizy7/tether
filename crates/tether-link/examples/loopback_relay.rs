@@ -27,6 +27,11 @@
 //!     --listen 0.0.0.0:8787 --url ws://192.168.1.20:8787
 //! ```
 //!
+//! It does check a phone's token, as `relay.proto` says a relay does: a
+//! phone is refused without one of 43 to 128 characters, and from its
+//! first pairing to the end of its last its device id is let in only with
+//! the token it paired with.
+//!
 //! To see what a client does with a relay of another protocol version,
 //! `--protocol-version 1.0.0` makes it one: it refuses every client of
 //! this version with `UNSUPPORTED_VERSION`. With `--no-version-check` as

@@ -154,9 +154,10 @@ struct Engine {
     /// Pushes that belong right behind the answer being made: a tail's
     /// asks follow its ack.
     after_answer: Vec<remote::push::Kind>,
-    /// The device each recent `Envelope` went to, by the frame id it went
-    /// with, so `PEER_OFFLINE` can end the right session.
-    sent: HashMap<u64, String>,
+    /// The device each recent `Envelope` or `Notify` went to, and whether
+    /// it was an `Envelope`, by the frame id it went with, so the relay's
+    /// refusal of one can end the right session.
+    sent: HashMap<u64, (String, bool)>,
     tx: mpsc::Sender<Input>,
 }
 
@@ -847,12 +848,25 @@ impl Engine {
             }
             Some(relay_frame::Kind::Error(error)) => {
                 // The device an `Envelope` or a `Notify` was for.
-                let device_id = self.sent.remove(&frame.id);
+                let (device_id, in_session) = match self.sent.remove(&frame.id) {
+                    Some((device_id, in_session)) => (Some(device_id), in_session),
+                    None => (None, false),
+                };
                 match (error.code(), device_id) {
                     (relay::relay_error::Code::PeerOffline, Some(device_id)) => {
                         self.end_session(&device_id);
                     }
                     (relay::relay_error::Code::PeerOffline, None) => {}
+                    // The relay dropped a packet of the session, and Noise
+                    // counts them: nothing after it would open. The phone
+                    // starts again. A push that was dropped is just lost.
+                    (relay::relay_error::Code::RateLimited, Some(device_id)) if in_session => {
+                        tracing::warn!(device = %device_id, "ending a session: the relay is limiting it");
+                        self.end_session(&device_id);
+                    }
+                    (relay::relay_error::Code::RateLimited, _) => {
+                        tracing::warn!("the relay is limiting this link: {}", error.message);
+                    }
                     (relay::relay_error::Code::NotPaired, Some(device_id))
                         if self.device(&device_id).is_some() =>
                     {
@@ -1503,13 +1517,14 @@ impl Engine {
     /// Sends everything queued. An error is the connection gone.
     async fn flush(&mut self, relay: &mut RelayClient) -> anyhow::Result<()> {
         for (kind, device) in std::mem::take(&mut self.out) {
+            let in_session = matches!(kind, client_frame::Kind::Envelope(_));
             let id = relay.send(kind).await?;
             if let Some(device_id) = device {
                 // Only the last few matter: the relay answers at once.
                 if self.sent.len() > 1024 {
                     self.sent.clear();
                 }
-                self.sent.insert(id, device_id);
+                self.sent.insert(id, (device_id, in_session));
             }
         }
         Ok(())

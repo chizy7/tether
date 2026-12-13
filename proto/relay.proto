@@ -5,7 +5,7 @@ package tether.relay.v1;
 // Phone <-> relay and link <-> relay, over one WebSocket each. The relay
 // routes Envelopes between a paired phone and link, sends APNs pushes to a
 // phone that is offline, and brokers pairing. It never sees a remote.Frame.
-// Protocol version 0.2.0, also in RelayHello and RelayHelloAck. Only the
+// Protocol version 0.2.1, also in RelayHello and RelayHelloAck. Only the
 // first number is compared: the relay refuses a RelayHello of another one
 // with UNSUPPORTED_VERSION, and a client leaves a relay whose RelayHelloAck
 // shows another one.
@@ -41,6 +41,10 @@ message RelayFrame {
 
 message Empty {}
 
+// RATE_LIMITED: the frame this answers was not acted on and is not kept.
+// The connection stays open, except after a RelayHello. NOT_PAIRED is only
+// said by a relay that read its store and found no pairing; one that could
+// not read it answers UNKNOWN.
 message RelayError {
   enum Code { UNKNOWN = 0; UNAUTHORIZED = 1; OFFER_EXPIRED = 2; NOT_PAIRED = 3; PEER_OFFLINE = 4; RATE_LIMITED = 5; UNSUPPORTED_VERSION = 6; }
   Code code = 1;
@@ -49,11 +53,16 @@ message RelayError {
 
 enum DeviceKind { DEVICE_KIND_UNKNOWN = 0; PHONE = 1; LINK = 2; }
 
+// `token` is what proves a device id is this device's. A phone makes its
+// own: 32 random bytes, as base64url without padding, the same in every
+// RelayHello. The relay keeps its hash from the phone's first pairing and
+// refuses any other token for that device id with UNAUTHORIZED. A link
+// sends the link token from Paired, and nothing before its first pairing.
 message RelayHello {
   string protocol_version = 1;
   DeviceKind kind = 2;
   string device_id = 3;
-  string token = 4;                   // phone: account bearer; link: the link token from Paired, empty before first pairing
+  string token = 4;
 }
 
 message RelayHelloAck {
@@ -85,7 +94,8 @@ message Unpair { string peer_device_id = 1; }
 // `unpaired`, the pairing is gone. That one is sent once, with `online`
 // false, to the other side of an Unpair if it is connected, and is never in
 // RelayHelloAck.peers. Nothing is kept for a peer that is not connected: it
-// finds the device missing from `peers` at its next RelayHello.
+// finds the device missing from `peers` at its next RelayHello. An Unpair
+// for a pairing that does not exist is answered Empty and sends nothing.
 message PeerState { string device_id = 1; bool online = 2; bool unpaired = 3; }
 
 // Routed only between paired peers, and between the two sides of a pairing

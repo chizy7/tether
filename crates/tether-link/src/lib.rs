@@ -48,7 +48,7 @@ pub mod relay {
 
     /// The version of `relay.proto` this crate was built from, as sent in
     /// `RelayHello` and `RelayHelloAck`.
-    pub const PROTOCOL_VERSION: &str = "0.2.0";
+    pub const PROTOCOL_VERSION: &str = "0.2.1";
 
     /// The first number of a version, which is all that is ever compared:
     /// two versions with the same one are compatible, since a break is a
