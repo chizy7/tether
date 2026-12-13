@@ -1,0 +1,106 @@
+CHANGELOG.md
+  s_7ab1be32e7a814::t_c4706d93199f57 7-10
+CLAUDE.md
+  s_7ab1be32e7a814::t_c4706d93199f57 90-101
+Cargo.toml
+  s_7ab1be32e7a814::t_c4706d93199f57 17
+README.md
+  s_7ab1be32e7a814::t_c4706d93199f57 269
+docs/PLAN.md
+  s_7ab1be32e7a814::t_c4706d93199f57 64,70-76,78,84-86
+docs/remote-phone.md
+  s_7ab1be32e7a814::t_377a03160c37f3 16-21
+sdks/python/pyproject.toml
+  s_7ab1be32e7a814::t_c4706d93199f57 3
+sdks/typescript/package.json
+  s_7ab1be32e7a814::t_c4706d93199f57 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "aec4c6724737a17cc8052beb6ba5fd2532540ce2",
+  "branch": "release-0.7.0",
+  "prompts": {
+    "s_7ab1be32e7a814": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0596cd2b-de98-40b3-8279-0ea2bf911ccc",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:6833348d442f365f79a670db67efcb84c0eb1337bad9a944e4e99bf0a9595655",
+      "total_additions": 38,
+      "total_deletions": 44,
+      "accepted_lines": 38,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_7ab1be32e7a814": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "0596cd2b-de98-40b3-8279-0ea2bf911ccc",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:6833348d442f365f79a670db67efcb84c0eb1337bad9a944e4e99bf0a9595655",
+      "stats": {
+        "total_additions": 38,
+        "total_deletions": 44,
+        "accepted_lines": 38,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 4,
+            "total_deletions": 0,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "CLAUDE.md": {
+            "total_additions": 12,
+            "total_deletions": 11,
+            "accepted_lines": 12,
+            "overriden_lines": 0
+          },
+          "Cargo.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 12,
+            "total_deletions": 29,
+            "accepted_lines": 12,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 6,
+            "total_deletions": 0,
+            "accepted_lines": 6,
+            "overriden_lines": 0
+          },
+          "sdks/python/pyproject.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "sdks/typescript/package.json": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"aec4c6724737a17cc8052beb6ba5fd2532540ce2","tree":"cd21c20269425f2cc96a1b2d54b984ee822eff43","files":{"CHANGELOG.md":"341f2b17fd31bb750bb6e5894c1536b380fbc63f","CLAUDE.md":"79e83296e012586651cecdfc7dbf9450d73c8bf5","Cargo.toml":"bd07136d87853efbf05122576c504651ffb4da24","README.md":"2ecb226033327766479e01521bb8ca06752c7452","docs/PLAN.md":"f355babca6a662d2f6d159021e649ac9301b6532","docs/remote-phone.md":"f35227a7a3c0ed41a6e8c881a5f51598e6d0fa80","sdks/python/pyproject.toml":"f52e14134fec2049c20020955f40708352f4a445","sdks/typescript/package.json":"55261382a9808cd6aebdeeaef4404c36d61e3b26"},"digest":"85e55bf2e8328997deb83e68b873b36444888532039c1dbb17fea70db04ecd4a"}
+}
