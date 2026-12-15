@@ -18,7 +18,7 @@ dependencies = [
 # grpcio-tools is pinned so regenerating the stubs gives the committed bytes.
 # ruff is pinned so a new release cannot reformat code under an open PR; its
 # settings are in ruff.toml at the repository root.
-dev = ["pytest>=8", "grpcio-tools==1.85.3", "ruff==0.17.6"]
+dev = ["pytest>=8", "grpcio-tools==1.85.3", "ruff==0.17.7"]
 
 [project.urls]
 Repository = "https://github.com/chizy7/tether"
