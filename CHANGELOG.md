@@ -4,6 +4,10 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ## Unreleased
 
+### Fixed
+
+- `tether run -- <command>` and both SDKs now tell you when the daemon's socket path is too long and how to shorten it, without waiting for the daemon to start. (#122, thanks @Yurii201811)
+
 ## v0.7.0 - 2026-12-12
 
 "It reaches you." A run can be watched, its asks answered and a halted run resumed from a paired phone, through the new `tether-link` program beside the daemon, and every `policy.answer` given that way records the device that signed it. The phone app and the hosted relay are built in a separate repository and are not released yet; [Watching a run from your phone](https://github.com/chizy7/tether/blob/master/docs/remote-phone.md) says what works today and how to try it on one machine. `tether-link` is not in the release archives: build it from source with `cargo build -p tether-link`.

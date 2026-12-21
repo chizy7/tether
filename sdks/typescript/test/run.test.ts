@@ -325,6 +325,29 @@ test("the environment fills in what was not passed", async () => {
   assert.equal(trace(run)[0].data.policy, policy("deny"));
 });
 
+test("a long socket path is refused before starting the daemon", async () => {
+  const limit = process.platform === "linux" ? 107 : 103;
+  const socket = path.join(where, "界".repeat(36));
+  const error = await refused(tether.Run.start(options({ socket })));
+  assert.equal(error.code, status.UNAVAILABLE);
+  assert.ok(error.message.includes(socket), error.message);
+  assert.ok(error.message.includes(`${Buffer.byteLength(socket)} bytes`), error.message);
+  assert.ok(error.message.includes(`allows ${limit}`), error.message);
+  assert.match(error.message, /TETHER_SOCKET/);
+  assert.equal(fs.existsSync(path.join(where, "tetherd.log")), false);
+});
+
+test("a long socket path in the private bind directory is refused", async () => {
+  // The final name fits, but the daemon first binds at .<8 hex digits>/s.
+  const limit = process.platform === "linux" ? 107 : 103;
+  const padding = limit - Buffer.byteLength(path.join(where, ".00000000/s"));
+  const parent = path.join(where, "x".repeat(padding));
+  process.env.TETHER_SOCKET = path.join(parent, "s");
+  const error = await refused(tether.Run.start(options()));
+  assert.ok(error.message.includes(`${limit + 1} bytes`), error.message);
+  assert.equal(fs.existsSync(parent), false);
+});
+
 test("no daemon and no binary is a clear error", async () => {
   delete process.env.TETHERD;
   process.env.PATH = "/nonexistent";

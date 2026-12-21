@@ -263,10 +263,24 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A client for the daemon on `socket`, starting the daemon if needed. */
 async function connect(socket: string): Promise<Stub> {
-  if (fs.existsSync(socket)) {
+  // Leave room for the terminating NUL in sun_path, as tetherd does.
+  const limit = process.platform === "linux" ? 107 : 103;
+  const length = Buffer.byteLength(socket);
+  if (length <= limit && fs.existsSync(socket)) {
     const stub = open(socket);
     if (await ready(stub, 1000)) return stub;
     stub.close();
+  }
+
+  // A new daemon first binds in a private directory (tetherd::bind_closed).
+  const inside = path.join(path.dirname(socket), ".00000000/s");
+  const needed = Math.max(length, Buffer.byteLength(inside));
+  if (needed > limit) {
+    throw new TetherError(
+      grpc.status.UNAVAILABLE,
+      `binding the socket at ${socket} needs ${needed} bytes but the system allows ${limit}. ` +
+        "Set TETHER_SOCKET or pass a shorter path as the socket option.",
+    );
   }
 
   const command = daemonCommand();

@@ -1084,7 +1084,9 @@ start from the CLI: it starts the daemon if nothing answers on
 The daemon it starts is the `tether` binary itself (a hidden `daemon`
 subcommand calling the same `tetherd::serve`), in its own process group so
 Ctrl-C meant for the agent does not take it down, logging to
-`<dir>/tetherd.log`.
+`<dir>/tetherd.log`. If the absolute socket path is too long (over 103 bytes
+on macOS or 107 on Linux), the command stops before starting the daemon and
+suggests a shorter `--dir`.
 
 The Python SDK (`sdks/python`, package `tether-agents`, module `tether`) is
 the first client. `tether.Run(...)` connects to the socket, starting the

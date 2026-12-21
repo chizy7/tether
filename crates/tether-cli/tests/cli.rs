@@ -1205,6 +1205,72 @@ fn a_tar_that_is_not_a_packed_trace_is_refused() {
 
 #[cfg(unix)]
 #[test]
+fn run_rejects_a_long_socket_path_before_starting_the_daemon() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let segment = "界".repeat(36);
+    let out_dir = dir.path().join(&segment);
+    let out = tether(&[
+        "run",
+        "--dir",
+        out_dir.to_str().expect("utf-8 path"),
+        "--",
+        "true",
+    ]);
+    assert!(!out.status.success());
+    assert!(!out_dir.exists());
+    let socket = dir
+        .path()
+        .canonicalize()
+        .expect("canonicalize")
+        .join(&segment)
+        .join("tetherd.sock");
+    let error = String::from_utf8_lossy(&out.stderr);
+    let limit = if cfg!(target_os = "linux") { 107 } else { 103 };
+    assert!(
+        error.contains(&format!("{} bytes", socket.as_os_str().len())),
+        "{error}"
+    );
+    assert!(error.contains(&format!("allows {limit}")), "{error}");
+    assert!(error.contains(&socket.display().to_string()), "{error}");
+    assert!(error.contains("--dir"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_normalizes_parent_segments_before_checking_socket_path() {
+    let dir = tempfile::tempdir_in("/tmp").expect("tempdir in /tmp");
+    let long_missing = dir.path().join("界".repeat(40));
+    let out_dir = long_missing.join("..").join("short");
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("run")
+        .arg("--dir")
+        .arg(&out_dir)
+        .args(["--", "true"])
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    assert!(out.status.success(), "{out:?}");
+    assert!(!long_missing.exists());
+
+    let short_dir = dir
+        .path()
+        .join("short")
+        .canonicalize()
+        .expect("canonicalize");
+    let socket = short_dir.join("tetherd.sock");
+    let mut gone = false;
+    for _ in 0..100 {
+        gone = !socket.exists();
+        if gone {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(gone, "the daemon outlived its idle time");
+}
+
+#[cfg(unix)]
+#[test]
 fn run_with_a_command_starts_the_daemon_and_tells_the_agent_where_it_is() {
     // A short directory: a Unix socket path has a small length limit.
     let dir = tempfile::tempdir().expect("tempdir");

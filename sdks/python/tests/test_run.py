@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -288,6 +289,32 @@ def test_environment_fills_in_what_was_not_passed(where, monkeypatch):
         pass
     assert Path(run.trace_path).parent == (where / "runs").resolve()
     assert trace(run)[0]["data"]["policy"] == (where / "deny.toml").read_text()
+
+
+def test_long_socket_path_is_refused_before_starting_the_daemon(where):
+    limit = 107 if sys.platform == "linux" else 103
+    socket = where.resolve() / ("界" * 36)
+    with pytest.raises(tether.TetherError) as error:
+        start(where, socket=socket)
+    message = str(error.value)
+    assert error.value.code == grpc.StatusCode.UNAVAILABLE
+    assert str(socket) in message
+    assert f"{len(os.fsencode(socket))} bytes" in message
+    assert f"allows {limit}" in message
+    assert "TETHER_SOCKET" in message
+    assert not (where / "tetherd.log").exists()
+
+
+def test_long_socket_path_in_the_private_bind_directory(where, monkeypatch):
+    # The final name fits, but the daemon first binds at .<8 hex digits>/s.
+    limit = 107 if sys.platform == "linux" else 103
+    base = where.resolve()
+    padding = limit - len(os.fsencode(base / ".00000000/s"))
+    parent = base / ("x" * padding)
+    monkeypatch.setenv("TETHER_SOCKET", str(parent / "s"))
+    with pytest.raises(tether.TetherError, match=f"{limit + 1} bytes"):
+        start(where)
+    assert not parent.exists()
 
 
 def test_no_daemon_and_no_binary_is_a_clear_error(where, monkeypatch):

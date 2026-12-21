@@ -331,6 +331,63 @@ pub struct Endpoint {
     pub tool_hook: bool,
 }
 
+fn resolve_dir_path(dir: &Path) -> io::Result<PathBuf> {
+    let absolute = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(dir)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+            std::path::Component::RootDir => normalized.push(component.as_os_str()),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if normalized.exists() {
+                    normalized = normalized.canonicalize()?;
+                }
+                normalized.pop();
+            }
+            std::path::Component::Normal(part) => normalized.push(part),
+        }
+    }
+    let mut existing = normalized.as_path();
+    let mut missing = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        missing.push(name);
+        match existing.parent() {
+            Some(parent) => existing = parent,
+            None => break,
+        }
+    }
+    let mut resolved = if existing.exists() {
+        existing.canonicalize()?
+    } else {
+        existing.to_path_buf()
+    };
+    for part in missing.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+fn check_socket_path(socket: &Path) -> anyhow::Result<()> {
+    let length = socket.as_os_str().len();
+    if length > tetherd::MAX_SOCKET_PATH {
+        anyhow::bail!(
+            "the socket path is {length} bytes and the system allows {}: {}\n\
+             Use --dir to choose a shorter path for the run directory.",
+            tetherd::MAX_SOCKET_PATH,
+            socket.display()
+        );
+    }
+    Ok(())
+}
+
 /// Run `command` as the agent, with the daemon up for it to talk to.
 /// Returns the command's exit status.
 ///
@@ -351,11 +408,15 @@ pub async fn run_command(
     let Some((program, args)) = command.split_first() else {
         anyhow::bail!("give a script with --script, or the agent's command after --");
     };
+    let resolved_dir = resolve_dir_path(dir)?;
+    check_socket_path(&resolved_dir.join("tetherd.sock"))?;
     // For this user alone, if it is not there yet: it holds the socket and
     // the traces.
-    tetherd::create_private_dir(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let dir = dir.canonicalize()?;
+    tetherd::create_private_dir(&resolved_dir)
+        .with_context(|| format!("creating {}", resolved_dir.display()))?;
+    let dir = resolved_dir.canonicalize()?;
     let socket = dir.join("tetherd.sock");
+    check_socket_path(&socket)?;
 
     if tetherd::connect(&socket).await.is_err() {
         // Appended to, as the SDKs do: the log of the daemon before this one

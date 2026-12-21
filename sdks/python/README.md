@@ -50,6 +50,10 @@ answers, it starts one: `$TETHERD` if set, else `tetherd` or `tether daemon`
 from `PATH`. The daemon logs to `tetherd.log` beside the socket and exits by
 itself a few seconds after its last run.
 
+If the socket path is too long, pass a shorter path with `socket=` or set
+`TETHER_SOCKET`. The daemon needs room for both the socket path and a
+temporary path in a private subdirectory. The run directory can stay where it is.
+
 | | |
 | --- | --- |
 | `Run(policy=, provider=, script=, dir=, workspace=, agent=, betas=, socket=)` | Start a run. `provider` is `"anthropic"`, `"openai_compat"` (any server with an OpenAI-style `/chat/completions`, set by `OPENAI_BASE_URL` and `OPENAI_API_KEY`) or, with `script`, `"fake"` |

@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -170,12 +171,25 @@ def _connect(socket: Path, start: bool = True) -> grpc.Channel:
     # Over a Unix socket gRPC would send the socket's path as the HTTP/2
     # authority, which the daemon's HTTP stack rejects. Name one instead.
     options = [("grpc.default_authority", "localhost")]
-    channel = grpc.insecure_channel(target, options)
-    if socket.exists() and ready(channel, 1.0):
-        return channel
-    channel.close()
+    # Leave room for the terminating NUL in sun_path, as tetherd does.
+    limit = 107 if sys.platform == "linux" else 103
+    length = len(os.fsencode(socket))
+    if length <= limit and socket.exists():
+        channel = grpc.insecure_channel(target, options)
+        if ready(channel, 1.0):
+            return channel
+        channel.close()
     if not start:
         raise TetherError(grpc.StatusCode.UNAVAILABLE, f"no daemon is serving {socket}")
+
+    # A new daemon first binds in a private directory (tetherd::bind_closed).
+    length = max(length, len(os.fsencode(socket.parent / ".00000000/s")))
+    if length > limit:
+        raise TetherError(
+            grpc.StatusCode.UNAVAILABLE,
+            f"binding the socket at {socket} needs {length} bytes but the system allows {limit}. "
+            "Set TETHER_SOCKET or pass a shorter path as the socket argument.",
+        )
 
     # For this user alone, if it is not there yet: it holds the socket and
     # the traces.

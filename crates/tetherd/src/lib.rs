@@ -82,6 +82,10 @@ fn carrying<T>(message: T, key: &'static str, secret: &str) -> tonic::Request<T>
 /// Where the daemon listens when nothing says otherwise.
 pub const DEFAULT_SOCKET: &str = ".tether/tetherd.sock";
 
+/// Longest socket path in bytes. `sun_path` holds 104 bytes on macOS and
+/// 108 on Linux, including the terminating NUL.
+pub const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
 /// How long the daemon stays up with nothing to do.
 pub const DEFAULT_IDLE: Duration = Duration::from_secs(10);
 
@@ -139,9 +143,6 @@ fn write_private(path: &Path, secret: &str) -> std::io::Result<()> {
 /// name already, where a rename would replace it. Two daemons started at
 /// once for the same socket therefore cannot both come up.
 fn bind_closed(socket: &Path) -> anyhow::Result<UnixListener> {
-    /// `sun_path` holds 104 bytes on macOS and 108 on Linux, with a NUL.
-    const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
-
     let parent = match socket.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         Some(parent) => parent,
         None => Path::new("."),
