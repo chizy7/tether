@@ -37,6 +37,8 @@ fn setup(test: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create test dir");
+    // Written as a TOML string, so that a quote or backslash in it is escaped.
+    let server = toml::Value::String(FAKE_SERVER.to_owned()).to_string();
     let policy = format!(
         r#"
 [budget]
@@ -61,7 +63,7 @@ action = "allow"
 id = "fake"
 transport = "stdio"
 command = "sh"
-args = ["-c", "touch started.marker; exec python3 {FAKE_SERVER}"]
+args = ["-c", "touch started.marker; exec python3 \"$0\"", {server}]
 timeout_secs = 20
 "#
     );
