@@ -279,6 +279,13 @@ impl PolicyConfig {
             if server.id == "sandbox" {
                 return Err(at("`id` \"sandbox\" is the built-in server".into()));
             }
+            if server.id == tether_types::TETHER_SERVER {
+                return Err(at(
+                    "`id` \"tether\" is kept for what the operator asks of a run, such as \
+                     `tether.budget.amend`"
+                        .into(),
+                ));
+            }
             if !server
                 .id
                 .bytes()

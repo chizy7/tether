@@ -27,10 +27,26 @@ run, resumably, with the budget named in the trace.
 | `ask_timeout_secs` | integer | 600 | How long an `ask` waits for a person before the run halts, or is denied if the rule says `on_timeout = "deny"` |
 | `idle_timeout_secs` | integer | 600 | Under the daemon: seconds a run may go without a call from its agent before it is halted as abandoned. `0` turns this off |
 
+The first four can be changed while a run is going, one at a time:
+
+```sh
+tether budget amend <run-id> --max-usd 40 --note "it is nearly there"
+```
+
+The change is recorded as a `budget.amend` event and holds from the run's
+next call. It goes through the rules first, as the call
+`tether.budget.amend` with the arguments `{field, to}`; see
+[the `tether` server](#the-tether-server). An amend sets a limit and cannot
+remove one. It is for a run that is going: a halted run is given other
+limits with `tether resume --policy`, which replaces all four with the new
+file's, so an amend made before it no longer applies. A resume without
+`--policy` keeps the amends.
+
 ## `[[rule]]`
 
 Evaluated top to bottom; the first rule whose `match` fits decides. No
-rule fits: `ask`. The rule's `name` is recorded in `policy.decision.rule`.
+rule fits: `ask`, but for a call on [the `tether` server](#the-tether-server).
+The rule's `name` is recorded in `policy.decision.rule`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -60,6 +76,31 @@ own tools under `agent`. External servers use their `id`. Where a server's
 tool has the name of one already in the list, a sandbox tool's or an earlier
 server's, the agent sees it as `<id>__<tool>`. Rules see `<id>.<tool>`
 either way.
+
+### The `tether` server
+
+What the operator asks of a run that is going is put to the rules as a call
+on a server named `tether`. It has one tool in 0.8, `budget.amend`, with the
+arguments `{field, to}`: `field` is the `[budget]` key and `to` the new
+limit. No agent can call it and it is in no tool list; it is made by
+`tether budget amend`, or by a paired phone, with the daemon's operator
+credential.
+
+```toml
+[[rule]]
+name = "no-amends"
+match = { tool = "tether.budget.amend" }
+action = "deny"
+reason = "this run keeps its budget"
+```
+
+A rule with no `match`, or with `tool = "*"`, matches these calls like any
+other, so a catch-all `deny` at the end of a file refuses amends too. Where
+no rule fits, a call on `tether` is allowed and not asked about: it comes
+from the operator credential and never from the agent, so there is nobody
+further to ask. An `ask` rule cannot hold an amend for an answer in 0.8. It
+refuses it, and the decision recorded is a `deny` whose reason starts
+`ask_unsupported` and names the rule; write `allow` or `deny`.
 
 A `deny` or an `ask` errs toward matching, and an `allow` toward not
 matching:
@@ -105,7 +146,7 @@ a run.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | string | required | Letters, digits, `_`, `-`. Not `sandbox`. The prefix rules use |
+| `id` | string | required | Letters, digits, `_`, `-`. Not `sandbox` and not `tether`, which are Tether's own. The prefix rules use |
 | `transport` | `stdio` \| `http` | required | |
 | `command` | string | stdio: required | The program to start |
 | `args` | list of strings | `[]` | stdio only |
@@ -141,4 +182,7 @@ anyone.
 The whole file goes into `run.created.policy`. `tether resume --policy`
 can change it from a checkpoint on; the change is recorded, and `policy
 test`, `diff` and `ui` read the policy in force at each event. The MCP
-servers a run has cannot be changed by a resume.
+servers a run has cannot be changed by a resume. A budget limit changed
+with `tether budget amend` is not written back into the policy: it is a
+`budget.amend` event, and the limit in force at an event is the last amend
+of that limit before it, or the policy's.

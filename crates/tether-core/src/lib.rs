@@ -32,6 +32,7 @@ impl Clock for SystemClock {
     }
 }
 
+pub mod amend;
 pub mod ask;
 pub mod replay;
 pub mod resume;
@@ -39,6 +40,7 @@ pub mod run;
 pub mod tools;
 mod trace_task;
 
+pub use amend::{Amend, Amended, Amends};
 pub use ask::{AnswerDetail, Answerer, AskOutcome, AskRequest, Unattended};
 pub use replay::{
     Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext, ResumePlan, Timeline,

@@ -329,6 +329,10 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
                     Err(e) => stopped = Some(e),
                 }
             }
+            // What the operator asked of the run, a budget amend for one,
+            // is nothing the agent did. The run brings it back itself, where
+            // the recording has it.
+            EventType::ToolCall(call) if call.server == tether_types::TETHER_SERVER => {}
             EventType::ToolResult(result) if agent_calls.remove(&result.id) => {
                 let content = match recording.whole(result)?.content {
                     Payload::Inline(content) => content,

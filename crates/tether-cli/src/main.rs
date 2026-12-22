@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use tether_trace::{verify, TraceReader};
 use tether_types::{Decision, Event, EventType, Payload};
 
+mod budget;
 mod diff;
 mod eval;
 mod export;
@@ -71,6 +72,40 @@ enum PolicyCmd {
 }
 
 #[derive(Subcommand)]
+enum BudgetCmd {
+    /// Change one limit of a run that is going: raise it before the run
+    /// halts on it, or lower it. The amend goes through the run's policy as
+    /// the call `tether.budget.amend`, is recorded in the trace whether it
+    /// is allowed or refused, and takes hold at the run's next event. Exits
+    /// 0 if it was allowed, 1 if policy refused it and 2 if it could not be
+    /// asked for. A run that has halted is given other limits with
+    /// `tether resume --policy`.
+    #[command(group(clap::ArgGroup::new("limit").required(true).multiple(false)))]
+    Amend {
+        /// The run's id: the name of its trace, without `.jsonl`.
+        run: String,
+        /// The most tokens the run may use, in and out together.
+        #[arg(long, group = "limit", value_name = "TOKENS")]
+        max_tokens: Option<u64>,
+        /// The most the run may spend, in dollars.
+        #[arg(long, group = "limit", value_name = "USD")]
+        max_usd: Option<f64>,
+        /// The longest the run may take, in seconds.
+        #[arg(long, group = "limit", value_name = "SECS")]
+        max_wall_secs: Option<u64>,
+        /// The most tool calls the run may make.
+        #[arg(long, group = "limit", value_name = "CALLS")]
+        max_tool_calls: Option<u64>,
+        /// Why, for whoever reads the trace.
+        #[arg(long, value_name = "TEXT")]
+        note: Option<String>,
+        /// Where the run's daemon is: the `--dir` the run was started with.
+        #[arg(long, default_value = ".tether")]
+        dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Run an agent under a policy.
     ///
@@ -89,7 +124,8 @@ enum Cmd {
         /// JSON script: `{"task": "...", "replies": [[<content block>, ...], ...]}`,
         /// one list of blocks per model turn. With `--endpoint` and a
         /// command, the replies stand in for the provider and there is no
-        /// task.
+        /// task. `"usd_per_call": 0.01` beside them prices each reply, so a
+        /// dollar budget can be tried without a provider.
         #[arg(long)]
         script: Option<PathBuf>,
         /// Policy file. Without one there are no rules, so every call asks.
@@ -276,6 +312,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PolicyCmd,
     },
+    /// Change the budget of a run that is going.
+    Budget {
+        #[command(subcommand)]
+        cmd: BudgetCmd,
+    },
     /// Print a trace in readable form. Takes the path of a `<run>.jsonl`.
     Inspect { run: String },
     /// Continue a halted or crashed run from its last checkpoint, appending
@@ -287,7 +328,10 @@ enum Cmd {
         /// Hold the run to this policy from here on, in place of the one
         /// in the trace: a raised budget after a budget halt, or changed
         /// rules. The trace records the change. The MCP servers it names
-        /// must be the ones the run already has.
+        /// must be the ones the run already has. All four budget limits
+        /// are then this policy's, and a `tether budget amend` made before
+        /// no longer applies. Without `--policy` the amends in the trace
+        /// still hold.
         #[arg(long)]
         policy: Option<PathBuf>,
         /// A script to stand in for the live model, as in `tether run`. Its
@@ -471,6 +515,36 @@ async fn main() -> anyhow::Result<()> {
                 ui::ui(options).await
             }
         }
+        Cmd::Budget {
+            cmd:
+                BudgetCmd::Amend {
+                    run,
+                    max_tokens,
+                    max_usd,
+                    max_wall_secs,
+                    max_tool_calls,
+                    note,
+                    dir,
+                },
+        } => {
+            // One of the four, which clap has seen to. A count is exact as
+            // a double up to 2^53, and the daemon refuses one past that.
+            let count = |limit: Option<u64>, field| limit.map(|limit| (field, limit as f64));
+            let (field, to) = max_usd
+                .map(|usd| ("max_usd", usd))
+                .or(count(max_tokens, "max_tokens"))
+                .or(count(max_wall_secs, "max_wall_secs"))
+                .or(count(max_tool_calls, "max_tool_calls"))
+                .expect("clap requires a limit");
+            match budget::amend(&dir, &run, field, to, note).await {
+                Ok(true) => Ok(()),
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("Error: {e:#}");
+                    std::process::exit(2)
+                }
+            }
+        }
         Cmd::Resume {
             run,
             policy,
@@ -605,8 +679,9 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
         }
         EventType::ToolCall(call) => {
             // A call to an external server is shown as rules see it,
-            // `<server>.<tool>`, so the server is on the line.
-            let name = if call.external {
+            // `<server>.<tool>`, so the server is on the line. So is what
+            // the operator asked of the run, which is no tool of the agent's.
+            let name = if call.external || call.server == tether_types::TETHER_SERVER {
                 tether_policy::rules::qualified_name(call)
             } else {
                 call.name.clone()
@@ -690,6 +765,33 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
                 ));
             }
             ("budget.tick", line)
+        }
+        EventType::BudgetAmend {
+            field,
+            from,
+            to,
+            by,
+            device,
+            signature,
+            signature_alg,
+            note,
+        } => {
+            let from = match from {
+                Some(from) => from.to_string(),
+                None => "no limit".to_owned(),
+            };
+            let mut line = format!("{field} from {from} to {to} by {by}");
+            if let Some(note) = note {
+                line.push_str(&format!(", note {note:?}"));
+            }
+            if let Some(device) = device {
+                line.push_str(&format!(", device {device}"));
+            }
+            if let Some(signature) = signature {
+                let alg = signature_alg.as_deref().unwrap_or("unknown algorithm");
+                line.push_str(&format!(", signed {alg} {signature}"));
+            }
+            ("budget.amend", line)
         }
         EventType::Checkpoint { step, snapshot } => (
             "checkpoint",

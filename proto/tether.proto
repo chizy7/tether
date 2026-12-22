@@ -29,6 +29,12 @@ service Tether {
   // daemon carries it on itself as a plain tool loop, to its end or its
   // next halt. Takes the operator credential and nothing else.
   rpc Resume(ResumeRequest) returns (RunSummary);
+  // Change one budget limit of a run that is going. The amend goes through
+  // policy as the call `tether.budget.amend` and is recorded either way; it
+  // is applied at the run's next event boundary, as a halt is, and the call
+  // returns once it is in the trace. Takes the operator credential and
+  // nothing else: a run must not be able to raise its own budget.
+  rpc AmendBudget(AmendBudgetRequest) returns (AmendBudgetResult);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -40,7 +46,7 @@ service Tether {
 // unless its creator gave it both.
 //
 // The operator credential stands in for either on Answer, Halt and Events,
-// for any run, and is what Resume takes. The daemon makes it when it starts and writes it to
+// for any run, and is what Resume and AmendBudget take. The daemon makes it when it starts and writes it to
 // `operator.token` beside its socket, readable by its owner only; a call
 // carries it under `x-tether-operator`. It is for what watches and answers
 // runs it did not create. It creates nothing and makes no run's calls.
@@ -52,9 +58,13 @@ service Tether {
 // Errors are gRPC statuses:
 //   NOT_FOUND            no such run
 //   UNAUTHENTICATED      the token is missing or is not this run's
+//   PERMISSION_DENIED    AmendBudget with a run's own token or its answer
+//                        token, which may not change that run's budget
 //   INVALID_ARGUMENT     a field that is not valid JSON, an unknown tool name
 //   FAILED_PRECONDITION  the run is halted or finished, or for Resume is not
-//                        halted or cannot be resumed; the message says why
+//                        halted or cannot be resumed; the message says why.
+//                        AmendBudget is for a run that is going, and answers
+//                        this for one that is not
 //   UNIMPLEMENTED        a sandbox or provider this build does not have
 //   INTERNAL             the trace could not be written
 
@@ -183,6 +193,42 @@ message ResumeRequest {
   // given to that ask, if it is about the same call with the same arguments,
   // and is recorded there. If the step goes another way it answers nothing.
   AskAnswer answer = 2;
+}
+
+message AmendBudgetRequest {
+  string run_id = 1;
+  // The limit, by its key in the policy file's [budget] table: max_tokens,
+  // max_usd, max_wall_secs or max_tool_calls.
+  string field = 2;
+  // The new limit. A whole number for the three counts. There is no value
+  // for "no limit": an amend changes a limit and does not remove one.
+  double to = 3;
+  // What the person amending wrote; recorded as budget.amend's `note`.
+  string note = 4;
+  // The paired device that signed the amend, its signature and what the
+  // signature was made with, as on AskAnswer. Recorded in budget.amend as
+  // they are given, the signature in hex; the daemon does not check it.
+  // With a device the trace says the amend was by `link:<device>`, and
+  // without one by `operator`.
+  string device = 5;
+  bytes signature = 6;
+  string signature_alg = 7;
+}
+
+// How an amend came out. A refusal by policy is an outcome and not an
+// error: it is in the trace like the amend that was allowed.
+message AmendBudgetResult {
+  enum Outcome {
+    OUTCOME_UNKNOWN = 0;
+    ALLOWED = 1;
+    DENIED = 2;
+  }
+  Outcome outcome = 1;
+  uint64 seq = 2;            // of the tool.call that records the amend
+  string rule = 3;           // the rule that decided; empty when none matched
+  // Why not, for DENIED. It starts `ask_unsupported` when the rule said
+  // ask: nobody can be asked about an amend, so it is refused.
+  string reason = 4;
 }
 
 message ListRunsRequest {}

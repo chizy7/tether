@@ -18,6 +18,7 @@ Commands:
   export   Send a trace somewhere else in another format
   tools    List the tools an agent would see under a policy, by server, without starting a run. Connects every `[[mcp_server]]` the policy names, so a server that cannot be reached shows up here first
   policy   Work with a policy file
+  budget   Change the budget of a run that is going
   inspect  Print a trace in readable form. Takes the path of a `<run>.jsonl`
   resume   Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
   verify   Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
@@ -47,7 +48,7 @@ Arguments:
 
 Options:
       --script <SCRIPT>
-          JSON script: `{"task": "...", "replies": [[<content block>, ...], ...]}`, one list of blocks per model turn. With `--endpoint` and a command, the replies stand in for the provider and there is no task
+          JSON script: `{"task": "...", "replies": [[<content block>, ...], ...]}`, one list of blocks per model turn. With `--endpoint` and a command, the replies stand in for the provider and there is no task. `"usd_per_call": 0.01` beside them prices each reply, so a dollar budget can be tried without a provider
 
       --policy <POLICY>
           Policy file. Without one there are no rules, so every call asks
@@ -236,6 +237,41 @@ Options:
   -h, --help             Print help
 ```
 
+## `tether budget`
+
+```text
+Change the budget of a run that is going
+
+Usage: tether budget <COMMAND>
+
+Commands:
+  amend  Change one limit of a run that is going: raise it before the run halts on it, or lower it. The amend goes through the run's policy as the call `tether.budget.amend`, is recorded in the trace whether it is allowed or refused, and takes hold at the run's next event. Exits 0 if it was allowed, 1 if policy refused it and 2 if it could not be asked for. A run that has halted is given other limits with `tether resume --policy`
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help  Print help
+```
+
+### `tether budget amend`
+
+```text
+Change one limit of a run that is going: raise it before the run halts on it, or lower it. The amend goes through the run's policy as the call `tether.budget.amend`, is recorded in the trace whether it is allowed or refused, and takes hold at the run's next event. Exits 0 if it was allowed, 1 if policy refused it and 2 if it could not be asked for. A run that has halted is given other limits with `tether resume --policy`
+
+Usage: tether budget amend [OPTIONS] <--max-tokens <TOKENS>|--max-usd <USD>|--max-wall-secs <SECS>|--max-tool-calls <CALLS>> <RUN>
+
+Arguments:
+  <RUN>  The run's id: the name of its trace, without `.jsonl`
+
+Options:
+      --max-tokens <TOKENS>     The most tokens the run may use, in and out together
+      --max-usd <USD>           The most the run may spend, in dollars
+      --max-wall-secs <SECS>    The longest the run may take, in seconds
+      --max-tool-calls <CALLS>  The most tool calls the run may make
+      --note <TEXT>             Why, for whoever reads the trace
+      --dir <DIR>               Where the run's daemon is: the `--dir` the run was started with [default: .tether]
+  -h, --help                    Print help
+```
+
 ## `tether inspect`
 
 ```text
@@ -261,7 +297,7 @@ Arguments:
   <RUN>  Path of the `<run>.jsonl` to resume
 
 Options:
-      --policy <POLICY>         Hold the run to this policy from here on, in place of the one in the trace: a raised budget after a budget halt, or changed rules. The trace records the change. The MCP servers it names must be the ones the run already has
+      --policy <POLICY>         Hold the run to this policy from here on, in place of the one in the trace: a raised budget after a budget halt, or changed rules. The trace records the change. The MCP servers it names must be the ones the run already has. All four budget limits are then this policy's, and a `tether budget amend` made before no longer applies. Without `--policy` the amends in the trace still hold
       --script <SCRIPT>         A script to stand in for the live model, as in `tether run`. Its replies are the ones still to come
       --trust-recorded-servers  Start the MCP servers the run's recorded policy names. Needed to resume a run that used any, and only right for a trace you made: a stdio server is a command to run
   -h, --help                    Print help

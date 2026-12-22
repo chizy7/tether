@@ -658,3 +658,69 @@ fn the_idle_timeout_has_a_default_and_can_be_set_or_turned_off() {
     );
     assert_eq!(idle("[budget]\nidle_timeout_secs = 0\n"), None);
 }
+
+#[test]
+fn a_call_on_the_tether_server_is_allowed_with_no_rule_and_matched_like_any_other() {
+    let amend = call(
+        "tether",
+        "budget.amend",
+        json!({"field": "max_usd", "to": 40.0}),
+    );
+
+    // No rule: the operator's own request, so it is allowed, where an
+    // agent's call with no rule asks.
+    let none = RulePolicy::from_toml("").expect("empty policy");
+    assert_eq!(outcome(&none, &amend), ("allow", None));
+    assert_eq!(outcome(&none, &exec(&["ls"])), ("ask", None));
+
+    // By its name, or by the whole server.
+    let by_tool = RulePolicy::from_toml(
+        r#"
+[[rule]]
+name = "no-amends"
+match = { tool = "tether.budget.amend" }
+action = "deny"
+"#,
+    )
+    .expect("policy");
+    assert_eq!(outcome(&by_tool, &amend), ("deny", rule("no-amends")));
+    let by_server = RulePolicy::from_toml(
+        r#"
+[[rule]]
+name = "hands-off"
+match = { server = "tether" }
+action = "ask"
+"#,
+    )
+    .expect("policy");
+    assert_eq!(outcome(&by_server, &amend), ("ask", rule("hands-off")));
+
+    // A catch-all written for the agent's tools covers it too.
+    let catch_all = RulePolicy::from_toml(
+        r#"
+[[rule]]
+name = "nothing"
+match = { tool = "*" }
+action = "deny"
+"#,
+    )
+    .expect("policy");
+    assert_eq!(outcome(&catch_all, &amend), ("deny", rule("nothing")));
+}
+
+#[test]
+fn an_mcp_server_cannot_be_called_tether() {
+    let refused = RulePolicy::from_toml(
+        r#"
+[[mcp_server]]
+id = "tether"
+transport = "stdio"
+command = "true"
+"#,
+    );
+    let Err(PolicyError::InvalidMcpServer { server, reason }) = refused else {
+        panic!("a server called tether was let in: {refused:?}");
+    };
+    assert_eq!(server, "tether");
+    assert!(reason.contains("tether.budget.amend"), "{reason}");
+}

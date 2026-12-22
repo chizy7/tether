@@ -2116,3 +2116,294 @@ fn inspect_shows_who_answered_an_ask_and_what_came_with_the_answer() {
         "{shown}"
     );
 }
+
+/// An agent that makes three model calls and nothing else. After the first,
+/// the person at another terminal raises its budget: the script plays them
+/// too, with the daemon's operator credential, which a real agent is not
+/// given.
+#[cfg(unix)]
+const AMENDED_AGENT: &str = r#"
+import json, os, subprocess, sys, urllib.request, urllib.error
+
+base, key = os.environ["ANTHROPIC_BASE_URL"], os.environ["ANTHROPIC_API_KEY"]
+history = []
+
+def ask(text):
+    history.append({"role": "user", "content": text})
+    body = {"model": "claude-test", "max_tokens": 64, "messages": history}
+    headers = {"content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01"}
+    request = urllib.request.Request(base + "/v1/messages", json.dumps(body).encode(), headers)
+    try:
+        with urllib.request.urlopen(request) as response:
+            reply = json.load(response)
+    except urllib.error.HTTPError as e:
+        print("stopped=" + e.read().decode())
+        sys.exit(4)
+    history.append({"role": "assistant", "content": reply["content"]})
+    return reply["content"][0]["text"]
+
+print("said=" + ask("One?"))
+amend = [os.environ["TETHER_BIN"], "budget", "amend", os.environ["TETHER_RUN"],
+         "--max-usd", "1", "--note", "one more pass", "--dir", os.environ["TETHER_DIR"]]
+done = subprocess.run(amend, capture_output=True, text=True)
+print("amend=%d %s%s" % (done.returncode, done.stdout.strip(), done.stderr.strip()))
+print("said=" + ask("Two?"))
+print("said=" + ask("Three?"))
+"#;
+
+#[cfg(unix)]
+const ONE_CENT: &str = "[budget]\nmax_usd = 0.01\n";
+
+#[cfg(unix)]
+const ONE_CENT_AND_NO_AMENDS: &str = r#"[budget]
+max_usd = 0.01
+
+[[rule]]
+name = "no-amends"
+match = { tool = "tether.budget.amend" }
+action = "deny"
+reason = "this run keeps its budget"
+"#;
+
+/// Run [`AMENDED_AGENT`] under `policy` against three replies at a cent
+/// each. Returns the directory the trace is under and what was printed.
+#[cfg(unix)]
+fn amended_run(policy: &str) -> (tempfile::TempDir, Output) {
+    // A short directory: a Unix socket path has a small length limit.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).expect("write");
+        path
+    };
+    let agent = write("agent.py", AMENDED_AGENT);
+    let policy = write("tether.toml", policy);
+    let script = write(
+        "script.json",
+        r#"{"usd_per_call": 0.01, "replies": [
+            [{"type": "text", "text": "One."}],
+            [{"type": "text", "text": "Two."}],
+            [{"type": "text", "text": "Three."}]
+        ]}"#,
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["run", "--endpoint", "--policy"])
+        .arg(&policy)
+        .arg("--script")
+        .arg(&script)
+        .arg("--dir")
+        .arg(dir.path().join("out"))
+        .args(["--", "python3"])
+        .arg(&agent)
+        .env("TETHER_BIN", env!("CARGO_BIN_EXE_tether"))
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    (dir, out)
+}
+
+#[cfg(unix)]
+#[test]
+fn budget_amend_raises_a_limit_mid_run_and_the_trace_replays_inspects_and_diffs() {
+    let (dir, out) = amended_run(ONE_CENT);
+    let said = String::from_utf8_lossy(&out.stdout);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}\n{errors}");
+    // A cent a call under a one-cent budget: the second call is past it.
+    assert!(said.contains("said=Three."), "{said}");
+    assert!(said.contains("amend=0 "), "{said}");
+    assert!(said.contains(": max_usd is now 1 (seq "), "{said}");
+    assert!(said.contains(", no rule)"), "{said}");
+
+    let original = trace_in(dir.path());
+    assert!(tether(&["verify", &original]).status.success());
+    let events = events_of(&original);
+    let last = events.last().expect("last");
+    assert_eq!(last["type"], "run.finished");
+    assert_eq!(last["data"]["budget"]["usd_used"], 0.03);
+    let amends: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|event| event["type"] == "budget.amend")
+        .collect();
+    assert_eq!(amends.len(), 1);
+    assert_eq!(
+        amends[0]["data"],
+        json!({
+            "field": "max_usd", "from": 0.01, "to": 1.0,
+            "by": "operator", "note": "one more pass",
+        })
+    );
+
+    // inspect shows the call under the name a rule knows it by, and the
+    // event with its field, what it was, what it is, who changed it and why.
+    let shown = tether(&["inspect", &original]);
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.contains(r#"tool.call        tether.budget.amend {"field":"max_usd","to":1.0}"#),
+        "{shown}"
+    );
+    assert!(
+        shown.contains(
+            r#"budget.amend     max_usd from 0.01 to 1.0 by operator, note "one more pass""#
+        ),
+        "{shown}"
+    );
+
+    // It replays to the same finish, event for event: the amend is brought
+    // back where the recording has it, and nobody is asked to make it.
+    let (original, replayed, out) = tether_replay(dir.path(), &[], "");
+    assert_faithful(&original, &replayed, &out);
+    assert_eq!(
+        events_of(&replayed).last().expect("last")["type"],
+        "run.finished"
+    );
+
+    // Under a policy that refuses amends the replay drops this one, and
+    // halts on the cent the recording went past.
+    let strict = dir.path().join("strict.toml");
+    fs::write(&strict, ONE_CENT_AND_NO_AMENDS).expect("write policy");
+    let refused = dir.path().join("refused.jsonl");
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["replay", &original, "--policy"])
+        .arg(&strict)
+        .arg("--out")
+        .arg(&refused)
+        .output()
+        .expect("run tether");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let refused = refused.to_string_lossy().into_owned();
+    let events = events_of(&refused);
+    assert!(
+        events.iter().all(|event| event["type"] != "budget.amend"),
+        "{said}"
+    );
+    let last = events.last().expect("last");
+    assert_eq!(last["type"], "run.state", "{said}");
+    assert_eq!(last["data"]["state"], "halted");
+    assert!(
+        last["data"]["reason"]
+            .as_str()
+            .expect("reason")
+            .contains("max_usd"),
+        "{last}"
+    );
+
+    // diff --decisions names the amend as the decision that flipped.
+    let diff = tether(&["diff", "--decisions", &original, &refused]);
+    let said = String::from_utf8_lossy(&diff.stdout);
+    assert_eq!(diff.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(
+            "tether.budget.amend {\"field\":\"max_usd\",\"to\":1.0}\n  a (seq 7): allow, no rule\n  b (seq 7): deny, rule no-amends: this run keeps its budget"
+        ),
+        "{said}"
+    );
+    // And `policy test` says the same of the policy without replaying.
+    let (code, table) = policy_test(dir.path(), &["--policy", &strict.to_string_lossy()]);
+    assert_eq!(code, Some(1), "{table}");
+    assert!(table.contains("tether.budget.amend"), "{table}");
+}
+
+#[cfg(unix)]
+#[test]
+fn budget_amend_exits_1_when_policy_refuses_it_and_2_when_it_cannot_be_asked_for() {
+    let (dir, out) = amended_run(ONE_CENT_AND_NO_AMENDS);
+    let said = String::from_utf8_lossy(&out.stdout);
+    // Refused, said so, and the run halted on its cent.
+    assert!(
+        said.contains(": max_usd was not changed: this run keeps its budget (seq "),
+        "{said}"
+    );
+    assert!(said.contains("amend=1 "), "{said}");
+    assert!(said.contains("rule no-amends)"), "{said}");
+    assert!(said.contains("stopped="), "{said}");
+    assert_eq!(out.status.code(), Some(4), "{said}");
+    let events = events_of(&trace_in(dir.path()));
+    assert!(events.iter().all(|event| event["type"] != "budget.amend"));
+    let result = events
+        .iter()
+        .find(|event| event["type"] == "tool.result")
+        .expect("the result of the amend");
+    assert_eq!(
+        result["data"]["content"],
+        "denied by rule no-amends: amend of max_usd to 1.0 by operator"
+    );
+
+    // No daemon in the directory, a run that is not there, and no limit or
+    // two of them.
+    let nowhere = dir.path().join("nowhere");
+    let out = tether(&[
+        "budget",
+        "amend",
+        "run_x",
+        "--max-usd",
+        "1",
+        "--dir",
+        &nowhere.to_string_lossy(),
+    ]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no daemon is serving"),
+        "{out:?}"
+    );
+    for args in [
+        &["budget", "amend", "run_x"][..],
+        &[
+            "budget",
+            "amend",
+            "run_x",
+            "--max-usd",
+            "1",
+            "--max-tokens",
+            "9",
+        ][..],
+        &["budget", "amend", "run_x", "--max-tool-calls", "1.5"][..],
+    ] {
+        let out = tether(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn inspect_shows_who_amended_a_budget_and_what_came_with_the_amend() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("inspect_amend");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create test dir");
+    let path = dir.join("run.jsonl");
+    let mut w = TraceWriter::create(&path, RunId("run_test".into())).expect("create");
+    let amend = |device: Option<&str>, from: Option<u64>| NewEvent {
+        ts: OffsetDateTime::UNIX_EPOCH,
+        step: 1,
+        agent: "main".into(),
+        parent: Some(4),
+        body: EventType::BudgetAmend {
+            field: "max_tool_calls".into(),
+            from: from.map(Into::into),
+            to: 40.into(),
+            by: device.map_or("operator".to_owned(), |device| format!("link:{device}")),
+            device: device.map(Into::into),
+            signature: device.map(|_| "304502ff".into()),
+            signature_alg: device.map(|_| "ecdsa_p256_sha256".into()),
+            note: device.map(|_| "it is nearly there".into()),
+        },
+    };
+    w.append(amend(Some("test-device"), Some(20)))
+        .expect("append");
+    w.append(amend(None, None)).expect("append");
+    drop(w);
+
+    let out = tether(&["inspect", &path.to_string_lossy()]);
+    assert!(out.status.success(), "{out:?}");
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        shown.contains(
+            "max_tool_calls from 20 to 40 by link:test-device, note \"it is nearly there\", \
+             device test-device, signed ecdsa_p256_sha256 304502ff"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("max_tool_calls from no limit to 40 by operator\n"),
+        "{shown}"
+    );
+}

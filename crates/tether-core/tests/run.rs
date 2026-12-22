@@ -1579,3 +1579,505 @@ async fn a_released_run_has_let_go_of_its_trace() {
         verify(&path).expect("and whole");
     }
 }
+
+// ---------- budget amends ----------
+
+fn amend_of(field: &str, to: f64) -> tether_core::Amend {
+    tether_core::Amend::new(field, to, "operator".into(), AnswerDetail::default()).expect("amend")
+}
+
+/// Post an amend and apply it between two calls, as whoever holds the run
+/// does when no call is in flight.
+async fn amend_now(run: &mut Run, amend: tether_core::Amend) -> tether_core::Amended {
+    let told = run.amends().post(amend);
+    run.apply_amends().await.expect("apply");
+    told.await.expect("the outcome")
+}
+
+/// The events of the last amend in the trace: its `tool.call` and everything
+/// that answers it.
+fn amend_events(path: &Path) -> Vec<Event> {
+    let events = read(path);
+    let call = events
+        .iter()
+        .rev()
+        .find(|e| matches!(&e.body, EventType::ToolCall(call) if call.server == "tether"))
+        .expect("an amend in the trace")
+        .seq;
+    events
+        .into_iter()
+        .filter(|e| e.seq == call || e.parent == Some(call))
+        .collect()
+}
+
+fn three_priced_calls() -> Arc<FakeAdapter> {
+    let texts = ["a", "b", "c"].map(Completion::text);
+    Arc::new(FakeAdapter::new(texts).priced(0.5))
+}
+
+#[tokio::test]
+async fn a_raised_dollar_limit_lets_the_run_past_the_old_one() {
+    let path = trace_path("amend_raise_usd");
+    let model = three_priced_calls();
+    let mut run = start_with(
+        &path,
+        model.clone(),
+        Arc::new(EchoTools::default()),
+        budget("max_usd = 1.0"),
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    run.complete(request("one")).await.expect("first");
+    run.complete(request("two")).await.expect("second");
+
+    // A dollar spent of a dollar: the next call would halt the run.
+    let amend = tether_core::Amend::new(
+        "max_usd",
+        5.0,
+        "link:phone-1".into(),
+        AnswerDetail {
+            device: Some("phone-1".into()),
+            signature: Some("3045ab".into()),
+            signature_alg: Some("ecdsa_p256_sha256".into()),
+            note: Some("one more pass".into()),
+        },
+    )
+    .expect("amend");
+    let amended = amend_now(&mut run, amend).await;
+    assert!(amended.allowed, "{amended:?}");
+    assert_eq!(amended.rule.as_deref(), Some("all"));
+
+    run.complete(request("three"))
+        .await
+        .expect("past the old limit");
+    assert_eq!(model.remaining(), 0);
+    run.finish(json!("ok")).await.expect("finish");
+
+    let events = amend_events(&path);
+    assert_eq!(
+        events.iter().map(type_of).collect::<Vec<_>>(),
+        [
+            "tool.call",
+            "policy.decision",
+            "budget.amend",
+            "tool.result",
+            "budget.tick"
+        ]
+    );
+    assert_eq!(events[0].seq, amended.seq);
+    let EventType::ToolCall(call) = &events[0].body else {
+        panic!("{:?}", events[0])
+    };
+    assert_eq!(
+        (call.server.as_str(), call.name.as_str()),
+        ("tether", "budget.amend")
+    );
+    assert_eq!(call.arguments, json!({"field": "max_usd", "to": 5.0}));
+    assert!(!call.external);
+    let line = serde_json::to_value(&events[2]).expect("json");
+    assert_eq!(
+        line["data"],
+        json!({
+            "field": "max_usd", "from": 1.0, "to": 5.0, "by": "link:phone-1",
+            "device": "phone-1", "signature": "3045ab",
+            "signature_alg": "ecdsa_p256_sha256", "note": "one more pass",
+        })
+    );
+    // The tick shows the new limit at once, and no tool call was counted.
+    let EventType::BudgetTick { budget, .. } = &events[4].body else {
+        panic!("{:?}", events[4])
+    };
+    assert_eq!(budget.usd_limit, Some(5.0));
+    assert_eq!(budget.tool_calls_used, 0);
+    // It belongs to the step it landed in and starts none.
+    assert!(events.iter().all(|e| e.step == 2));
+    verify(&path).expect("verify");
+}
+
+#[tokio::test]
+async fn a_limit_lowered_below_what_is_used_halts_the_run_at_its_next_call() {
+    let path = trace_path("amend_lower_tool_calls");
+    let tools = Arc::new(EchoTools::default());
+    let mut run = start(&path, tools.clone(), budget("max_tool_calls = 10"))
+        .await
+        .expect("start");
+    run.complete(request("go")).await.expect("completion");
+    for id in ["call_1", "call_2", "call_3"] {
+        run.call_tool(id, "sandbox.echo", json!({}))
+            .await
+            .expect("within budget");
+    }
+
+    let amended = amend_now(&mut run, amend_of("max_tool_calls", 2.0)).await;
+    assert!(amended.allowed);
+    let err = run
+        .call_tool("call_4", "sandbox.echo", json!({}))
+        .await
+        .expect_err("over the new limit");
+    assert!(
+        matches!(&err, RunError::Halted { reason } if reason == "budget exceeded: max_tool_calls (3 of 2)"),
+        "{err}"
+    );
+    assert_eq!(tools.calls.load(Ordering::SeqCst), 3);
+    drop(run);
+    let (reason, before) = halt_of(&path);
+    assert!(reason.contains("max_tool_calls"), "{reason}");
+    assert_eq!(before, "budget.tick");
+    let line = serde_json::to_value(&amend_events(&path)[2]).expect("json");
+    assert_eq!(
+        line["data"],
+        json!({"field": "max_tool_calls", "from": 10, "to": 2, "by": "operator"})
+    );
+}
+
+const NO_AMENDS: &str = r#"
+[budget]
+max_usd = 1.0
+
+[[rule]]
+name = "no-amends"
+match = { tool = "tether.budget.amend" }
+action = "deny"
+reason = "this run keeps its budget"
+
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+
+#[tokio::test]
+async fn a_denied_amend_is_recorded_with_who_asked_and_changes_nothing() {
+    let path = trace_path("amend_denied");
+    let model = three_priced_calls();
+    let policy = Arc::new(RulePolicy::from_toml(NO_AMENDS).expect("policy"));
+    let mut run = start_with(
+        &path,
+        model.clone(),
+        Arc::new(EchoTools::default()),
+        policy,
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    run.complete(request("one")).await.expect("first");
+    run.complete(request("two")).await.expect("second");
+
+    let mut amend = amend_of("max_usd", 40.0);
+    amend.by = "link:phone-1".into();
+    let amended = amend_now(&mut run, amend).await;
+    assert!(!amended.allowed);
+    assert_eq!(amended.rule.as_deref(), Some("no-amends"));
+    assert_eq!(amended.reason, "this run keeps its budget");
+
+    // The run halts where it would have.
+    let err = run.complete(request("three")).await.expect_err("halted");
+    assert!(
+        matches!(&err, RunError::Halted { reason } if reason.contains("max_usd (1 of 1)")),
+        "{err}"
+    );
+    assert_eq!(model.remaining(), 1);
+    drop(run);
+
+    let events = amend_events(&path);
+    assert_eq!(
+        events.iter().map(type_of).collect::<Vec<_>>(),
+        ["tool.call", "policy.decision", "tool.result", "budget.tick"]
+    );
+    let EventType::PolicyDecision { decision, rule, .. } = &events[1].body else {
+        panic!("{:?}", events[1])
+    };
+    assert!(matches!(decision, Decision::Deny { .. }));
+    assert_eq!(rule.as_deref(), Some("no-amends"));
+    let EventType::ToolResult(result) = &events[2].body else {
+        panic!("{:?}", events[2])
+    };
+    assert!(result.is_error);
+    assert_eq!(
+        result.content,
+        Payload::Inline(json!(
+            "denied by rule no-amends: amend of max_usd to 40.0 by link:phone-1"
+        ))
+    );
+    let EventType::BudgetTick { budget, .. } = &events[3].body else {
+        panic!("{:?}", events[3])
+    };
+    assert_eq!(budget.usd_limit, Some(1.0));
+}
+
+#[tokio::test]
+async fn a_rule_that_asks_about_an_amend_refuses_it_and_the_run_is_not_suspended() {
+    let path = trace_path("amend_ask_unsupported");
+    let policy = r#"
+[[rule]]
+name = "check-amends"
+match = { server = "tether" }
+action = "ask"
+
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+    let policy = Arc::new(RulePolicy::from_toml(policy).expect("policy"));
+    let answerer = Scripted::says(true);
+    let (_, _, mut run) = kill_run(
+        "amend_ask_unsupported",
+        policy,
+        answerer.clone(),
+        KillSwitch::new(),
+    )
+    .await;
+
+    let amended = amend_now(&mut run, amend_of("max_tokens", 5000.0)).await;
+    assert!(!amended.allowed);
+    assert!(
+        amended.reason.starts_with("ask_unsupported: "),
+        "{}",
+        amended.reason
+    );
+    assert!(
+        amended.reason.contains("check-amends"),
+        "{}",
+        amended.reason
+    );
+    // Nobody was asked, and the agent carries on.
+    assert!(answerer.asked().is_empty());
+    assert_eq!(run.state(), RunState::Running);
+    run.call_tool("call_1", "sandbox.echo", json!({}))
+        .await
+        .expect("the run goes on");
+    drop(run);
+
+    let events = read(&path);
+    let asked = |name: &str| events.iter().filter(|e| type_of(e) == name).count();
+    assert_eq!(asked("policy.ask"), 0);
+    assert_eq!(asked("budget.amend"), 0);
+    let denied = events.iter().find_map(|e| match &e.body {
+        EventType::ToolResult(ToolResult {
+            content: Payload::Inline(text),
+            is_error: true,
+            ..
+        }) => text.as_str().map(str::to_owned),
+        _ => None,
+    });
+    assert_eq!(
+        denied.as_deref(),
+        Some("denied by rule check-amends (ask_unsupported): amend of max_tokens to 5000 by operator")
+    );
+}
+
+#[tokio::test]
+async fn with_no_rule_an_amend_is_allowed_where_the_agents_call_would_ask() {
+    let path = trace_path("amend_no_rule");
+    let policy = Arc::new(RulePolicy::from_toml("").expect("policy"));
+    let mut run = start(&path, Arc::new(EchoTools::default()), policy)
+        .await
+        .expect("start");
+    let amended = amend_now(&mut run, amend_of("max_wall_secs", 900.0)).await;
+    assert!(amended.allowed);
+    assert_eq!(amended.rule, None);
+    drop(run);
+    let line = serde_json::to_value(&amend_events(&path)[2]).expect("json");
+    assert_eq!(
+        line["data"],
+        json!({"field": "max_wall_secs", "from": null, "to": 900, "by": "operator"})
+    );
+}
+
+/// Says yes, a little later.
+struct Slow;
+
+#[async_trait]
+impl Answerer for Slow {
+    async fn answer(&self, _ask: &AskRequest) -> AskOutcome {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        AskOutcome::Answered {
+            allow: true,
+            answered_by: "tester".into(),
+            detail: AnswerDetail::default(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_amend_lands_while_the_run_waits_on_an_ask() {
+    let policy = Arc::new(RulePolicy::from_toml(ASK_ECHO).expect("policy"));
+    let (path, _, mut run) = kill_run(
+        "amend_during_ask",
+        policy,
+        Arc::new(Slow),
+        KillSwitch::new(),
+    )
+    .await;
+    let amends = run.amends();
+
+    let poster = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        amends.post(amend_of("max_tool_calls", 7.0)).await
+    });
+    run.call_tool("call_1", "sandbox.echo", json!({}))
+        .await
+        .expect("answered yes");
+    let amended = poster.await.expect("poster").expect("the outcome");
+    assert!(amended.allowed);
+    drop(run);
+
+    // Inside the wait: after the run was suspended, before the answer.
+    assert_eq!(
+        tail(&path),
+        [
+            "tool.call",
+            "policy.decision",
+            "policy.ask",
+            "run.state",
+            "tool.call",
+            "policy.decision",
+            "budget.amend",
+            "tool.result",
+            "budget.tick",
+            "policy.answer",
+            "run.state",
+            "tool.result",
+            "budget.tick"
+        ]
+    );
+    // Each result answers its own call.
+    let events = read(&path);
+    let results: Vec<_> = events
+        .iter()
+        .filter(|e| type_of(e) == "tool.result")
+        .map(|e| e.parent.expect("a parent"))
+        .collect();
+    assert_eq!(results, [amended.seq, 6]);
+    verify(&path).expect("verify");
+}
+
+#[tokio::test]
+async fn an_amend_for_a_run_that_is_over_is_not_applied_and_whoever_waits_is_told() {
+    let path = trace_path("amend_after_halt");
+    let mut run = start(
+        &path,
+        Arc::new(EchoTools::default()),
+        budget("max_tool_calls = 1"),
+    )
+    .await
+    .expect("start");
+    run.complete(request("go")).await.expect("completion");
+    run.call_tool("call_1", "sandbox.echo", json!({}))
+        .await
+        .expect("within budget");
+    // Posted and left: the next call applies it at its boundary, before
+    // the budget is looked at, so the call is not refused.
+    let waiting = run.amends().post(amend_of("max_tool_calls", 5.0));
+    run.call_tool("call_2", "sandbox.echo", json!({}))
+        .await
+        .expect("the amend came first");
+    assert!(waiting.await.expect("the outcome").allowed);
+
+    let amended = amend_now(&mut run, amend_of("max_tool_calls", 1.0)).await;
+    assert!(amended.allowed);
+    run.call_tool("call_3", "sandbox.echo", json!({}))
+        .await
+        .expect_err("halted");
+    let late = run.amends().post(amend_of("max_tool_calls", 50.0));
+    run.apply_amends().await.expect("nothing to do");
+    assert!(late.await.is_err(), "an amend was applied to a halted run");
+    let before = read(&path).len();
+    drop(run);
+    assert_eq!(read(&path).len(), before);
+}
+
+#[test]
+fn an_amend_names_a_real_limit_and_a_value_it_can_have() {
+    let amend = |field: &str, to: f64| {
+        tether_core::Amend::new(field, to, "operator".into(), AnswerDetail::default())
+    };
+    assert_eq!(
+        amend("max_usd", 40.0).expect("dollars").to.to_string(),
+        "40.0"
+    );
+    assert_eq!(
+        amend("max_tokens", 9000.0).expect("a count").to.to_string(),
+        "9000"
+    );
+    let unknown = amend("max_cats", 3.0).expect_err("no such budget");
+    assert!(unknown.contains("max_tool_calls"), "{unknown}");
+    assert!(amend("max_tool_calls", 1.5).is_err());
+    assert!(amend("max_usd", -1.0).is_err());
+}
+
+/// Carry the run at `path` on, under `policy` if one is given, make one
+/// model call and let go of it. Returns the limits its budget then has, as
+/// that call's tick records them.
+async fn limits_after_resume(path: &Path, policy: Option<&str>) -> (Option<u64>, Option<u64>) {
+    use tether_core::resume::{open, Prepared, ResumeWith};
+    let opened = open(path).expect("open");
+    let prepared = Prepared::new(&opened.recording, policy.map(str::to_owned)).expect("prepare");
+    assert_eq!(prepared.policy_changed(), policy.is_some());
+    let with = ResumeWith {
+        model: Arc::new(FakeAdapter::new([Completion::text("carrying on")])),
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+    };
+    let mut resumed = prepared.start(path, with).await.expect("resume");
+    resumed
+        .run
+        .complete(request("carry on"))
+        .await
+        .expect("completion");
+    resumed.run.release().await;
+    let events = read(path);
+    let tick = events.iter().rev().find_map(|event| match &event.body {
+        EventType::BudgetTick { budget, .. } => Some(*budget),
+        _ => None,
+    });
+    let tick = tick.expect("a tick");
+    (tick.tool_calls_limit, tick.tokens_limit)
+}
+
+#[tokio::test]
+async fn a_resume_reads_amends_back_from_the_trace_and_a_changed_policy_replaces_them() {
+    let path = trace_path("amend_resume");
+    let policy = |limits: &str| {
+        format!("[budget]\n{limits}\n\n[[rule]]\nname = \"all\"\naction = \"allow\"\n")
+    };
+    let texts = ["a", "b"].map(Completion::text);
+    let mut run = start_with(
+        &path,
+        Arc::new(FakeAdapter::new(texts)),
+        Arc::new(EchoTools::default()),
+        Arc::new(RulePolicy::from_toml(&policy("max_tool_calls = 1")).expect("policy")),
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    run.complete(request("one")).await.expect("first");
+    // Two amends of one limit, the later of which holds, and one of another.
+    for (field, to) in [
+        ("max_tool_calls", 3.0),
+        ("max_tool_calls", 5.0),
+        ("max_tokens", 9000.0),
+    ] {
+        assert!(amend_now(&mut run, amend_of(field, to)).await.allowed);
+    }
+    run.complete(request("two")).await.expect("second");
+    // The run is left as a crash leaves it: nothing in memory survives.
+    run.release().await;
+
+    // Under the policy it had, the amends still hold: they are in the trace.
+    assert_eq!(
+        limits_after_resume(&path, None).await,
+        (Some(5), Some(9000))
+    );
+    // A policy given on the resume brings its own limits, all of them: the
+    // amended limit is the file's, and the one the file leaves out is gone.
+    let given = policy("max_tool_calls = 2");
+    assert_eq!(
+        limits_after_resume(&path, Some(&given)).await,
+        (Some(2), None)
+    );
+    // And they stay gone on the resume after that, under the same policy.
+    assert_eq!(limits_after_resume(&path, None).await, (Some(2), None));
+    verify(&path).expect("verify");
+}

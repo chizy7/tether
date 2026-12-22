@@ -37,6 +37,9 @@ pub(crate) struct Script {
     pub(crate) task: String,
     /// One entry per model turn, each a list of content blocks.
     pub(crate) replies: Vec<Vec<Block>>,
+    /// What each reply costs, in dollars. Nothing, unless the script says.
+    #[serde(default)]
+    pub(crate) usd_per_call: f64,
 }
 
 impl Script {
@@ -229,9 +232,10 @@ pub async fn run(script: &Path, policy: Option<&Path>, dir: &Path) -> anyhow::Re
         .await
         .context("connecting MCP servers")?;
     let deps = RunDeps {
-        model: Arc::new(FakeAdapter::new(
-            script.replies.into_iter().map(Completion::new),
-        )),
+        model: Arc::new(
+            FakeAdapter::new(script.replies.into_iter().map(Completion::new))
+                .priced(script.usd_per_call),
+        ),
         tools: Arc::new(tools),
         policy: Arc::new(policy),
         sandbox: Some(SandboxRef { sandbox, handle }),

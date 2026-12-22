@@ -15,6 +15,7 @@ use serde_json::Value;
 use tether_trace::INLINE_LIMIT;
 use tether_types::{
     BudgetSnapshot, Decision, Event, EventType, Payload, RunState, ToolCall, ToolResult,
+    TETHER_SERVER,
 };
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -136,12 +137,29 @@ fn first_line(text: &str) -> &str {
         .unwrap_or("")
 }
 
+/// Whether `event` is the `tool.call` of something the operator asked of
+/// the run, a budget amend for one. It is recorded as a call so that policy
+/// decides on it, and it is nothing the agent did.
+fn is_operators(event: &Event) -> bool {
+    matches!(&event.body, EventType::ToolCall(call) if call.server == TETHER_SERVER)
+}
+
 impl<'a> Step<'a> {
+    /// The agent's tool calls. What the operator asked of the run is not
+    /// among them: it is no tool call of the step, in its count, its kind
+    /// or its title.
     fn calls(&self) -> impl Iterator<Item = (&'a Event, &'a ToolCall)> + '_ {
         self.events.iter().filter_map(|event| match &event.body {
-            EventType::ToolCall(call) => Some((*event, call)),
+            EventType::ToolCall(call) if call.server != TETHER_SERVER => Some((*event, call)),
             _ => None,
         })
+    }
+
+    /// Whether the event `seq` is something the operator asked of the run.
+    fn operators(&self, seq: u64) -> bool {
+        self.events
+            .iter()
+            .any(|event| event.seq == seq && is_operators(event))
     }
 
     /// The policy's decision about the event `seq`.
@@ -192,6 +210,8 @@ impl<'a> Step<'a> {
         self.events
             .iter()
             .filter_map(|event| match &event.body {
+                // A refused amend is no refusal of the agent's step.
+                EventType::PolicyDecision { subject, .. } if self.operators(*subject) => None,
                 EventType::PolicyDecision {
                     decision: Decision::Deny { reason },
                     ..
@@ -229,19 +249,18 @@ impl<'a> Step<'a> {
     }
 
     /// False for a step that is only the run's bookkeeping: `run.created`
-    /// and the `run.state` that starts it are step 0 and are no turn.
+    /// and the `run.state` that starts it are step 0 and are no turn. An
+    /// amend makes no turn either: it is shown on the step it lands in.
     fn is_a_turn(&self) -> bool {
         self.halted().is_some()
-            || self.events.iter().any(|event| {
-                matches!(
-                    event.body,
-                    EventType::ModelRequest(_)
-                        | EventType::ModelResponse(_)
-                        | EventType::ToolCall(_)
-                        | EventType::ToolResult(_)
-                        | EventType::PolicyAsk { .. }
-                        | EventType::PolicyAnswer { .. }
-                )
+            || self.events.iter().any(|event| match &event.body {
+                EventType::ToolCall(call) => call.server != TETHER_SERVER,
+                EventType::ToolResult(_) => !event.parent.is_some_and(|seq| self.operators(seq)),
+                EventType::ModelRequest(_)
+                | EventType::ModelResponse(_)
+                | EventType::PolicyAsk { .. }
+                | EventType::PolicyAnswer { .. } => true,
+                _ => false,
             })
     }
 }
@@ -505,6 +524,7 @@ fn type_name(body: &EventType) -> &str {
         EventType::SandboxExec(_) => "sandbox.exec",
         EventType::SandboxExit(_) => "sandbox.exit",
         EventType::BudgetTick { .. } => "budget.tick",
+        EventType::BudgetAmend { .. } => "budget.amend",
         EventType::Checkpoint { .. } => "checkpoint",
         EventType::Nondeterminism(_) => "nondeterminism",
         EventType::Ext { r#type, .. } => r#type,
@@ -536,7 +556,29 @@ fn event_line(body: &EventType) -> String {
                 usage.output_tokens
             )
         }
+        EventType::ToolCall(call) if call.server == TETHER_SERVER => {
+            format!("{}.{} {}", call.server, call.name, call.arguments)
+        }
         EventType::ToolCall(call) => format!("{} {}", call.name, call.arguments),
+        EventType::BudgetAmend {
+            field,
+            from,
+            to,
+            by,
+            note,
+            ..
+        } => {
+            let from = match from {
+                Some(from) => from.to_string(),
+                None => "no limit".to_owned(),
+            };
+            match note.as_deref() {
+                Some(note) if !note.is_empty() => {
+                    format!("{field} from {from} to {to}, by {by}: {note}")
+                }
+                _ => format!("{field} from {from} to {to}, by {by}"),
+            }
+        }
         EventType::ToolResult(result) => {
             let outcome = if result.is_error { "error" } else { "ok" };
             format!("{outcome}, {} ms", result.duration_ms)

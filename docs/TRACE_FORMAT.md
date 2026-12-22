@@ -90,6 +90,7 @@ history is never copied.
 | `sandbox.exec` | command, cwd, env hash |
 | `sandbox.exit` | exit code, stdout and stderr refs |
 | `budget.tick` | tokens, usd, wall seconds, tool calls: used and limit (null limit means unlimited); after a priced model call also `price` `{usd, table}`, the cost of that call and the version of the pricing table it came from |
+| `budget.amend` | From 0.8. One budget limit changed while the run was going: `field` (the `[budget]` key: `max_tokens`, `max_usd`, `max_wall_secs` or `max_tool_calls`), `from` (the limit before, null when there was none), `to` (the limit from here on, never null), `by` (`operator`, or `link:<device_id>` for a paired device); each only when the amend had one: `note` (what whoever amended wrote), and for a device `device` (its id), `signature` (lowercase hex) and `signature_alg`, as on `policy.answer`. Its `parent` is the `tool.call` that asked for it |
 | `checkpoint` | `step` (the step just completed), `snapshot` (the sandbox backend's snapshot id, null when it cannot snapshot) |
 | `nondeterminism` | clock reads, random seeds, env lookups |
 | `ext.*` | anything; ignored by replay and diff |
@@ -161,7 +162,8 @@ file <path>`.
 
 A `checkpoint` is the last event of its step: it follows the step's final
 `budget.tick` and the next event is the `model.request` that opens the next
-step, or the `run.state` that halts the run. The trace up to and including
+step, or the `run.state` that halts the run, or from 0.8 the `tool.call` of
+a [budget amend](#budget-amends). The trace up to and including
 it is the checkpoint. The final step of a finished run has none.
 
 `step` is 0 for the events before the first model request. Each
@@ -174,6 +176,67 @@ A message blob is `{"role", "content": [block, ...]}`. A block is `text`,
 `tool_use`, `tool_result`, or `{"type": "provider", "provider", "block"}`,
 where `block` is the provider's own JSON for a block Tether does not model,
 kept unchanged.
+
+## Budget amends
+
+From 0.8 a limit of a run that is going can be changed from outside it, by
+`tether budget amend` or the daemon's `AmendBudget`. Rule 2 holds for it as
+for anything else: the amend is put to policy as a call, and the call is in
+the trace whether it was allowed or not. In order, with the `step` the run
+was on:
+
+1. `tool.call` with `server` `tether`, `name` `budget.amend`, `arguments`
+   `{"field", "to"}` and `external: false`. Its `id` is of Tether's making
+   and starts `amend-`. A rule sees it as `tether.budget.amend`.
+2. `policy.decision` about it.
+3. `budget.amend`, only when the decision was `allow`.
+4. `tool.result`: on an allow, a line saying what changed; on a deny,
+   `is_error: true` and `denied by rule <name>: amend of <field> to <to> by
+   <by>`, so a refused amend still says who asked.
+5. `budget.tick`, whose limits are the new ones when there was an allow.
+
+Events 2 to 5 have the `tool.call` as their `parent`.
+
+This is not a tool call of the agent's. `tether` is not in the tool list of
+`run.created`, no agent can call it, the call does not count toward
+`max_tool_calls`, and it opens no step. To read what the agent did, leave
+out every `tool.call` whose `server` is `tether` and the events whose
+`parent` it is. `tether eval`, the viewer's counts and the phone's step
+summaries all do.
+
+Nobody is asked about an amend. A rule that says `ask` for one refuses it:
+the `policy.decision` recorded is a `deny` whose `reason` starts
+`ask_unsupported` and names the rule, there is no `policy.ask`, and the
+result reads `denied by rule <name> (ask_unsupported): ...`. That is a limit
+of 0.8 and not a promise.
+
+An amend is applied at an event boundary of the run, the same places the
+kill switch is checked: before a call's first event, ahead of the budget
+check, so a limit raised in time is the one the call is held to; and while
+the run is suspended on an ask, where the group sits between the `policy.ask`
+and its `policy.answer`. Between two of the agent's calls it is written at
+once. So the group is never inside another call's `tool.call` to
+`tool.result` except across an ask's wait. One that is waiting when a step
+ends is written before that step's `checkpoint`. One that arrives as the
+checkpoint is being written comes after it, with the same `step`, and is
+outside that checkpoint; a resume from the checkpoint applies it all the
+same, as [Resumed runs](#resumed-runs) says.
+
+The limit of a field at any event is the `to` of the last `budget.amend`
+for it before that event, and the policy's when there is none. Every
+`budget.tick` and every `policy.decision` carries the limits in force when
+it was written, so a reader that knows nothing of amends still sees each
+limit change, in the ticks. A limit lowered below what is already used
+halts the run at its next call, the usual way: `budget exceeded: <key>
+(<used> of <limit>)`.
+
+`signature` is recorded as it was given. Through 0.8's first release
+nothing checks it: the link checks a device's signature before it passes an
+amend on, from `remote.proto` 0.3.
+
+A reader from before 0.8 carries `budget.amend` as an extension event and
+reads the `tool.call` on the server `tether` as one more tool call. Its
+replay of such a trace stops there, since it has no such tool.
 
 ## Runs through the model endpoint
 
@@ -226,6 +289,14 @@ field on a `run.state` that is not a resume marker means nothing.
 
 A reader from before 0.6 ignores the field. It reads such a trace without
 error and takes the whole run to have been under its first policy.
+
+A [budget amend](#budget-amends) outlives a resume under the same policy.
+The resumed run reads the amends back from the trace: every `budget.amend`
+since the policy in force came in, the latest for each field, whether or not
+it is in the stretch the resume abandoned, since an amend was the operator's
+doing and no part of the step that is done again. A resume that changes the
+policy takes all four limits from the new file, and no amend from before its
+marker applies after it.
 
 ## Size limits
 

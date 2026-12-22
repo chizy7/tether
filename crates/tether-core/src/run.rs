@@ -14,15 +14,17 @@ use std::time::Duration;
 use serde_json::json;
 use tether_mcp::{McpClient, McpError, ToolSpec};
 use tether_models::{Block, Completion, CompletionRequest, ModelAdapter, ModelError};
+use tether_policy::budget::Field;
 use tether_policy::{budget, KillSwitch, OnTimeout, Policy, RunCtx, Verdict};
 use tether_sandbox::{Handle, Sandbox, SandboxError};
 use tether_trace::{NewEvent, TraceError, TraceWriter};
 use tether_types::{
     BudgetSnapshot, Decision, Event, EventType, ModelRequest, ModelResponse, Payload, Price, RunId,
-    RunState, ToolCall, ToolResult, SCHEMA_VERSION,
+    RunState, ToolCall, ToolResult, BUDGET_AMEND, SCHEMA_VERSION, TETHER_SERVER,
 };
 use time::OffsetDateTime;
 
+use crate::amend::{Amend, Amended, Amends, Held};
 use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
 use crate::replay::Timeline;
 use crate::trace_task::TraceHandle;
@@ -84,6 +86,11 @@ pub struct ResumeFrom {
     /// trace says which decisions were made under which policy. The caller
     /// gives the same policy as `deps.policy`.
     pub policy: Option<String>,
+    /// The budget amends that still hold, oldest first, as the trace has
+    /// them: each a limit and what it was amended to. They are put on top
+    /// of the policy's limits. Empty under a changed policy, whose limits
+    /// replace everything before it.
+    pub amends: Vec<(Field, serde_json::Number)>,
 }
 
 /// The sandbox a run's tools work in, for the things the run loop itself
@@ -185,6 +192,10 @@ pub struct Run {
     /// Tool calls the agent is running itself, by call id. Each is a
     /// `tool.call` in the trace that has no `tool.result` yet.
     agent_calls: HashMap<String, AgentCallWaiting>,
+    /// Budget amends waiting for the next event boundary.
+    amends: Held,
+    /// How many amends this run has recorded, to tell their ids apart.
+    amended: u64,
 }
 
 impl Run {
@@ -210,6 +221,8 @@ impl Run {
             rebased: false,
             warned_unpriced: false,
             agent_calls: HashMap::new(),
+            amends: Held(Amends::default()),
+            amended: 0,
         };
         let mut created = json!({
             "agent": run.agent,
@@ -257,8 +270,12 @@ impl Run {
         from: ResumeFrom,
     ) -> Result<Self, RunError> {
         let tools = deps.tools.list_tools().await?;
-        // Limits are the policy's; what was used comes from the trace.
+        // Limits are the policy's, with the amends that still hold on top;
+        // what was used comes from the trace.
         let mut budget = deps.policy.limits().fresh();
+        for (field, to) in &from.amends {
+            field.set(&mut budget, to);
+        }
         budget.tokens_used = from.budget.tokens_used;
         budget.usd_used = from.budget.usd_used;
         budget.wall_secs_used = from.budget.wall_secs_used;
@@ -287,6 +304,8 @@ impl Run {
             rebased: false,
             warned_unpriced: false,
             agent_calls: HashMap::new(),
+            amends: Held(Amends::default()),
+            amended: 0,
         };
         let marker = EventType::RunStateChanged {
             state: RunState::Running,
@@ -311,6 +330,21 @@ impl Run {
         &self.tools
     }
 
+    /// Where to post a budget amend for this run. It is applied at the
+    /// run's next event boundary; [`Run::apply_amends`] is that boundary
+    /// for a run with no call in flight.
+    pub fn amends(&self) -> Amends {
+        self.amends.0.clone()
+    }
+
+    /// Apply the amends that are waiting, now. For whoever holds the run
+    /// between two of the agent's calls: a call in flight applies them
+    /// itself. Does nothing for a run that is neither running nor waiting
+    /// on an ask.
+    pub async fn apply_amends(&mut self) -> Result<(), RunError> {
+        self.amends_due(false).await
+    }
+
     /// Answer a model request. Starts a new step.
     ///
     /// Trace: `model.request`, `policy.decision`, `model.response`,
@@ -321,8 +355,12 @@ impl Run {
         self.ensure_running()?;
         // The step before this request is complete. Checkpoint it first, so
         // a halt on the next two lines still leaves that step resumable.
+        // An amend that was waiting comes before it, and a replay finds
+        // one the recording has in this place.
+        self.amends_due(true).await?;
         self.checkpoint().await?;
         self.check_kill().await?;
+        self.amends_due(false).await?;
         self.check_budget().await?;
         self.step += 1;
 
@@ -384,7 +422,7 @@ impl Run {
             self.budget.usd_used += price.usd;
         } else if !self.warned_unpriced
             && self.deps.replay.is_none()
-            && self.deps.policy.limits().max_usd.is_some()
+            && self.budget.usd_limit.is_some()
         {
             // A dollar limit on calls with no price never trips. Say so once,
             // for a live run: a replay has the recorded prices or none.
@@ -543,6 +581,7 @@ impl Run {
     ) -> Result<(Event, Option<String>), RunError> {
         self.ensure_running()?;
         self.check_kill().await?;
+        self.amends_due(false).await?;
         self.check_budget().await?;
         let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
 
@@ -595,6 +634,11 @@ impl Run {
     /// The agent is done. Records `run.finished` and flushes the trace.
     pub async fn finish(mut self, outcome: serde_json::Value) -> Result<(), RunError> {
         self.ensure_running()?;
+        // What is still waiting is applied and recorded: whoever asked is
+        // told how it came out, and a replay finds it here.
+        self.amends_due(false).await?;
+        self.ensure_running()?;
+        self.amends.0.close();
         self.transition(RunState::Finished, "agent done").await?;
         self.tick_wall();
         let finished = json!({
@@ -684,9 +728,13 @@ impl Run {
             RunState::Running | RunState::Suspended => {}
             other => return Err(RunError::NotRunning(other)),
         }
+        // An amend the recording has before its halt, with no call after
+        // it to bring it back.
+        self.amends_due(true).await?;
         if checkpoint && self.state == RunState::Running {
             self.checkpoint().await?;
         }
+        self.amends_due(false).await?;
         self.halt(reason.to_owned()).await;
         Ok(())
     }
@@ -735,6 +783,183 @@ impl Run {
         // machine's included, so it has to be on disk and not just written.
         self.trace.sync().await?;
         Ok(())
+    }
+
+    /// Apply the budget amends that are due at this event boundary.
+    ///
+    /// A live run takes them from its queue. A replay that is keeping to
+    /// its recording takes them from there: an amend is due where the
+    /// recording has its `tool.call` next. `inside_call` is true while the
+    /// run waits on an ask, where the events of the call under way are
+    /// still to come and only an amend recorded right here is due.
+    async fn amends_due(&mut self, inside_call: bool) -> Result<(), RunError> {
+        if !matches!(self.state, RunState::Running | RunState::Suspended) {
+            return Ok(());
+        }
+        if self.replaying().is_some() {
+            while let Some((at, id, amend)) = self.recorded_amend(inside_call) {
+                self.amend(amend, id).await?;
+                if self.cursor <= at {
+                    // The recording was left behind while applying it.
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        while let Some((amend, told)) = self.amends.0.next() {
+            self.amended += 1;
+            let id = format!("amend-{}-{}", self.deps.clock.now_ms(), self.amended);
+            let amended = self.amend(amend, id).await?;
+            // Nobody waiting is no reason not to have applied it.
+            let _ = told.send(amended);
+        }
+        Ok(())
+    }
+
+    /// The amend a recording has next, with where its `tool.call` is and
+    /// the id it was recorded under.
+    fn recorded_amend(&self, inside_call: bool) -> Option<(usize, String, Amend)> {
+        let timeline = self.replaying()?;
+        let mut ahead = timeline.events.iter().enumerate().skip(self.cursor);
+        let starts_a_call = |event: &Event| {
+            matches!(
+                event.body,
+                EventType::ModelRequest(_) | EventType::ToolCall(_)
+            )
+        };
+        let (at, event) = if inside_call {
+            ahead.next()?
+        } else {
+            ahead.find(|(_, event)| starts_a_call(event))?
+        };
+        let EventType::ToolCall(call) = &event.body else {
+            return None;
+        };
+        if call.server != TETHER_SERVER || call.name != BUDGET_AMEND {
+            return None;
+        }
+        let field = Field::parse(call.arguments["field"].as_str()?)?;
+        let to = call.arguments["to"].as_number()?.clone();
+        // Who asked is on the `budget.amend`, or for one that was refused
+        // at the end of the reason its result gives.
+        let its = timeline.events[at + 1..]
+            .iter()
+            .take_while(|later| !starts_a_call(later))
+            .filter(|later| later.parent == Some(event.seq));
+        let mut by = "operator".to_owned();
+        let mut detail = AnswerDetail::default();
+        for later in its {
+            match &later.body {
+                EventType::BudgetAmend {
+                    by: recorded,
+                    device,
+                    signature,
+                    signature_alg,
+                    note,
+                    ..
+                } => {
+                    by.clone_from(recorded);
+                    detail = AnswerDetail {
+                        device: device.clone(),
+                        signature: signature.clone(),
+                        signature_alg: signature_alg.clone(),
+                        note: note.clone(),
+                    };
+                    break;
+                }
+                EventType::ToolResult(ToolResult {
+                    content: Payload::Inline(text),
+                    is_error: true,
+                    ..
+                }) => {
+                    if let Some((_, who)) = text.as_str().and_then(|text| text.rsplit_once(" by "))
+                    {
+                        who.clone_into(&mut by);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let amend = Amend {
+            field,
+            to,
+            by,
+            detail,
+        };
+        Some((at, call.id.clone(), amend))
+    }
+
+    /// Record one budget amend and, if policy allows it, make it the limit.
+    ///
+    /// Trace: `tool.call` on the `tether` server, `policy.decision`,
+    /// `budget.amend` when the decision is allow, `tool.result`,
+    /// `budget.tick`. It is not one of the agent's tool calls and does not
+    /// count as one. An amend cannot wait to be asked about, so a rule
+    /// that says `ask` refuses it, and the decision recorded is a deny
+    /// whose reason starts `ask_unsupported`.
+    async fn amend(&mut self, amend: Amend, id: String) -> Result<Amended, RunError> {
+        let field = amend.field.name();
+        let call = ToolCall {
+            id,
+            name: BUDGET_AMEND.to_owned(),
+            server: TETHER_SERVER.to_owned(),
+            arguments: json!({ "field": field, "to": amend.to }),
+            external: false,
+        };
+        let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
+
+        let (verdict, asking) = self.deps.policy.decide(&call, &self.ctx()).for_operator();
+        self.record_decision(asked.seq, verdict.clone()).await?;
+
+        let what = format!("amend of {field} to {} by {}", amend.to, amend.by);
+        let (result, reason) = match verdict.decision {
+            Decision::Deny { reason } => {
+                let by = match (&verdict.rule, asking) {
+                    (Some(rule), true) => format!("denied by rule {rule} (ask_unsupported)"),
+                    (Some(rule), false) => format!("denied by rule {rule}"),
+                    (None, _) => "denied by policy".to_owned(),
+                };
+                (failed(&call, format!("{by}: {what}")), reason)
+            }
+            // Never an ask by here.
+            Decision::Allow | Decision::Ask { .. } => {
+                let from = amend.field.limit(&self.budget);
+                amend.field.set(&mut self.budget, &amend.to);
+                let before = match &from {
+                    Some(from) => format!("from {from}"),
+                    None => "from no limit".to_owned(),
+                };
+                let body = EventType::BudgetAmend {
+                    field: field.to_owned(),
+                    from,
+                    to: amend.to.clone(),
+                    by: amend.by.clone(),
+                    device: amend.detail.device,
+                    signature: amend.detail.signature,
+                    signature_alg: amend.detail.signature_alg,
+                    // An empty note is no note.
+                    note: amend.detail.note.filter(|note| !note.trim().is_empty()),
+                };
+                self.emit(Some(asked.seq), body).await?;
+                let result = ToolResult {
+                    id: call.id.clone(),
+                    content: Payload::Inline(format!("{what}, {before}").into()),
+                    is_error: false,
+                    duration_ms: 0,
+                };
+                (result, String::new())
+            }
+        };
+        let allowed = !result.is_error;
+        self.emit(Some(asked.seq), EventType::ToolResult(result))
+            .await?;
+        self.tick(asked.seq, None).await?;
+        Ok(Amended {
+            seq: asked.seq,
+            allowed,
+            rule: verdict.rule,
+            reason,
+        })
     }
 
     /// Halt if the kill switch is tripped. Like the budget check this runs
@@ -853,6 +1078,8 @@ impl Run {
             Ok(()) => RunError::Halted { reason },
             Err(e) => e,
         };
+        // Nothing more is applied to it: whoever waits on an amend is told.
+        self.amends.0.close();
         // A halted run is waiting to be resumed: what it did must be on disk.
         let _ = self.trace.sync().await;
         self.deps.tools.shutdown().await;
@@ -884,9 +1111,11 @@ impl Run {
         self.emit(Some(subject), EventType::PolicyAsk { subject, prompt })
             .await?;
         self.transition(RunState::Suspended, "policy.ask").await?;
+        // A replay has the amends a recording took while it waited here.
+        self.amends_due(true).await?;
 
         // A suspended run is between events, so the kill switch can stop it
-        // here without waiting for the answer.
+        // here without waiting for the answer, and a budget amend lands.
         let answerer = self.deps.answerer.clone();
         let kill = self.deps.kill.clone();
         let outcome = {
@@ -899,6 +1128,7 @@ impl Run {
                         if let Some(why) = kill.tripped() {
                             break Err(why);
                         }
+                        self.amends_due(true).await?;
                     }
                 }
             }

@@ -47,6 +47,29 @@ pub struct Verdict {
     pub on_timeout: OnTimeout,
 }
 
+impl Verdict {
+    /// This verdict as it stands for a call on the `tether` server, which
+    /// is something the operator asked of the run. Such a call cannot wait
+    /// to be asked about, so an `ask` refuses it: the decision becomes a
+    /// deny whose reason starts `ask_unsupported` and names the rule.
+    /// The second value says whether that happened.
+    pub fn for_operator(mut self) -> (Self, bool) {
+        let asking = matches!(self.decision, Decision::Ask { .. });
+        if asking {
+            let who = match &self.rule {
+                Some(rule) => format!("rule {rule:?} says ask"),
+                None => "the policy says ask".to_owned(),
+            };
+            self.decision = Decision::Deny {
+                reason: format!(
+                    "ask_unsupported: {who}, and a budget amend cannot wait to be asked about"
+                ),
+            };
+        }
+        (self, asking)
+    }
+}
+
 impl From<Decision> for Verdict {
     fn from(decision: Decision) -> Self {
         Self {

@@ -25,12 +25,13 @@ use tether_mcp::{McpClient, McpError, ToolSpec};
 use tether_models::{
     Block, Completion, CompletionRequest, Message, ModelAdapter, ModelError, ToolDef,
 };
+use tether_policy::budget::Field;
 use tether_policy::{KillSwitch, Limits, OnTimeout, Policy, RunCtx, Verdict};
 use tether_trace::blob::hash_bytes;
 use tether_trace::{BlobStore, TraceError, TraceReader};
 use tether_types::{
     BudgetSnapshot, Decision, Event, EventType, ModelRequest, ModelResponse, Payload, Price,
-    RunState, ToolCall, ToolResult, Usage,
+    RunState, ToolCall, ToolResult, Usage, TETHER_SERVER,
 };
 
 use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
@@ -160,6 +161,26 @@ impl Recording {
     /// started under, or the one its last resume changed it to.
     pub fn policy_toml(&self) -> Option<&str> {
         tether_trace::resumed::policy_in_force(&self.events)
+    }
+
+    /// The budget amends that hold under the policy in force, oldest first:
+    /// every one recorded since that policy came in. One made in a stretch a
+    /// resume went back over holds too, since it was the operator's doing
+    /// and not part of the step that is done again.
+    pub fn amends_in_force(&self) -> Vec<(Field, serde_json::Number)> {
+        let since = tether_trace::resumed::policies(&self.events)
+            .last()
+            .map_or(0, |(seq, _)| *seq);
+        self.events
+            .iter()
+            .filter(|event| event.seq > since)
+            .filter_map(|event| match &event.body {
+                EventType::BudgetAmend { field, to, .. } => {
+                    Some((Field::parse(field)?, to.clone()))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// The tool list recorded at run start.
@@ -372,6 +393,12 @@ impl Recording {
             let EventType::ToolCall(call) = &event.body else {
                 continue;
             };
+            // What the operator asked of the run, recorded as a call so
+            // policy could decide on it. No tool ran, and the agent never
+            // made it: the run loop replays it, not the tools.
+            if call.server == TETHER_SERVER {
+                continue;
+            }
             let result = self.answer_to(event.seq, |e| match &e.body {
                 EventType::ToolResult(r) if e.parent == Some(event.seq) => Some(r),
                 _ => None,
@@ -436,6 +463,9 @@ impl Recording {
         // the run loop's own and never reached the policy.
         let mut tool_verdicts = VecDeque::new();
         let mut model_verdicts = VecDeque::new();
+        // Kept apart from the agent's: a decision about what the operator
+        // asked for must never be handed to the agent's next tool call.
+        let mut operator_verdicts = VecDeque::new();
         let mut limits = None;
         for event in &self.events {
             let EventType::PolicyDecision {
@@ -467,6 +497,9 @@ impl Recording {
                 },
             };
             match self.events.get(*subject as usize).map(|e| &e.body) {
+                Some(EventType::ToolCall(call)) if call.server == TETHER_SERVER => {
+                    operator_verdicts.push_back(verdict);
+                }
                 Some(EventType::ToolCall(call)) if !call.server.is_empty() => {
                     tool_verdicts.push_back(verdict);
                 }
@@ -503,6 +536,7 @@ impl Recording {
             recorded_policy: Arc::new(RecordedPolicy {
                 tools: Mutex::new(tool_verdicts),
                 models: Mutex::new(model_verdicts),
+                operator: Mutex::new(operator_verdicts),
                 limits: limits.unwrap_or_default(),
             }),
             kill,
@@ -943,6 +977,8 @@ impl Answerer for ReplayAnswerer {
 struct RecordedPolicy {
     tools: Mutex<VecDeque<Verdict>>,
     models: Mutex<VecDeque<Verdict>>,
+    /// Decisions about calls on the `tether` server, such as an amend.
+    operator: Mutex<VecDeque<Verdict>>,
     limits: Limits,
 }
 
@@ -957,6 +993,11 @@ fn next(queue: &Mutex<VecDeque<Verdict>>, what: &str) -> Verdict {
 
 impl Policy for RecordedPolicy {
     fn decide(&self, call: &ToolCall, _ctx: &RunCtx) -> Verdict {
+        if call.server == TETHER_SERVER {
+            // Past the recording it is allowed, as with no rule.
+            let recorded = lock(&self.operator).pop_front();
+            return recorded.unwrap_or_else(|| Decision::Allow.into());
+        }
         next(&self.tools, &call.name)
     }
 

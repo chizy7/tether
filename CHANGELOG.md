@@ -4,6 +4,10 @@ What changed in each release of Tether, newest first. The format follows [Keep a
 
 ## Unreleased
 
+### Added
+
+- `tether budget amend <run-id> --max-usd 40 [--note TEXT]` (and `--max-tokens`, `--max-wall-secs`, `--max-tool-calls`) changes one budget limit of a run that is going, through the daemon's new `AmendBudget` RPC, which takes the operator credential only. The amend goes through policy as the call `tether.budget.amend`, allowed when no rule fits, and is recorded as a new `budget.amend` event with what the limit was, what it is and who changed it; replay applies it again where it was recorded, `replay --policy` decides on it again, and a resume under the same policy keeps it. `tether` is now a reserved MCP server id, so a policy with `[[mcp_server]] id = "tether"` is refused. A `--script` file can price its replies with `"usd_per_call"`. (#127)
+
 ### Fixed
 
 - `tether run -- <command>` and both SDKs now tell you when the daemon's socket path is too long and how to shorten it, without waiting for the daemon to start. (#122, thanks @Yurii201811)
