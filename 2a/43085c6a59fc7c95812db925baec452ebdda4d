@@ -1,0 +1,9 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "2a43085c6a59fc7c95812db925baec452ebdda4d",
+  "branch": "docs/plan-v0.8",
+  "prompts": {},
+  "integrity": {"v":1,"commit":"2a43085c6a59fc7c95812db925baec452ebdda4d","tree":"d8f7f1e2f1c577ca055218090a1eb5ccfc0927a9","files":{},"digest":"1c16c0384800b9b618721a232177b1ae8900a7bfff668251cbc701bc4fdf9f3e"}
+}
