@@ -87,15 +87,19 @@ Dependencies point down only. Leaf crates never import each other or
 
 ## Current phase
 
-**v0.8 "it steers"** is next. v0.7 "it reaches you" shipped 2026-12-12 as
-v0.7.0: `ListRuns`, `Events.from_seq`, the operator credential, the
-`Resume` RPC, `remote.proto` and `relay.proto`, and the `tether-link` crate,
-with every `policy.answer` from a phone recording the device that signed
-it. The phone app and the hosted relay are in a separate private repo and
-not released; the v0.7 demo recording is the simulator on the loopback
-relay. v0.8 is fork, the steering channel, budget amend and launch specs,
-designed in `docs/REMOTE.md` under "Later". `docs/PLAN.md` has no checklist
-for it yet: write one, in dependency order and one PR per item, before
-starting, and not until the app has used v0.7. Two of its items
-(`steer.note`, `budget.amend`) are new event types: stop and ask. The trace
-envelope stays frozen. v1.0 follows.
+**v0.8 "it steers"** is in progress. v0.7 "it reaches you" shipped
+2026-12-12 as v0.7.0: `ListRuns`, `Events.from_seq`, the operator credential,
+the `Resume` RPC, `remote.proto` and `relay.proto`, and the `tether-link`
+crate, with every `policy.answer` from a phone recording the device that
+signed it. The phone app and the hosted relay are in a separate private repo
+and not released. v0.8 adds `budget.amend` and `steer.note` as events, fork
+as resume at a chosen step, `Steer`, `AmendBudget`, `Fork` and `Launch` on
+the daemon and the phone, and `[[agent]]` launch specs. The designs are in
+`docs/REMOTE.md` under "Later: v0.8" with decisions 25 to 27; the ordered
+checklist with a verifiable "done when" per PR is in `docs/PLAN.md`. Work it
+top to bottom, one PR per item. Two stops are marked there: PR 1
+(`budget.amend`) and PR 2 (`steer.note`) each add an event type, so each
+starts with the proposal in the checklist put to the maintainer and no code
+until it is approved; both update `TRACE_FORMAT.md` in the same PR. Launch
+(PR 5) is the first cut if the phase runs long. The trace envelope stays
+frozen. v1.0 follows.
