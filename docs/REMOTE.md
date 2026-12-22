@@ -1108,7 +1108,9 @@ policy and no path from a phone message to a command line.
 
 ## Later: v0.8 "it steers"
 
-Designs agreed 2026-12-05; no checklist yet.
+Designs agreed 2026-12-05. The build order, one PR per item with a "done
+when" for each, is the v0.8 checklist in [PLAN.md](PLAN.md); decisions 25
+to 27 below settle what the designs left open.
 
 - **Fork(run, step)**: replay to the end of `step`, then live, under a new
   run id; `run.created.data.parent = {run_id, step}` on the child; the
@@ -1158,3 +1160,6 @@ Designs agreed 2026-12-05; no checklist yet.
 | 22 | Relay protocol version | Compatibility is by the first number only, as for `Hello`; a break is a new package. The relay refuses another first number with `UNSUPPORTED_VERSION`, and the message names what it serves; clients check `RelayHelloAck.protocol_version` and on another first number disconnect and say to update. Numbering of the files and of the `remote-proto` tag is in "Versions and tags" | 2026-12-10 |
 | 23 | How a phone proves its device id to the relay | A secret the phone makes itself and sends in `RelayHello.token`; the relay stores its hash in the same write as the phone's first pairing, requires it from then on, and deletes it with the device's last pairing. No new field. Not a token in `Paired` as the link has, because one lost between the commit and its arrival locks the device id out, which the link accepts as a known limit; not a signed challenge, which costs fields, a round trip and a key that works in the background, to keep a hash out of the relay's store | 2026-12-12 |
 | 24 | `RATE_LIMITED` and an unreadable store | `RATE_LIMITED`: the frame is dropped, the connection stays open except after a hello, and a limited `Envelope` ends the session as `PEER_OFFLINE` does. No retry-after field: clients wait 1 s doubling to 60 s. A relay that cannot read its store answers `UNKNOWN` and never `NOT_PAIRED`, and sends no `RelayHelloAck` | 2026-12-12 |
+| 25 | How a steering note is recorded | One event type, `steer.note`, written on posting (`phase = posted`, with the signed fields) and on delivery (`phase = delivered`, the ids the agent took), so replay gives `run.steer()` the same notes at the same request. The daemon's per-run queue is rebuilt from these on resume. Confirmed or changed at the stop before PR 2 | 2026-12-21 |
+| 26 | What a fork is | `tether resume` at a seq the person chooses, under a new run id: the parent's events to that seq by reference (`run.created.data.parent`, with the parent's chain hash at the seq so `verify` can check it), then Tether's plain loop over the model and the sandbox tools, with the workspace rebuilt as `--live-after-divergence` rebuilds it. `pack` of a child includes the parent's prefix. The plain loop is not the agent, so a fork cannot be steered; a `--note` is recorded on the child and shown, not delivered. Re-running the agent's program against the recording, which would change this, is a later design | 2026-12-21 |
+| 27 | Order and the first cut | `budget.amend`, steer, fork, the proto, launch, docs. Launch is the first cut if the phase runs long; the demo does not use it | 2026-12-21 |
