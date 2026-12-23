@@ -7,7 +7,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, test } from "node:test";
 
+import * as grpc from "@grpc/grpc-js";
 import { status } from "@grpc/grpc-js";
+import * as protoLoader from "@grpc/proto-loader";
 
 import * as tether from "../src/index";
 
@@ -353,4 +355,76 @@ test("no daemon and no binary is a clear error", async () => {
   process.env.PATH = "/nonexistent";
   const error = await refused(tether.Run.start(options()));
   assert.match(error.message, /neither tetherd nor tether is on PATH/);
+});
+
+/**
+ * Post a note as the operator does: with the credential the daemon left
+ * beside its socket, which the agent is not given.
+ */
+function post(run: tether.Run, text: string): Promise<{ id: string; outcome: string }> {
+  const dir = path.join(where, "runs");
+  const proto = path.join(__dirname, "..", "..", "proto", "tether.proto");
+  const definition = protoLoader.loadSync(proto, { keepCase: true, enums: String });
+  const loaded = grpc.loadPackageDefinition(definition) as any;
+  const stub = new loaded.tether.v1.Tether(
+    `unix:${path.join(dir, "tetherd.sock")}`,
+    grpc.credentials.createInsecure(),
+    { "grpc.default_authority": "localhost" },
+  );
+  const metadata = new grpc.Metadata();
+  metadata.set(
+    "x-tether-operator",
+    fs.readFileSync(path.join(dir, "operator.token"), "utf8").trim(),
+  );
+  return new Promise((resolve, reject) => {
+    stub.Steer({ run_id: run.id, text }, metadata, (error: unknown, posted: any) => {
+      stub.close();
+      if (error) reject(error);
+      else resolve(posted);
+    });
+  });
+}
+
+test("steer returns the notes posted since the last call, and each once", async () => {
+  const run = await tether.Run.start(options({ steerable: true }));
+  await run.complete({ model: "fake-1", messages: [tether.user("Tidy up.")] });
+  // Asking with nothing posted is fine, and leaves nothing in the trace.
+  assert.deepEqual(await run.steer(), []);
+  const first = await post(run, "skip the migration");
+  const second = await post(run, "use the staging key");
+  assert.equal(first.outcome, "POSTED");
+  assert.deepEqual(await run.steer(), [
+    { id: first.id, text: "skip the migration", by: "operator" },
+    { id: second.id, text: "use the staging key", by: "operator" },
+  ]);
+  assert.deepEqual(await run.steer(), []);
+  await run.finish();
+  run.close();
+
+  const events = trace(run);
+  assert.equal(events[0].data.steerable, true);
+  assert.deepEqual(
+    events.filter((event) => event.type === "steer.note").map((event) => event.data.text),
+    ["skip the migration", "use the staging key"],
+  );
+  assert.deepEqual(
+    events.filter((event) => event.type === "steer.read").map((event) => event.data),
+    [{ ids: [first.id, second.id] }],
+  );
+});
+
+test("a run not started steerable takes no notes", async () => {
+  const run = await tether.Run.start(options());
+  await run.complete({ model: "fake-1", messages: [tether.user("Tidy up.")] });
+  await assert.rejects(post(run, "hello"), { code: status.FAILED_PRECONDITION });
+  const error = await refused(run.steer());
+  assert.equal(error.code, status.FAILED_PRECONDITION);
+  await run.finish();
+  run.close();
+  const events = trace(run);
+  assert.equal("steerable" in events[0].data, false);
+  assert.deepEqual(
+    events.filter((event) => event.data?.server === "tether"),
+    [],
+  );
 });

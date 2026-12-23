@@ -905,3 +905,70 @@ fn an_amend_is_no_step_and_no_tool_call_and_is_listed_on_the_step_it_lands_in() 
         "{lines:?}"
     );
 }
+
+/// The events of a note posted and then read, as the run loop writes them.
+fn note(trace: &mut Trace, step: u64, allowed: bool) {
+    let call = trace.push(
+        step,
+        None,
+        "tool.call",
+        json!({
+            "id": "steer-1", "name": "steer", "server": "tether",
+            "arguments": {"text": "skip the migration"}, "external": false,
+        }),
+    );
+    if allowed {
+        trace.decide(step, call, json!({"outcome": "allow"}));
+        trace.push(
+            step,
+            Some(call),
+            "steer.note",
+            json!({"id": "steer-1", "text": "skip the migration", "by": "link:phone-1", "device": "phone-1"}),
+        );
+    } else {
+        trace.decide(step, call, json!({"outcome": "deny", "reason": "no notes"}));
+    }
+    trace.push(
+        step,
+        Some(call),
+        "tool.result",
+        json!({"id": "steer-1", "content": "x", "is_error": !allowed, "duration_ms": 0}),
+    );
+    if allowed {
+        trace.push(step, None, "steer.read", json!({"ids": ["steer-1"]}));
+    }
+}
+
+#[test]
+fn a_note_is_no_step_and_no_tool_call_and_is_listed_on_the_step_it_lands_in() {
+    let mut trace = Trace::new();
+    trace.allowed_step(1, 0.1);
+    let alone = step_summaries(&trace.events, &no_blobs, None)[0].clone();
+    note(&mut trace, 1, true);
+    note(&mut trace, 1, false);
+    let summaries = step_summaries(&trace.events, &no_blobs, None);
+    assert_eq!(summaries.len(), 1);
+    let step = &summaries[0];
+    // What the step is said to be is what the agent did, as without them.
+    assert_eq!(step.tool_calls, 1);
+    assert_eq!(step.denied, 0);
+    assert_eq!(step.kind(), alone.kind());
+    assert_eq!(step.title, alone.title);
+    assert_eq!(step.detail, alone.detail);
+    assert_eq!(marker_kinds(step), marker_kinds(&alone));
+
+    let detail = step_detail(&trace.events, 1, &no_blobs, None).expect("the step");
+    assert_eq!(detail.tools.len(), 1);
+    let lines: Vec<(&str, &str)> = detail
+        .events
+        .iter()
+        .map(|event| (event.r#type.as_str(), event.summary.as_str()))
+        .collect();
+    for line in [
+        ("tool.call", r#"tether.steer {"text":"skip the migration"}"#),
+        ("steer.note", "by link:phone-1: skip the migration"),
+        ("steer.read", "the agent took steer-1"),
+    ] {
+        assert!(lines.contains(&line), "{line:?} in {lines:?}");
+    }
+}

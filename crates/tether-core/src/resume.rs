@@ -82,6 +82,10 @@ pub struct Prepared {
     checkpoint_every: u64,
     /// The budget amends that still hold, from the trace.
     amends: Vec<(tether_policy::budget::Field, serde_json::Number)>,
+    /// The notes posted and not read, from the trace, and how many
+    /// postings it has. A changed policy does not take a note back.
+    notes: Vec<crate::Steer>,
+    steered: u64,
 }
 
 /// What a resume is started with.
@@ -157,6 +161,8 @@ impl Prepared {
             changed,
             checkpoint_every: recording.checkpoint_every(),
             amends,
+            notes: recording.undelivered_notes(),
+            steered: recording.notes_posted(),
         })
     }
 
@@ -188,6 +194,8 @@ impl Prepared {
             changed,
             checkpoint_every,
             amends,
+            notes,
+            steered,
         } = self;
         let workspace = trace.with_extension(format!("resume-{}.workspace", plan.resumes + 1));
         let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
@@ -232,6 +240,8 @@ impl Prepared {
             budget: plan.budget,
             policy: changed,
             amends,
+            notes,
+            steered,
         };
         let run = Run::resume(config, deps, from).await?;
         Ok(Resumed {

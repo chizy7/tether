@@ -98,14 +98,67 @@ daemon's environment (`ANTHROPIC_API_KEY`, or `OPENAI_BASE_URL` and
 `OPENAI_API_KEY` with `provider="openai_compat"`); a `script=` stands in for
 the model so tests need no key.
 
+### Reading notes
+
+Someone watching a run can post it a note, from a terminal with
+`tether steer <run> "text"` or from a paired phone. Tether never puts a
+note into a model request: that would be Tether deciding what your agent
+is told. The loop asks for its notes and decides where they go.
+
+Say so when the run is created, and ask wherever the loop can act on a
+note. Before each model call is the usual place:
+
+```python
+with tether.Run(policy="tether.toml", steerable=True) as run:
+    messages = [tether.user("Write hello.txt, then show me what is in it.")]
+    while True:
+        for note in run.steer():
+            messages.append(tether.user(f"A note from the person running you: {note.text}"))
+        reply = run.complete(model="claude-opus-5-5", messages=messages)
+        ...
+```
+
+```ts
+const run = await Run.start({ policy: "tether.toml", steerable: true });
+for (;;) {
+  for (const note of await run.steer()) {
+    messages.push(user(`A note from the person running you: ${note.text}`));
+  }
+  const reply = await run.complete({ model: "claude-opus-5-5", messages });
+  // ...
+}
+```
+
+`run.steer()` returns the notes posted since the last call, oldest first,
+each once, and an empty list when there are none, in which case nothing is
+written to the trace. Each note has `text`, `by` (`operator`, or
+`link:<device>` for a phone) and an `id`. A posting goes through policy as
+the call `tether.steer`, so a policy can refuse notes; see
+[the `tether` server](policy-reference.md#the-tether-server). What the
+trace records is in
+[TRACE_FORMAT.md](TRACE_FORMAT.md#steering-notes).
+
+`steerable` is a promise that the loop reads. A run created without it
+refuses notes, so nobody writes to an agent that is not listening. That is
+why a Route 1 run cannot be steered: a program that only knows a base URL
+has no way to ask. The same goes for a run carried on by `tether resume`,
+which is Tether's own plain loop and not your agent.
+
+The three raw-loop examples
+([Rust](https://github.com/chizy7/tether/tree/master/examples/raw-loop),
+[Python](https://github.com/chizy7/tether/tree/master/examples/raw-loop-py),
+[TypeScript](https://github.com/chizy7/tether/tree/master/examples/raw-loop-ts))
+read their notes this way; run one with `--steer "text"` to see a note
+arrive.
+
 The [OpenAI Agents SDK example](https://github.com/chizy7/tether/tree/master/examples/openai-agents-sdk)
 shows the same two call sites inside a framework that exposes them: its
 `Model` interface and function tools, about forty lines.
 
 ## Route 3: Rust, in process
 
-`tether_core::Run` is what the daemon wraps. An agent written in Rust links
-it directly; the [raw-loop example](https://github.com/chizy7/tether/tree/master/examples/raw-loop)
+`tether_core::Run` is what the daemon wraps, `run.take_steers()` for notes
+included. An agent written in Rust links it directly; the [raw-loop example](https://github.com/chizy7/tether/tree/master/examples/raw-loop)
 is the whole pattern in one file.
 
 ## What the agent sees

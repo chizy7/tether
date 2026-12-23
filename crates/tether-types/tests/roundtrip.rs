@@ -233,3 +233,45 @@ fn a_budget_amend_this_build_cannot_read_is_carried_as_an_extension() {
         other => panic!("expected Ext, got {other:?}"),
     }
 }
+
+#[test]
+fn a_steering_note_and_its_reading_are_two_events() {
+    // From the terminal: id, text and who, in this order, and nothing else.
+    let plain = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","parent":7,"hash":"blake3:00","type":"steer.note","data":{"id":"steer-1000-1","text":"skip the migration","by":"operator"}}"#;
+    let ev: Event = serde_json::from_str(plain).expect("deserialize");
+    let EventType::SteerNote {
+        id,
+        text,
+        by,
+        device,
+        signature,
+        signature_alg,
+    } = &ev.body
+    else {
+        panic!("expected steer.note, got {:?}", ev.body)
+    };
+    assert_eq!(
+        (id.as_str(), text.as_str(), by.as_str()),
+        ("steer-1000-1", "skip the migration", "operator")
+    );
+    assert!(device.is_none() && signature.is_none() && signature_alg.is_none());
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), plain);
+
+    // From a paired device: the three signed fields after the rest.
+    let signed = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","parent":7,"hash":"blake3:00","type":"steer.note","data":{"id":"steer-1000-2","text":"use the staging key","by":"link:phone-1","device":"phone-1","signature":"3045ab","signature_alg":"ecdsa_p256_sha256"}}"#;
+    let ev: Event = serde_json::from_str(signed).expect("deserialize");
+    let EventType::SteerNote { device, .. } = &ev.body else {
+        panic!("expected steer.note, got {:?}", ev.body)
+    };
+    assert_eq!(device.as_deref(), Some("phone-1"));
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), signed);
+
+    // The reading names the notes and repeats none of their text.
+    let read = r#"{"v":0,"run":"r","seq":12,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","hash":"blake3:00","type":"steer.read","data":{"ids":["steer-1000-1","steer-1000-2"]}}"#;
+    let ev: Event = serde_json::from_str(read).expect("deserialize");
+    let EventType::SteerRead { ids } = &ev.body else {
+        panic!("expected steer.read, got {:?}", ev.body)
+    };
+    assert_eq!(ids, &["steer-1000-1", "steer-1000-2"]);
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), read);
+}

@@ -50,3 +50,57 @@ async fn wrapped_agent_leaves_a_full_trace() {
         }))
     );
 }
+
+#[tokio::test]
+async fn the_agent_is_handed_a_note_posted_to_it_and_decides_where_it_goes() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("raw_loop_steered");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let trace = raw_loop::demo_steered(&dir, Arc::new(SystemClock), "Keep the greeting short.")
+        .await
+        .expect("demo");
+    verify(&trace).expect("verify");
+    let events: Vec<_> = TraceReader::open(&trace)
+        .expect("open")
+        .map(|event| event.expect("read"))
+        .collect();
+    let EventType::RunCreated(created) = &events[0].body else {
+        panic!("{:?}", events[0])
+    };
+    assert_eq!(created["steerable"], json!(true));
+
+    // Posted, then read, before the first model request.
+    let at = |wanted: fn(&EventType) -> bool| {
+        events
+            .iter()
+            .position(|event| wanted(&event.body))
+            .expect("the event")
+    };
+    let note = at(|body| matches!(body, EventType::SteerNote { .. }));
+    let reading = at(|body| matches!(body, EventType::SteerRead { .. }));
+    let request = at(|body| matches!(body, EventType::ModelRequest(_)));
+    assert!(note < reading && reading < request);
+    let EventType::SteerNote { id, text, by, .. } = &events[note].body else {
+        unreachable!()
+    };
+    assert_eq!(
+        (text.as_str(), by.as_str()),
+        ("Keep the greeting short.", "operator")
+    );
+    assert_eq!(
+        events[reading].body,
+        EventType::SteerRead {
+            ids: vec![id.clone()]
+        }
+    );
+
+    // Tether put the note in no request. The agent did: its first request
+    // has three messages where the run without a note has two.
+    let EventType::ModelRequest(first) = &events[request].body else {
+        unreachable!()
+    };
+    assert_eq!(first.messages.len(), 3);
+    // The one note, read once: the trace of the plain run and four events
+    // for the posting and one for the reading.
+    assert_eq!(events.len(), 26 + 5);
+}

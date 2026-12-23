@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The server of the calls Tether makes on a run for the person operating
-/// it, such as a budget amend. It has no tools an agent can call and is not
+/// it, such as a budget amend or a steering note. It has no tools an agent can call and is not
 /// in a run's tool list: a `tool.call` under it is the record of something
 /// the operator asked for, there so that policy decides on it like any call.
 pub const TETHER_SERVER: &str = "tether";
@@ -12,6 +12,10 @@ pub const TETHER_SERVER: &str = "tether";
 /// The name of a budget amend on [`TETHER_SERVER`]. A rule sees it as
 /// `tether.budget.amend`.
 pub const BUDGET_AMEND: &str = "budget.amend";
+
+/// The name of a steering note's posting on [`TETHER_SERVER`]. A rule sees
+/// it as `tether.steer`.
+pub const STEER: &str = "steer";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {

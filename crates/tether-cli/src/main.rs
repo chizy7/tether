@@ -14,6 +14,7 @@ mod policy_test;
 mod replay;
 mod resume;
 mod run;
+mod steer;
 mod ui;
 
 #[derive(Parser)]
@@ -317,6 +318,29 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BudgetCmd,
     },
+    /// Post a note to the agent of a run that is going.
+    ///
+    /// A note is a channel and never an injection: Tether puts it in no
+    /// model request. The agent gets it when its loop asks for its notes
+    /// (`run.steer()` in the SDKs) and decides what to do with it. So the
+    /// run has to be one whose agent said it reads notes when it created
+    /// the run; a program that only uses the model endpoint
+    /// (`tether run --endpoint`) and a run carried on by `tether resume`
+    /// cannot be steered, and the note is refused with nothing recorded.
+    /// For a run that can be steered, the note goes through the run's
+    /// policy as the call `tether.steer` and is in the trace whether it is
+    /// allowed or refused.
+    /// Exits 0 if it was posted, 1 if policy refused it and 2 if it could
+    /// not be posted at all.
+    Steer {
+        /// The run's id: the name of its trace, without `.jsonl`.
+        run: String,
+        /// What to tell the agent. At most 4096 bytes.
+        text: String,
+        /// Where the run's daemon is: the `--dir` the run was started with.
+        #[arg(long, default_value = ".tether")]
+        dir: PathBuf,
+    },
     /// Print a trace in readable form. Takes the path of a `<run>.jsonl`.
     Inspect { run: String },
     /// Continue a halted or crashed run from its last checkpoint, appending
@@ -545,6 +569,14 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Cmd::Steer { run, text, dir } => match steer::steer(&dir, &run, text).await {
+            Ok(true) => Ok(()),
+            Ok(false) => std::process::exit(1),
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                std::process::exit(2)
+            }
+        },
         Cmd::Resume {
             run,
             policy,
@@ -792,6 +824,27 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
                 line.push_str(&format!(", signed {alg} {signature}"));
             }
             ("budget.amend", line)
+        }
+        EventType::SteerNote {
+            id,
+            text,
+            by,
+            device,
+            signature,
+            signature_alg,
+        } => {
+            let mut line = format!("{id} by {by}: {text:?}");
+            if let Some(device) = device {
+                line.push_str(&format!(", device {device}"));
+            }
+            if let Some(signature) = signature {
+                let alg = signature_alg.as_deref().unwrap_or("unknown algorithm");
+                line.push_str(&format!(", signed {alg} {signature}"));
+            }
+            ("steer.note", line)
+        }
+        EventType::SteerRead { ids } => {
+            ("steer.read", format!("the agent took {}", ids.join(", ")))
         }
         EventType::Checkpoint { step, snapshot } => (
             "checkpoint",

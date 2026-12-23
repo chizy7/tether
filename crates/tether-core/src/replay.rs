@@ -183,6 +183,50 @@ impl Recording {
             .collect()
     }
 
+    /// The notes posted and not yet read, oldest first: every `steer.note`
+    /// whose id no `steer.read` names, across the whole trace. A reading
+    /// in a stretch a resume went back over counts: the agent had the note.
+    pub fn undelivered_notes(&self) -> Vec<crate::Steer> {
+        let read: HashSet<&str> = self
+            .events
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventType::SteerRead { ids } => Some(ids.iter().map(String::as_str)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        self.events
+            .iter()
+            .filter_map(|event| match &event.body {
+                EventType::SteerNote { id, text, by, .. } if !read.contains(id.as_str()) => {
+                    Some(crate::Steer {
+                        id: id.clone(),
+                        text: text.clone(),
+                        by: by.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many notes the trace has postings of, refused ones included.
+    pub fn notes_posted(&self) -> u64 {
+        self.events
+            .iter()
+            .filter(|event| {
+                matches!(&event.body, EventType::ToolCall(call)
+                    if call.server == TETHER_SERVER && call.name == tether_types::STEER)
+            })
+            .count() as u64
+    }
+
+    /// Whether the run was created by an agent that reads its notes.
+    pub fn steerable(&self) -> bool {
+        self.created()["steerable"].as_bool().unwrap_or(false)
+    }
+
     /// The tool list recorded at run start.
     pub fn tools(&self) -> Vec<ToolSpec> {
         let tools = self.created()["tools"].as_array();

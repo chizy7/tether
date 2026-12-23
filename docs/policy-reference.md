@@ -80,11 +80,13 @@ either way.
 ### The `tether` server
 
 What the operator asks of a run that is going is put to the rules as a call
-on a server named `tether`. It has one tool in 0.8, `budget.amend`, with the
+on a server named `tether`. It has two tools in 0.8. `budget.amend` has the
 arguments `{field, to}`: `field` is the `[budget]` key and `to` the new
-limit. No agent can call it and it is in no tool list; it is made by
-`tether budget amend`, or by a paired phone, with the daemon's operator
-credential.
+limit. `steer` has the argument `{text}`: a note posted for the run's agent
+to read, which Tether hands to the agent when it asks and puts in no model
+request. No agent can call either and they are in no tool list; they are
+made by `tether budget amend` and `tether steer`, or by a paired phone,
+with the daemon's operator credential.
 
 ```toml
 [[rule]]
@@ -92,14 +94,25 @@ name = "no-amends"
 match = { tool = "tether.budget.amend" }
 action = "deny"
 reason = "this run keeps its budget"
+
+[[rule]]
+name = "no-notes"
+match = { tool = "tether.steer" }
+action = "deny"
+reason = "nobody talks to this run while it works"
 ```
 
+A rule matches a note by the call's name and not by what the note says:
+`argv0` and `path` are the only arguments rules read, and a note has
+neither. A refused note is recorded with its text, on the `tool.call`.
+
 A rule with no `match`, or with `tool = "*"`, matches these calls like any
-other, so a catch-all `deny` at the end of a file refuses amends too. Where
+other, so a catch-all `deny` at the end of a file refuses amends and notes
+too. Where
 no rule fits, a call on `tether` is allowed and not asked about: it comes
 from the operator credential and never from the agent, so there is nobody
-further to ask. An `ask` rule cannot hold an amend for an answer in 0.8. It
-refuses it, and the decision recorded is a `deny` whose reason starts
+further to ask. An `ask` rule cannot hold an amend or a note for an answer
+in 0.8. It refuses it, and the decision recorded is a `deny` whose reason starts
 `ask_unsupported` and names the rule; write `allow` or `deny`.
 
 A `deny` or an `ask` errs toward matching, and an `allow` toward not

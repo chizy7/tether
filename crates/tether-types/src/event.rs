@@ -138,6 +138,36 @@ pub enum EventType {
         note: Option<String>,
     },
 
+    /// From 0.8: a note posted to the run by the person operating it, for
+    /// the agent to read when it next asks for its notes. Written only for
+    /// a note policy allowed, after the `tool.call` on the `tether` server
+    /// and the `policy.decision` that let it through. Tether puts it in no
+    /// model request: the agent takes it, and `steer.read` records that.
+    #[serde(rename = "steer.note")]
+    SteerNote {
+        /// The note's id, which is the id of its `tool.call`.
+        id: String,
+        /// What the person wrote. At most 4096 bytes.
+        text: String,
+        /// Who posted it: `operator`, or `link:<device>`.
+        by: String,
+        /// On a note a paired device signed: the device's id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// The device's signature over the note, in lowercase hex.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        /// What `signature` was made with: `ecdsa_p256_sha256` or `ed25519`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature_alg: Option<String>,
+    },
+
+    /// From 0.8: the agent took its notes. `ids` are the `steer.note`s it
+    /// was handed, oldest first; a note is handed over once. Never written
+    /// with no ids: an agent that asks and has none leaves no event.
+    #[serde(rename = "steer.read")]
+    SteerRead { ids: Vec<String> },
+
     #[serde(rename = "checkpoint")]
     Checkpoint { step: u64, snapshot: Option<String> },
 

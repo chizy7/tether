@@ -2407,3 +2407,261 @@ fn inspect_shows_who_amended_a_budget_and_what_came_with_the_amend() {
         "{shown}"
     );
 }
+
+// ---------- steering notes ----------
+
+#[cfg(unix)]
+const NO_NOTES: &str = r#"[[rule]]
+name = "no-notes"
+match = { tool = "tether.steer" }
+action = "deny"
+reason = "this run takes no notes"
+"#;
+
+/// What `tether steer` printed and how it exited, run off the runtime's
+/// threads so the daemon in this process can answer it.
+#[cfg(unix)]
+async fn tether_steer(dir: &std::path::Path, run: &str, text: &str) -> (Option<i32>, String) {
+    let args = [
+        "steer".to_owned(),
+        run.to_owned(),
+        text.to_owned(),
+        "--dir".to_owned(),
+        dir.to_string_lossy().into_owned(),
+    ];
+    let out = tokio::task::spawn_blocking(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        tether(&args)
+    })
+    .await
+    .expect("join");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code(), said)
+}
+
+/// Start a daemon in this process serving `dir`, as `tether run` starts
+/// one, and return its socket once it answers.
+#[cfg(unix)]
+async fn daemon_in(dir: &std::path::Path) -> PathBuf {
+    let socket = dir.join("tetherd.sock");
+    tokio::spawn({
+        let socket = socket.clone();
+        async move { tetherd::serve(&socket, std::time::Duration::from_secs(30)).await }
+    });
+    for _ in 0..200 {
+        let ready = dir.join(tetherd::OPERATOR_FILE).exists();
+        if ready && tetherd::connect(&socket).await.is_ok() {
+            return socket;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("no daemon in {}", dir.display());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn steer_posts_a_note_the_agent_reads_and_the_trace_replays_inspects_and_diffs() {
+    use tetherd::proto::{CreateRunRequest, FinishRequest, ModelRequest, RunRef};
+
+    // A short directory: a Unix socket path has a small length limit.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let write = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).expect("write");
+        path.to_string_lossy().into_owned()
+    };
+    let script = write(
+        "script.json",
+        r#"{"replies": [
+            [{"type": "text", "text": "One."}],
+            [{"type": "text", "text": "Two."}],
+            [{"type": "text", "text": "Three."}]
+        ]}"#,
+    );
+    let policy = write(
+        "tether.toml",
+        "[[rule]]\nname = \"all\"\naction = \"allow\"\n",
+    );
+    let socket = daemon_in(dir.path()).await;
+    let mut client = tetherd::connect(&socket).await.expect("connect");
+
+    // The agent, as an SDK makes its calls: it says it reads notes, and
+    // asks for them before every turn.
+    let create = |steerable: bool, policy: &str| CreateRunRequest {
+        policy_path: policy.to_owned(),
+        provider: "fake".into(),
+        script_path: script.clone(),
+        dir: dir.path().join("out").to_string_lossy().into_owned(),
+        steerable,
+        ..CreateRunRequest::default()
+    };
+    let run = client
+        .create_run(create(true, &policy))
+        .await
+        .expect("create")
+        .into_inner();
+    let of = |run: &tetherd::proto::Run| RunRef {
+        run_id: run.run_id.clone(),
+    };
+    let mut got = Vec::new();
+    for turn in 0..3 {
+        if turn == 1 {
+            // The person at the terminal, twice, while the run is going.
+            let (code, said) = tether_steer(dir.path(), &run.run_id, "skip the migration").await;
+            assert_eq!(code, Some(0), "{said}");
+            assert!(said.contains(": note steer-"), "{said}");
+            assert!(said.contains(" posted (seq "), "{said}");
+            assert!(said.contains(", rule all)"), "{said}");
+            let (code, said) = tether_steer(dir.path(), &run.run_id, "use the staging key").await;
+            assert_eq!(code, Some(0), "{said}");
+        }
+        let notes = client
+            .take_steers(tetherd::for_run(of(&run), &run.token))
+            .await
+            .expect("take")
+            .into_inner()
+            .notes;
+        got.push(notes.into_iter().map(|n| n.text).collect::<Vec<_>>());
+        let request = ModelRequest {
+            run_id: run.run_id.clone(),
+            model: "fake-1".into(),
+            messages_json: json!([{"role": "user", "content": [
+                {"type": "text", "text": format!("turn {turn}")}
+            ]}])
+            .to_string(),
+            ..ModelRequest::default()
+        };
+        client
+            .complete(tetherd::for_run(request, &run.token))
+            .await
+            .expect("complete");
+    }
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: String::new(),
+    };
+    client
+        .finish(tetherd::for_run(finish, &run.token))
+        .await
+        .expect("finish");
+    assert_eq!(
+        got,
+        [
+            vec![],
+            vec![
+                "skip the migration".to_owned(),
+                "use the staging key".to_owned()
+            ],
+            vec![],
+        ]
+    );
+
+    let original = trace_in(dir.path());
+    assert!(tether(&["verify", &original]).status.success());
+    let events = events_of(&original);
+    let of_type = |events: &[serde_json::Value], wanted: &str| {
+        events
+            .iter()
+            .filter(|event| event["type"] == wanted)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let notes = of_type(&events, "steer.note");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[0]["data"]["text"], "skip the migration");
+    assert_eq!(notes[0]["data"]["by"], "operator");
+    let readings = of_type(&events, "steer.read");
+    assert_eq!(readings.len(), 1);
+    assert_eq!(
+        readings[0]["data"]["ids"],
+        json!([notes[0]["data"]["id"], notes[1]["data"]["id"]])
+    );
+
+    // inspect shows the posting under the name a rule knows it by, the
+    // note with who wrote it, and the reading.
+    let shown = tether(&["inspect", &original]);
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    let id = notes[0]["data"]["id"].as_str().expect("id");
+    for line in [
+        r#"tool.call        tether.steer {"text":"skip the migration"}"#.to_owned(),
+        format!(r#"steer.note       {id} by operator: "skip the migration""#),
+        format!("steer.read       the agent took {id}, "),
+    ] {
+        assert!(shown.contains(&line), "{line}\n{shown}");
+    }
+
+    // It replays event for event: the notes are brought back where the
+    // recording has them and read where the agent read them, and the two
+    // askings that found nothing are not a divergence.
+    let (original, replayed, out) = tether_replay(dir.path(), &[], "");
+    assert_faithful(&original, &replayed, &out);
+
+    // Under a policy that refuses notes the replay records the two
+    // refusals, hands the agent nothing, and still finishes.
+    let strict = write("strict.toml", NO_NOTES);
+    let refused = dir.path().join("refused.jsonl");
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["replay", &original, "--policy", &strict, "--out"])
+        .arg(&refused)
+        .output()
+        .expect("run tether");
+    let said = String::from_utf8_lossy(&out.stdout);
+    let refused = refused.to_string_lossy().into_owned();
+    let events = events_of(&refused);
+    assert!(of_type(&events, "steer.note").is_empty(), "{said}");
+    assert!(of_type(&events, "steer.read").is_empty(), "{said}");
+    assert_eq!(
+        events.last().expect("last")["type"],
+        "run.finished",
+        "{said}"
+    );
+    let diff = tether(&["diff", "--decisions", &original, &refused]);
+    let said = String::from_utf8_lossy(&diff.stdout);
+    assert_eq!(diff.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("tether.steer {\"text\":\"skip the migration\"}\n  a (seq "),
+        "{said}"
+    );
+    assert!(
+        said.contains("deny, rule no-notes: this run takes no notes"),
+        "{said}"
+    );
+
+    // Exit 1 for a note policy refuses, on a run held to that policy.
+    let strict_run = client
+        .create_run(create(true, &strict))
+        .await
+        .expect("create")
+        .into_inner();
+    let (code, said) = tether_steer(dir.path(), &strict_run.run_id, "anything").await;
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains(": the note was refused: this run takes no notes (seq "),
+        "{said}"
+    );
+    // Exit 2 where it could not be posted at all: a run whose agent reads
+    // no notes, as `tether run --endpoint` creates one; a note too long; a
+    // run that is over; and a directory with no daemon.
+    let plain = client
+        .create_run(create(false, &policy))
+        .await
+        .expect("create")
+        .into_inner();
+    let (code, said) = tether_steer(dir.path(), &plain.run_id, "anything").await;
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("cannot be steered"), "{said}");
+    let long = "a".repeat(4097);
+    let (code, said) = tether_steer(dir.path(), &strict_run.run_id, &long).await;
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("4096"), "{said}");
+    let (code, said) = tether_steer(dir.path(), &run.run_id, "too late").await;
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("is not running"), "{said}");
+    let (code, said) = tether_steer(&dir.path().join("nowhere"), "run_x", "anything").await;
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("no daemon is serving"), "{said}");
+}

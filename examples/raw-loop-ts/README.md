@@ -35,6 +35,29 @@ few seconds after the run is over. By default the model is scripted
 (`script.json`), so no API key is needed. The tools are real: `write_file`
 and `exec` run in the process sandbox, in `.tether/<run>.workspace`.
 
+## Steering it
+
+The loop asks for its notes before each model call (`run.steer()`), prints
+each one and passes it to the model as a user message. The run is started
+with `steerable: true`, which is what lets it take notes at all. Post one
+from another terminal while a run is going:
+
+```
+tether steer <run-id> "Keep the greeting short." --dir .tether
+```
+
+The scripted run is over in a moment, so to see a note arrive without
+racing it:
+
+```
+npm start -- --steer "Keep the greeting short."
+```
+
+That posts the note with `tether steer` as soon as the run exists, and the
+agent prints `note from operator: Keep the greeting short.` when it reads
+it. `tether inspect` shows the posting (`tool.call tether.steer`, its
+decision, `steer.note`) and the reading (`steer.read`).
+
 ## With a real model
 
 ```

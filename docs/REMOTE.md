@@ -1071,6 +1071,11 @@ How a step summary is derived:
   `budget.amend` with its field, limits and who made it. One made before
   the first turn has no step to be listed on. The step gets an `AMENDED`
   marker when `Marker.Kind` has one, in `remote.proto` 0.3.
+- A steering note is no step and no tool call either, by the same rule:
+  its `tool.call` on the server `tether` is left out of everything an amend
+  is left out of. The step it landed in lists the call as `tether.steer`,
+  the `steer.note` with who wrote it and what it says, and the `steer.read`
+  with the ids the agent took.
 - `kind`: no tool calls, `REASONING`; sandbox `read_file` or `list_dir`,
   `READ`; `write_file`, `EDIT`; `exec`, `RUN`; an external server's tool,
   `TOOL` unless its name matches `read_*`, `list_*`, `get_*` (read),
@@ -1125,11 +1130,14 @@ to 27 below settle what the designs left open.
   parent's events up to `step` carried by reference. A fork of a
   `model_only` run would re-run the program's own tools live, so forks are
   disabled for `model_only` runs in the first version.
-- **Steering note**: a channel, never injection. `tetherd` holds notes per
-  run; the SDK exposes `run.steer()` which returns and clears them; the
-  agent's loop decides where they go; a `steer.note` event (new type,
-  stop-and-ask) records the posting. `--endpoint` runs cannot be steered
-  and the app greys the control.
+- **Steering note**: a channel, never injection. A note is posted through
+  policy as the call `tether.steer` and recorded as a `steer.note`; the
+  run holds it until its agent asks; the SDK exposes `run.steer()`, which
+  returns the notes not yet handed over and records a `steer.read`; the
+  agent's loop decides where they go. A run takes notes only if its agent
+  created it `steerable`, so `--endpoint` runs and runs carried on after a
+  resume cannot be steered, and the app greys the control. Shipped in the
+  daemon, the SDKs and the CLI; the phone's frame is `remote.proto` 0.3.
 - **Budget amend**: a `budget.amend` event (new type, stop-and-ask) that
   goes through policy as a call named `tether.budget.amend`; the engine
   takes the latest amend as the limit; replay reads amends from the trace.
@@ -1168,6 +1176,6 @@ to 27 below settle what the designs left open.
 | 22 | Relay protocol version | Compatibility is by the first number only, as for `Hello`; a break is a new package. The relay refuses another first number with `UNSUPPORTED_VERSION`, and the message names what it serves; clients check `RelayHelloAck.protocol_version` and on another first number disconnect and say to update. Numbering of the files and of the `remote-proto` tag is in "Versions and tags" | 2026-12-10 |
 | 23 | How a phone proves its device id to the relay | A secret the phone makes itself and sends in `RelayHello.token`; the relay stores its hash in the same write as the phone's first pairing, requires it from then on, and deletes it with the device's last pairing. No new field. Not a token in `Paired` as the link has, because one lost between the commit and its arrival locks the device id out, which the link accepts as a known limit; not a signed challenge, which costs fields, a round trip and a key that works in the background, to keep a hash out of the relay's store | 2026-12-12 |
 | 24 | `RATE_LIMITED` and an unreadable store | `RATE_LIMITED`: the frame is dropped, the connection stays open except after a hello, and a limited `Envelope` ends the session as `PEER_OFFLINE` does. No retry-after field: clients wait 1 s doubling to 60 s. A relay that cannot read its store answers `UNKNOWN` and never `NOT_PAIRED`, and sends no `RelayHelloAck` | 2026-12-12 |
-| 25 | How a steering note is recorded | One event type, `steer.note`, written on posting (`phase = posted`, with the signed fields) and on delivery (`phase = delivered`, the ids the agent took), so replay gives `run.steer()` the same notes at the same request. The daemon's per-run queue is rebuilt from these on resume. Confirmed or changed at the stop before PR 2 | 2026-12-21 |
+| 25 | How a steering note is recorded | Two event types, as every pair in the trace is two: `steer.note` when a note is posted (`id`, `text`, `by` and the signed fields), after the `tool.call` on the server `tether` that put it to policy as `tether.steer`, and `steer.read` when the agent takes its notes (`ids`, oldest first; never written empty). The notes waiting for an agent are every `steer.note` whose id no `steer.read` names, across the whole trace; the run rebuilds them from that on a resume and replay gives `run.steer()` the same notes at the same request. A run takes notes only when its agent created it `steerable` (`run.created.data.steerable`); `TakeSteers` takes the run's token and `Steer` the operator credential | 2026-12-22 |
 | 26 | What a fork is | `tether resume` at a seq the person chooses, under a new run id: the parent's events to that seq by reference (`run.created.data.parent`, with the parent's chain hash at the seq so `verify` can check it), then Tether's plain loop over the model and the sandbox tools, with the workspace rebuilt as `--live-after-divergence` rebuilds it. `pack` of a child includes the parent's prefix. The plain loop is not the agent, so a fork cannot be steered; a `--note` is recorded on the child and shown, not delivered. Re-running the agent's program against the recording, which would change this, is a later design | 2026-12-21 |
 | 27 | Order and the first cut | `budget.amend`, steer, fork, the proto, launch, docs. Launch is the first cut if the phase runs long; the demo does not use it | 2026-12-21 |

@@ -285,6 +285,11 @@ pub(crate) struct Entry {
     asks: Arc<Asks>,
     /// Where a budget amend for the run is posted.
     amends: tether_core::Amends,
+    /// Where a note for the run's agent is posted.
+    steers: tether_core::Steers,
+    /// The run was created by an agent that reads its notes, and that
+    /// agent is still the one making its calls.
+    steerable: bool,
     /// True until the run finishes or halts.
     in_progress: AtomicBool,
     /// When the agent last made a call on this run, or one returned.
@@ -523,6 +528,30 @@ impl Daemon {
     /// Whether a call carries the operator credential.
     fn operator<T>(&self, request: &Request<T>) -> bool {
         carries(request, crate::OPERATOR_TOKEN, &self.inner.operator)
+    }
+
+    /// Refuse a call that is for the operator and nobody else, unless it
+    /// carries the operator credential. One that carries a run's token or
+    /// its answer token instead is told that those cannot do `what`.
+    fn operator_only<T>(&self, request: &Request<T>, rpc: &str, what: &str) -> Result<(), Status> {
+        if self.operator(request) {
+            return Ok(());
+        }
+        let of_a_run = [crate::RUN_TOKEN, crate::ANSWER_TOKEN]
+            .iter()
+            .any(|key| request.metadata().contains_key(*key));
+        let needs = format!(
+            "{rpc} needs the operator credential as `{}` metadata, from `{}` beside the socket",
+            crate::OPERATOR_TOKEN,
+            crate::OPERATOR_FILE
+        );
+        Err(if of_a_run {
+            Status::permission_denied(format!(
+                "{needs}. A run's own token and its answer token cannot {what}"
+            ))
+        } else {
+            Status::unauthenticated(needs)
+        })
     }
 
     /// The run a call is about, if the call carries that run's token or the
@@ -784,6 +813,7 @@ impl Tether for Daemon {
                 req.agent
             },
             model_only: req.model_only,
+            steerable: req.steerable,
             ..RunConfig::new(RunId(run_id.clone()), &trace)
         };
         let run = Run::start(config, deps).await.map_err(run_error)?;
@@ -804,6 +834,8 @@ impl Tether for Daemon {
             token: token.clone(),
             answer_token: answer_token.clone(),
             amends: run.amends(),
+            steers: run.steers(),
+            steerable: req.steerable,
             run: tokio::sync::Mutex::new(Some(run)),
             upstream: model,
             model_only: req.model_only,
@@ -1069,26 +1101,9 @@ impl Tether for Daemon {
         &self,
         request: Request<proto::AmendBudgetRequest>,
     ) -> Result<Response<proto::AmendBudgetResult>, Status> {
-        // For the operator and nobody else. A run's own tokens are what its
-        // agent and its creator hold, and a run does not set its own budget.
-        if !self.operator(&request) {
-            let of_a_run = [crate::RUN_TOKEN, crate::ANSWER_TOKEN]
-                .iter()
-                .any(|key| request.metadata().contains_key(*key));
-            let needs = format!(
-                "AmendBudget needs the operator credential as `{}` metadata, from `{}` beside \
-                 the socket",
-                crate::OPERATOR_TOKEN,
-                crate::OPERATOR_FILE
-            );
-            return Err(if of_a_run {
-                Status::permission_denied(format!(
-                    "{needs}. A run's own token and its answer token cannot change its budget"
-                ))
-            } else {
-                Status::unauthenticated(needs)
-            });
-        }
+        // A run's own tokens are what its agent and its creator hold, and a
+        // run does not set its own budget.
+        self.operator_only(&request, "AmendBudget", "change its budget")?;
         let req = request.into_inner();
         let entry = self.entry(&req.run_id)?;
         let not_going = || {
@@ -1127,7 +1142,7 @@ impl Tether for Daemon {
             amended = &mut told => amended,
             mut held = entry.run.lock() => {
                 if let Some(run) = held.as_mut() {
-                    if let Err(e) = run.apply_amends().await {
+                    if let Err(e) = run.apply_posted().await {
                         self.settle(&entry, run, &e);
                         return Err(run_error(e));
                     }
@@ -1149,6 +1164,114 @@ impl Tether for Daemon {
             rule: amended.rule.unwrap_or_default(),
             reason: amended.reason,
         }))
+    }
+
+    async fn steer(
+        &self,
+        request: Request<proto::SteerRequest>,
+    ) -> Result<Response<proto::SteerResult>, Status> {
+        // A run's agent reads its notes and does not write them.
+        self.operator_only(&request, "Steer", "post it a note")?;
+        let req = request.into_inner();
+        let entry = self.entry(&req.run_id)?;
+        let text = |text: String| Some(text).filter(|text| !text.is_empty());
+        let device = text(req.device);
+        let by = match &device {
+            Some(device) => format!("{LINK}{device}"),
+            None => ANSWERED_BY.to_owned(),
+        };
+        let signature: String = req.signature.iter().map(|b| format!("{b:02x}")).collect();
+        let detail = AnswerDetail {
+            // A signature is a device's, or it is nobody's.
+            signature: text(signature).filter(|_| device.is_some()),
+            signature_alg: text(req.signature_alg).filter(|_| device.is_some()),
+            device,
+            note: None,
+        };
+        let note =
+            tether_core::Note::new(req.text, by, detail).map_err(Status::invalid_argument)?;
+        // All of this is before policy: a note that cannot be delivered is
+        // refused here and leaves nothing in the trace.
+        let not_going = || {
+            Status::failed_precondition(format!(
+                "{} is not running, and a note is for a run that is going",
+                req.run_id
+            ))
+        };
+        if !entry.in_progress.load(Ordering::SeqCst) {
+            return Err(not_going());
+        }
+        if !entry.steerable {
+            return Err(Status::failed_precondition(format!(
+                "{} cannot be steered: no agent of it reads notes. A run is steerable when                  its agent creates it so and asks for its notes through the SDK; a program                  that only uses the model endpoint does not, and neither does a run the                  daemon is carrying on after a resume",
+                req.run_id
+            )));
+        }
+
+        // A call in flight records it at its next event boundary. With none
+        // in flight there is no boundary coming, so it is recorded here, as
+        // soon as the run is free.
+        let mut told = entry.steers.post(note);
+        let posted = tokio::select! {
+            biased;
+            posted = &mut told => posted,
+            mut held = entry.run.lock() => {
+                if let Some(run) = held.as_mut() {
+                    if let Err(e) = run.apply_posted().await {
+                        self.settle(&entry, run, &e);
+                        return Err(run_error(e));
+                    }
+                }
+                drop(held);
+                told.await
+            }
+        };
+        // The run ended before its next boundary: nothing was written.
+        let posted = posted.map_err(|_| not_going())?;
+        let outcome = if posted.allowed {
+            proto::steer_result::Outcome::Posted
+        } else {
+            proto::steer_result::Outcome::Denied
+        };
+        Ok(Response::new(proto::SteerResult {
+            outcome: outcome as i32,
+            id: posted.id,
+            seq: posted.seq,
+            rule: posted.rule.unwrap_or_default(),
+            reason: posted.reason,
+        }))
+    }
+
+    async fn take_steers(
+        &self,
+        request: Request<proto::RunRef>,
+    ) -> Result<Response<proto::SteerNotes>, Status> {
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
+        if !entry.steerable {
+            return Err(Status::failed_precondition(format!(
+                "{} was not created steerable, so it has no notes to take. Create the run                  with `steerable` set",
+                entry.run_id
+            )));
+        }
+        // A call from the agent: the run is not abandoned.
+        let _call = entry.touch();
+        let mut guard = entry.run.lock().await;
+        let run = guard
+            .as_mut()
+            .ok_or_else(|| Status::failed_precondition("the run has finished"))?;
+        let notes = match run.take_steers().await {
+            Ok(notes) => notes,
+            Err(e) => return Err(self.failed(&entry, run, e)),
+        };
+        let notes = notes
+            .into_iter()
+            .map(|note| proto::SteerNote {
+                id: note.id,
+                text: note.text,
+                by: note.by,
+            })
+            .collect();
+        Ok(Response::new(proto::SteerNotes { notes }))
     }
 
     async fn list_runs(
@@ -1324,6 +1447,9 @@ impl Tether for Daemon {
             token: token.clone(),
             answer_token,
             amends: resumed.run.amends(),
+            steers: resumed.run.steers(),
+            // The daemon carries this run on, and its loop reads no notes.
+            steerable: false,
             run: tokio::sync::Mutex::new(Some(resumed.run)),
             upstream,
             model_only,

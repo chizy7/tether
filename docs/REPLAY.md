@@ -104,7 +104,7 @@ who can rewrite the whole file can rewrite the chain.
 ## Decision 2: capture nondeterminism at the boundary
 
 For a replay to be exact, everything the run learned from outside has to be
-in the trace, recorded on the way in. There are five sources:
+in the trace, recorded on the way in. There are six sources:
 
 | Source | Recorded as | Under replay |
 | --- | --- | --- |
@@ -112,6 +112,7 @@ in the trace, recorded on the way in. There are five sources:
 | Tools | `tool.result` | Given back, matched on tool name and arguments. The tool does not run |
 | A human answering an ask | `policy.answer` | Given back, in order |
 | The operator changing a budget | The `tool.call` on the server `tether`, and its `budget.amend` | Made again at the same place by the run itself, and put to policy again |
+| The operator posting a note | The `tool.call` on the server `tether` and its `steer.note`; what the agent was handed, as `steer.read` | The posting is made again at the same place by the run itself, with the recorded id, and put to policy again. The reading is the agent's, so whoever replays asks for the notes where a `steer.read` is recorded |
 | The clock | Timestamps and durations on the events | Restored (see decision 4) |
 
 The agent does not know which it is talking to. In a replay it makes the
@@ -142,6 +143,18 @@ policy like the first time, so `replay --policy` with a rule that refuses
 amends drops it, the old limit stands, and the replay halts where the
 recording carried on. `tether diff --decisions` then names
 `tether.budget.amend` as the decision that changed.
+
+**A note is replayed in two halves, because it has two.** The posting came
+from outside the agent, like an amend, and the run loop brings it back the
+same way, under the id the recording gave it. The reading was the agent's
+own call, so the agent, or `tether replay` standing in for it, makes it
+again: once for each `steer.read` in the recording, at that place. An
+asking that found no notes wrote no event, so a loop that asks on every
+turn replays without a divergence, and a stand-in that asks only where the
+recording has a reading hands over the same notes at the same request.
+Under `replay --policy` with a rule that refuses `tether.steer`, the
+postings are recorded as refused, the readings come back empty and write
+nothing, and `tether diff --decisions` names `tether.steer`.
 
 ## Decision 3: one blob per message
 

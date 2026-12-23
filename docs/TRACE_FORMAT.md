@@ -76,7 +76,7 @@ history is never copied.
 
 | `type` | `data` |
 | --- | --- |
-| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
+| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
 | `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
@@ -91,6 +91,8 @@ history is never copied.
 | `sandbox.exit` | exit code, stdout and stderr refs |
 | `budget.tick` | tokens, usd, wall seconds, tool calls: used and limit (null limit means unlimited); after a priced model call also `price` `{usd, table}`, the cost of that call and the version of the pricing table it came from |
 | `budget.amend` | From 0.8. One budget limit changed while the run was going: `field` (the `[budget]` key: `max_tokens`, `max_usd`, `max_wall_secs` or `max_tool_calls`), `from` (the limit before, null when there was none), `to` (the limit from here on, never null), `by` (`operator`, or `link:<device_id>` for a paired device); each only when the amend had one: `note` (what whoever amended wrote), and for a device `device` (its id), `signature` (lowercase hex) and `signature_alg`, as on `policy.answer`. Its `parent` is the `tool.call` that asked for it |
+| `steer.note` | From 0.8. A note posted to the run for its agent to read: `id` (the id of its `tool.call`, of Tether's making, `steer-<ms>-<n>`), `text` (what the person wrote, at most 4096 bytes of UTF-8, always inline), `by` (`operator`, or `link:<device_id>` for a paired device); and only for a device, `device` (its id), `signature` (lowercase hex) and `signature_alg`, as on `policy.answer`. Its `parent` is the `tool.call` that posted it |
+| `steer.read` | From 0.8. The agent took its notes: `ids`, the `id` of each `steer.note` it was handed in that take, oldest first, never empty. The text is not repeated. No `parent` |
 | `checkpoint` | `step` (the step just completed), `snapshot` (the sandbox backend's snapshot id, null when it cannot snapshot) |
 | `nondeterminism` | clock reads, random seeds, env lookups |
 | `ext.*` | anything; ignored by replay and diff |
@@ -163,7 +165,8 @@ file <path>`.
 A `checkpoint` is the last event of its step: it follows the step's final
 `budget.tick` and the next event is the `model.request` that opens the next
 step, or the `run.state` that halts the run, or from 0.8 the `tool.call` of
-a [budget amend](#budget-amends). The trace up to and including
+a [budget amend](#budget-amends) or of a [note](#steering-notes). The trace
+up to and including
 it is the checkpoint. The final step of a finished run has none.
 
 `step` is 0 for the events before the first model request. Each
@@ -238,6 +241,66 @@ A reader from before 0.8 carries `budget.amend` as an extension event and
 reads the `tool.call` on the server `tether` as one more tool call. Its
 replay of such a trace stops there, since it has no such tool.
 
+## Steering notes
+
+From 0.8 the person operating a run can post a note to its agent, with
+`tether steer` or the daemon's `Steer`. A note is a channel and never an
+injection: Tether puts it in no `model.request`. The agent asks for its
+notes (`run.steer()` in the SDKs, `TakeSteers` on the daemon), is handed
+the ones it has not had, and does with them what it likes. The trace holds
+both halves: who said what, and what the agent was handed and when.
+
+A run takes notes only if its agent said, when it created the run, that it
+reads them: `run.created.data.steerable` is `true`, next to `model_only`
+and absent like it when false. A note for any other run is refused before
+policy is asked and leaves nothing in the trace: no `tool.call`, no
+decision. That is every run whose agent only uses the model endpoint, and
+every run being carried on after a resume, whose agent is gone.
+
+A posting is put to policy as a call, like an amend, and is in the trace
+whether it was allowed or not. In order, with the `step` the run was on:
+
+1. `tool.call` with `server` `tether`, `name` `steer`, `arguments`
+   `{"text"}` and `external: false`. Its `id` is the note's id. A rule sees
+   it as `tether.steer`.
+2. `policy.decision` about it.
+3. `steer.note`, only when the decision was `allow`.
+4. `tool.result`: on an allow, `note <id> posted by <by>`; on a deny,
+   `is_error: true` and `denied by rule <name>: note by <by>`.
+
+Events 2 to 4 have the `tool.call` as their `parent`. There is no
+`budget.tick`: nothing was spent and no limit moved. The text is in the
+`tool.call` so that a note policy refused is still in the trace; a refused
+note has no `steer.note`. Everything [Budget amends](#budget-amends) says
+of a call on the `tether` server holds here: it is not a tool call of the
+agent's, it does not count toward `max_tool_calls`, it opens no step, a
+rule that says `ask` refuses it with `ask_unsupported`, and it is written
+at an event boundary of the run, in the same places.
+
+A reading is one `steer.read`, written when the agent takes its notes,
+with the `step` the run is on and no `parent`. It passes through no policy:
+the posting did, and handing the agent what was posted to it is no side
+effect. An agent that asks and has no notes leaves no event, so a loop may
+ask on every turn. Each note is handed over once.
+
+The notes waiting for an agent at any point are every `steer.note` whose
+`id` no `steer.read` names, across the whole trace, including a stretch a
+resume went back over. That is the definition: the run rebuilds its notes
+from the trace this way on a resume, and anything that shows pending notes
+counts them this way.
+
+A note's id is made once, from the run's clock and a count, when the
+posting is recorded. A replay takes the id from the recording and makes
+none of its own.
+
+`signature` is recorded as it was given. Through 0.8's first release
+nothing checks it: the link checks a device's signature before it passes a
+note on, from `remote.proto` 0.3.
+
+A reader from before 0.8 carries `steer.note` and `steer.read` as
+extension events and reads the `tool.call` on the server `tether` as one
+more tool call.
+
 ## Runs through the model endpoint
 
 An agent that makes its own model calls can be pointed at the daemon as its
@@ -297,6 +360,12 @@ it is in the stretch the resume abandoned, since an amend was the operator's
 doing and no part of the step that is done again. A resume that changes the
 policy takes all four limits from the new file, and no amend from before its
 marker applies after it.
+
+[Notes](#steering-notes) nobody has read outlive a resume as well, under
+any policy: a note that was allowed stays posted. The resumed run holds
+every `steer.note` no `steer.read` names. Tether's own loop, which carries
+a resumed run on, asks for none, so they stay unread unless something
+drives the run through `tether-core` and takes them.
 
 ## Size limits
 

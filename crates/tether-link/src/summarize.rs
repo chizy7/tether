@@ -138,7 +138,7 @@ fn first_line(text: &str) -> &str {
 }
 
 /// Whether `event` is the `tool.call` of something the operator asked of
-/// the run, a budget amend for one. It is recorded as a call so that policy
+/// the run, a budget amend or a steering note. It is recorded as a call so that policy
 /// decides on it, and it is nothing the agent did.
 fn is_operators(event: &Event) -> bool {
     matches!(&event.body, EventType::ToolCall(call) if call.server == TETHER_SERVER)
@@ -525,6 +525,8 @@ fn type_name(body: &EventType) -> &str {
         EventType::SandboxExit(_) => "sandbox.exit",
         EventType::BudgetTick { .. } => "budget.tick",
         EventType::BudgetAmend { .. } => "budget.amend",
+        EventType::SteerNote { .. } => "steer.note",
+        EventType::SteerRead { .. } => "steer.read",
         EventType::Checkpoint { .. } => "checkpoint",
         EventType::Nondeterminism(_) => "nondeterminism",
         EventType::Ext { r#type, .. } => r#type,
@@ -579,6 +581,8 @@ fn event_line(body: &EventType) -> String {
                 _ => format!("{field} from {from} to {to}, by {by}"),
             }
         }
+        EventType::SteerNote { text, by, .. } => format!("by {by}: {text}"),
+        EventType::SteerRead { ids } => format!("the agent took {}", ids.join(", ")),
         EventType::ToolResult(result) => {
             let outcome = if result.is_error { "error" } else { "ok" };
             format!("{outcome}, {} ms", result.duration_ms)

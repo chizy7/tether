@@ -19,6 +19,7 @@ Commands:
   tools    List the tools an agent would see under a policy, by server, without starting a run. Connects every `[[mcp_server]]` the policy names, so a server that cannot be reached shows up here first
   policy   Work with a policy file
   budget   Change the budget of a run that is going
+  steer    Post a note to the agent of a run that is going
   inspect  Print a trace in readable form. Takes the path of a `<run>.jsonl`
   resume   Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
   verify   Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
@@ -270,6 +271,32 @@ Options:
       --note <TEXT>             Why, for whoever reads the trace
       --dir <DIR>               Where the run's daemon is: the `--dir` the run was started with [default: .tether]
   -h, --help                    Print help
+```
+
+## `tether steer`
+
+```text
+Post a note to the agent of a run that is going.
+
+A note is a channel and never an injection: Tether puts it in no model request. The agent gets it when its loop asks for its notes (`run.steer()` in the SDKs) and decides what to do with it. So the run has to be one whose agent said it reads notes when it created the run; a program that only uses the model endpoint (`tether run --endpoint`) and a run carried on by `tether resume` cannot be steered, and the note is refused with nothing recorded. For a run that can be steered, the note goes through the run's policy as the call `tether.steer` and is in the trace whether it is allowed or refused. Exits 0 if it was posted, 1 if policy refused it and 2 if it could not be posted at all.
+
+Usage: tether steer [OPTIONS] <RUN> <TEXT>
+
+Arguments:
+  <RUN>
+          The run's id: the name of its trace, without `.jsonl`
+
+  <TEXT>
+          What to tell the agent. At most 4096 bytes
+
+Options:
+      --dir <DIR>
+          Where the run's daemon is: the `--dir` the run was started with
+          
+          [default: .tether]
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `tether inspect`

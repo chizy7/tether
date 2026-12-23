@@ -254,6 +254,7 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
     let config = RunConfig {
         checkpoint_every: recording.checkpoint_every(),
         model_only: recording.model_only(),
+        steerable: recording.steerable(),
         ..RunConfig::new(RunId(format!("{original}-replay")), &out)
     };
     let deps = RunDeps {
@@ -329,10 +330,18 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
                     Err(e) => stopped = Some(e),
                 }
             }
-            // What the operator asked of the run, a budget amend for one,
+            // What the operator asked of the run, a budget amend or a note,
             // is nothing the agent did. The run brings it back itself, where
             // the recording has it.
             EventType::ToolCall(call) if call.server == tether_types::TETHER_SERVER => {}
+            // The agent asked for its notes here and was handed some. An
+            // asking that found none left no event, so this is every one
+            // there is to make again.
+            EventType::SteerRead { .. } => {
+                if let Err(e) = run.take_steers().await {
+                    stopped = Some(e);
+                }
+            }
             EventType::ToolResult(result) if agent_calls.remove(&result.id) => {
                 let content = match recording.whole(result)?.content {
                     Payload::Inline(content) => content,

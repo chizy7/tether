@@ -17,6 +17,20 @@ cargo run -p tether-cli -- inspect target/raw-loop/<run>.jsonl
 cargo run -p tether-cli -- verify target/raw-loop/<run>.jsonl
 ```
 
+## Steering it
+
+The loop asks for its notes before each model call (`run.take_steers()`),
+prints each one and passes it to the model as a user message. `--steer`
+posts one as the operator of the run would:
+
+```
+cargo run -p tether-core --example raw-loop -- --steer "Keep the greeting short."
+```
+
+The agent prints `note from operator: Keep the greeting short.` when it
+reads it, and the trace has the posting (`tool.call tether.steer`, its
+decision, `steer.note`) and the reading (`steer.read`).
+
 ## With a real model
 
 `--model anthropic` swaps the scripted model for Claude Opus 5.5 through the
