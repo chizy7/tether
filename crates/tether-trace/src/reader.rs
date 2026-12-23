@@ -277,6 +277,7 @@ pub fn blob_refs(body: &EventType) -> Vec<String> {
         | EventType::PolicyAsk { .. }
         | EventType::PolicyAnswer { .. }
         | EventType::BudgetTick { .. }
+        | EventType::BudgetAmend { .. }
         | EventType::Checkpoint { .. } => {}
     }
     refs

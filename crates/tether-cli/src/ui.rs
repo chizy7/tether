@@ -292,7 +292,11 @@ fn overview(run: &Loaded) -> Value {
                 "step": step,
                 "events": events.len(),
                 "model_requests": count(events, |body| matches!(body, EventType::ModelRequest(_))),
-                "tool_calls": count(events, |body| matches!(body, EventType::ToolCall(_))),
+                // The agent's: an operator's amend is recorded as a call
+                // and is not one of them.
+                "tool_calls": count(events, |body| {
+                    matches!(body, EventType::ToolCall(call) if call.server != tether_types::TETHER_SERVER)
+                }),
                 "mark": strongest(events.iter().filter_map(|event| mark(event))),
             })
         })

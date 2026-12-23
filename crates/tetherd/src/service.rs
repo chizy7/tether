@@ -283,6 +283,8 @@ pub(crate) struct Entry {
     trace: PathBuf,
     kill: KillSwitch,
     asks: Arc<Asks>,
+    /// Where a budget amend for the run is posted.
+    amends: tether_core::Amends,
     /// True until the run finishes or halts.
     in_progress: AtomicBool,
     /// When the agent last made a call on this run, or one returned.
@@ -678,9 +680,18 @@ impl Daemon {
                 let script: Value = json("script", &text)?;
                 let replies: Vec<Vec<Block>> = serde_json::from_value(script["replies"].clone())
                     .map_err(|e| invalid("script replies", e))?;
-                Ok(Provider::Scripted(FakeAdapter::new(
-                    replies.into_iter().map(Completion::new),
-                )))
+                // A script may put a flat price on each reply, so a dollar
+                // budget has something to count without a provider.
+                let price = match &script["usd_per_call"] {
+                    Value::Null => 0.0,
+                    price => price
+                        .as_f64()
+                        .filter(|price| price.is_finite() && *price >= 0.0)
+                        .ok_or_else(|| invalid("script usd_per_call", "not a price"))?,
+                };
+                Ok(Provider::Scripted(
+                    FakeAdapter::new(replies.into_iter().map(Completion::new)).priced(price),
+                ))
             }
             other => Err(Status::unimplemented(format!(
                 "no adapter for provider {other:?}"
@@ -792,6 +803,7 @@ impl Tether for Daemon {
             run_id: run_id.clone(),
             token: token.clone(),
             answer_token: answer_token.clone(),
+            amends: run.amends(),
             run: tokio::sync::Mutex::new(Some(run)),
             upstream: model,
             model_only: req.model_only,
@@ -1053,6 +1065,92 @@ impl Tether for Daemon {
         Ok(Response::new(proto::Empty {}))
     }
 
+    async fn amend_budget(
+        &self,
+        request: Request<proto::AmendBudgetRequest>,
+    ) -> Result<Response<proto::AmendBudgetResult>, Status> {
+        // For the operator and nobody else. A run's own tokens are what its
+        // agent and its creator hold, and a run does not set its own budget.
+        if !self.operator(&request) {
+            let of_a_run = [crate::RUN_TOKEN, crate::ANSWER_TOKEN]
+                .iter()
+                .any(|key| request.metadata().contains_key(*key));
+            let needs = format!(
+                "AmendBudget needs the operator credential as `{}` metadata, from `{}` beside \
+                 the socket",
+                crate::OPERATOR_TOKEN,
+                crate::OPERATOR_FILE
+            );
+            return Err(if of_a_run {
+                Status::permission_denied(format!(
+                    "{needs}. A run's own token and its answer token cannot change its budget"
+                ))
+            } else {
+                Status::unauthenticated(needs)
+            });
+        }
+        let req = request.into_inner();
+        let entry = self.entry(&req.run_id)?;
+        let not_going = || {
+            Status::failed_precondition(format!(
+                "{} is not running, and a budget is amended while a run is going. A halted \
+                 run is given other limits with `tether resume --policy`",
+                req.run_id
+            ))
+        };
+        if !entry.in_progress.load(Ordering::SeqCst) {
+            return Err(not_going());
+        }
+        let text = |text: String| Some(text).filter(|text| !text.is_empty());
+        let device = text(req.device);
+        let by = match &device {
+            Some(device) => format!("{LINK}{device}"),
+            None => ANSWERED_BY.to_owned(),
+        };
+        let signature: String = req.signature.iter().map(|b| format!("{b:02x}")).collect();
+        let detail = AnswerDetail {
+            // A signature is a device's, or it is nobody's.
+            signature: text(signature).filter(|_| device.is_some()),
+            signature_alg: text(req.signature_alg).filter(|_| device.is_some()),
+            device,
+            note: text(req.note),
+        };
+        let amend = tether_core::Amend::new(&req.field, req.to, by, detail)
+            .map_err(Status::invalid_argument)?;
+
+        // A call in flight applies it at its next event boundary. With none
+        // in flight there is no boundary coming, so it is applied here, as
+        // soon as the run is free.
+        let mut told = entry.amends.post(amend);
+        let amended = tokio::select! {
+            biased;
+            amended = &mut told => amended,
+            mut held = entry.run.lock() => {
+                if let Some(run) = held.as_mut() {
+                    if let Err(e) = run.apply_amends().await {
+                        self.settle(&entry, run, &e);
+                        return Err(run_error(e));
+                    }
+                }
+                drop(held);
+                told.await
+            }
+        };
+        // The run ended before its next boundary: nothing was written.
+        let amended = amended.map_err(|_| not_going())?;
+        let outcome = if amended.allowed {
+            proto::amend_budget_result::Outcome::Allowed
+        } else {
+            proto::amend_budget_result::Outcome::Denied
+        };
+        Ok(Response::new(proto::AmendBudgetResult {
+            outcome: outcome as i32,
+            seq: amended.seq,
+            rule: amended.rule.unwrap_or_default(),
+            reason: amended.reason,
+        }))
+    }
+
     async fn list_runs(
         &self,
         _request: Request<proto::ListRunsRequest>,
@@ -1225,6 +1323,7 @@ impl Tether for Daemon {
             run_id: run_id.clone(),
             token: token.clone(),
             answer_token,
+            amends: resumed.run.amends(),
             run: tokio::sync::Mutex::new(Some(resumed.run)),
             upstream,
             model_only,

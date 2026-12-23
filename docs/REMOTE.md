@@ -1063,6 +1063,14 @@ How a step summary is derived:
   fall out. Step 0, the run starting, is no turn and has no summary. A
   resumed run is summarized as it finally went: the stretch a resume
   abandoned is left out, so the step done again appears once.
+- A budget amend is no step and no tool call. Its `tool.call` on the server
+  `tether`, its decision and its result are left out of `kind`, `title`,
+  `tool_calls`, `denied`, `detail` and the `ASKED` and `DENIED` markers,
+  and out of `StepDetail.tools`; the step it landed in lists its events in
+  `StepDetail.events`, the call as `tether.budget.amend` and the
+  `budget.amend` with its field, limits and who made it. One made before
+  the first turn has no step to be listed on. The step gets an `AMENDED`
+  marker when `Marker.Kind` has one, in `remote.proto` 0.3.
 - `kind`: no tool calls, `REASONING`; sandbox `read_file` or `list_dir`,
   `READ`; `write_file`, `EDIT`; `exec`, `RUN`; an external server's tool,
   `TOOL` unless its name matches `read_*`, `list_*`, `get_*` (read),

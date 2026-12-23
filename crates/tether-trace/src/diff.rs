@@ -297,7 +297,14 @@ fn compared(events: &[Event]) -> Compared {
             }
             EventType::ToolCall(call) => {
                 let item = Item::ToolCall {
-                    name: call.name.clone(),
+                    // What the operator asked of the run is compared like
+                    // a call, under the name a rule knows it by, so a
+                    // decision about it that changed is named as one.
+                    name: if call.server == tether_types::TETHER_SERVER {
+                        format!("{}.{}", call.server, call.name)
+                    } else {
+                        call.name.clone()
+                    },
                     arguments: call.arguments.clone(),
                 };
                 out.asked.insert(event.seq, item.summary());

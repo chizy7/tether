@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use tetherd::proto::amend_budget_result::Outcome;
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
-    AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest, ModelRequest,
-    ResumeRequest, Run, RunRef, RunState, RunSummary, ToolCall, ToolCallRequest, ToolResult,
+    AmendBudgetRequest, AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest,
+    ModelRequest, ResumeRequest, Run, RunRef, RunState, RunSummary, ToolCall, ToolCallRequest,
+    ToolResult,
 };
 
 use tokio::task::JoinHandle;
@@ -1434,4 +1436,323 @@ async fn resume_with_an_answer_carries_a_run_on_that_halted_on_an_ask_nobody_ans
         .await
         .expect_err("no run");
     assert_eq!(missing.code(), Code::NotFound);
+}
+
+// ---------- budget amends ----------
+
+/// Three replies at a cent each.
+const PRICED_SCRIPT: &str = r#"{
+  "usd_per_call": 0.01,
+  "replies": [
+    [{"type": "text", "text": "One."}],
+    [{"type": "text", "text": "Two."}],
+    [{"type": "text", "text": "Three."}]
+  ]
+}"#;
+
+const ONE_CENT: &str = "[budget]\nmax_usd = 0.01\n";
+
+fn amend(run: &Run, field: &str, to: f64) -> AmendBudgetRequest {
+    AmendBudgetRequest {
+        run_id: run.run_id.clone(),
+        field: field.into(),
+        to,
+        ..AmendBudgetRequest::default()
+    }
+}
+
+fn events_in(trace: &str) -> Vec<Value> {
+    std::fs::read_to_string(trace)
+        .expect("read trace")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("event"))
+        .collect()
+}
+
+/// A daemon with the priced script and `policy`, its operator credential,
+/// and a run that has spent its one cent.
+async fn run_at_its_limit(policy: &str) -> (Served, Client, String, Run) {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    std::fs::write(served.path("script.json"), PRICED_SCRIPT).expect("write script");
+    std::fs::write(served.path("tether.toml"), policy).expect("write policy");
+    let operator = std::fs::read_to_string(operator_file(&served).await).expect("the token");
+    let run = client
+        .create_run(create(&served))
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    client
+        .complete(ask(&run, json!([user("One?")])))
+        .await
+        .expect("the first call is within a cent");
+    (served, client, operator, run)
+}
+
+#[tokio::test]
+async fn the_operator_raises_a_dollar_limit_and_the_run_finishes_past_the_old_one() {
+    let (served, mut client, operator, run) = run_at_its_limit(ONE_CENT).await;
+
+    let request = AmendBudgetRequest {
+        note: "one more pass".into(),
+        ..amend(&run, "max_usd", 1.0)
+    };
+    let amended = client
+        .amend_budget(tetherd::as_operator(request, &operator))
+        .await
+        .expect("amend")
+        .into_inner();
+    assert_eq!(amended.outcome(), Outcome::Allowed);
+    assert_eq!(amended.rule, "");
+    assert_eq!(amended.reason, "");
+
+    // A cent is spent, of a cent: without the amend this call halts the run.
+    for question in ["Two?", "Three?"] {
+        client
+            .complete(ask(&run, json!([user(question)])))
+            .await
+            .expect("past the old limit");
+    }
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: r#""done""#.into(),
+    };
+    client.finish(finish).await.expect("finish");
+
+    let events = events_in(&run.trace_path);
+    let last = events.last().expect("last");
+    assert_eq!(last["type"], "run.finished");
+    assert_eq!(last["data"]["budget"]["usd_used"], 0.03);
+    assert_eq!(last["data"]["budget"]["usd_limit"], 1.0);
+    // The amend is in the trace as the call policy decided on, with the
+    // event under it, and the seq the caller was given is that call's.
+    let at = events
+        .iter()
+        .position(|event| event["type"] == "budget.amend")
+        .expect("a budget.amend");
+    let call = &events[at - 2];
+    assert_eq!(call["type"], "tool.call");
+    assert_eq!(call["seq"], amended.seq);
+    assert_eq!(call["data"]["server"], "tether");
+    assert_eq!(call["data"]["name"], "budget.amend");
+    assert_eq!(
+        call["data"]["arguments"],
+        json!({"field": "max_usd", "to": 1.0})
+    );
+    assert_eq!(events[at - 1]["type"], "policy.decision");
+    assert_eq!(events[at - 1]["data"]["decision"]["outcome"], "allow");
+    assert_eq!(events[at]["parent"], amended.seq);
+    assert_eq!(
+        events[at]["data"],
+        json!({
+            "field": "max_usd", "from": 0.01, "to": 1.0,
+            "by": "operator", "note": "one more pass",
+        })
+    );
+    assert_eq!(events[at + 1]["type"], "tool.result");
+    assert_eq!(events[at + 2]["type"], "budget.tick");
+    assert_eq!(events[at + 2]["data"]["tool_calls_used"], 0);
+    assert_eq!(events[at + 2]["data"]["usd_limit"], 1.0);
+    tether_trace::verify(&run.trace_path).expect("verify");
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn a_run_cannot_amend_its_own_budget_with_any_token_it_was_given() {
+    let (served, mut client, operator, run) = run_at_its_limit(ONE_CENT).await;
+    let before = events_in(&run.trace_path).len();
+
+    // With nothing but the run's answer token.
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+    let refused = bare
+        .amend_budget(tetherd::answering(
+            amend(&run, "max_usd", 1.0),
+            &run.answer_token,
+        ))
+        .await
+        .expect_err("the answer token is not the operator's");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    assert!(
+        refused.message().contains("cannot change its budget"),
+        "{refused}"
+    );
+    // With the run's own token, and with both, as its creator holds them.
+    let refused = bare
+        .amend_budget(tetherd::for_run(amend(&run, "max_usd", 1.0), &run.token))
+        .await
+        .expect_err("the run token is not the operator's");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    let refused = client
+        .amend_budget(amend(&run, "max_usd", 1.0))
+        .await
+        .expect_err("both of the run's tokens are not the operator's");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    // With no credential, and with one that is not the daemon's.
+    let refused = bare
+        .amend_budget(amend(&run, "max_usd", 1.0))
+        .await
+        .expect_err("no credential");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    let refused = bare
+        .amend_budget(tetherd::as_operator(
+            amend(&run, "max_usd", 1.0),
+            &run.answer_token,
+        ))
+        .await
+        .expect_err("the answer token offered as the operator's");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+
+    // None of it reached the trace, and the run halts where it would have.
+    assert_eq!(events_in(&run.trace_path).len(), before);
+    let halted = client
+        .complete(ask(&run, json!([user("Two?")])))
+        .await
+        .expect_err("a cent is spent");
+    assert_eq!(halted.code(), Code::FailedPrecondition);
+    assert!(halted.message().contains("max_usd"), "{halted}");
+
+    // And a halted run is not amended, by the operator either.
+    let late = bare
+        .amend_budget(tetherd::as_operator(amend(&run, "max_usd", 1.0), &operator))
+        .await
+        .expect_err("halted");
+    assert_eq!(late.code(), Code::FailedPrecondition);
+    assert!(late.message().contains("tether resume --policy"), "{late}");
+    assert!(events_in(&run.trace_path)
+        .iter()
+        .all(|event| event["type"] != "budget.amend" && event["data"]["server"] != "tether"));
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn an_amend_policy_refuses_is_an_outcome_and_the_run_halts_at_its_first_limit() {
+    let policy = format!(
+        "{ONE_CENT}\n[[rule]]\nname = \"no-amends\"\nmatch = {{ tool = \"tether.budget.amend\" }}\n\
+         action = \"deny\"\nreason = \"this run keeps its budget\"\n"
+    );
+    let (served, mut client, operator, run) = run_at_its_limit(&policy).await;
+
+    let request = AmendBudgetRequest {
+        device: "phone-1".into(),
+        signature: vec![0xab, 0xcd],
+        signature_alg: "ed25519".into(),
+        ..amend(&run, "max_usd", 40.0)
+    };
+    let amended = client
+        .amend_budget(tetherd::as_operator(request, &operator))
+        .await
+        .expect("a refusal is not an error")
+        .into_inner();
+    assert_eq!(amended.outcome(), Outcome::Denied);
+    assert_eq!(amended.rule, "no-amends");
+    assert_eq!(amended.reason, "this run keeps its budget");
+
+    let halted = client
+        .complete(ask(&run, json!([user("Two?")])))
+        .await
+        .expect_err("a cent is spent");
+    assert!(halted.message().contains("max_usd"), "{halted}");
+
+    let events = events_in(&run.trace_path);
+    assert!(events.iter().all(|event| event["type"] != "budget.amend"));
+    let decision = events
+        .iter()
+        .find(|event| event["type"] == "policy.decision" && event["data"]["subject"] == amended.seq)
+        .expect("the decision about the amend");
+    assert_eq!(decision["data"]["rule"], "no-amends");
+    assert_eq!(decision["data"]["decision"]["outcome"], "deny");
+    let result = events
+        .iter()
+        .find(|event| event["type"] == "tool.result" && event["parent"] == amended.seq)
+        .expect("the result of the amend");
+    assert_eq!(result["data"]["is_error"], true);
+    assert_eq!(
+        result["data"]["content"],
+        "denied by rule no-amends: amend of max_usd to 40.0 by link:phone-1"
+    );
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn an_amend_is_refused_with_a_reason_when_it_names_no_limit_or_no_run() {
+    let (served, mut client, operator, run) = run_at_its_limit(ONE_CENT).await;
+    for (request, wanted) in [
+        (amend(&run, "max_cats", 3.0), "max_tool_calls"),
+        (amend(&run, "max_tool_calls", 1.5), "whole"),
+        (amend(&run, "max_usd", -1.0), "max_usd"),
+        (amend(&run, "max_usd", f64::NAN), "max_usd"),
+    ] {
+        let refused = client
+            .amend_budget(tetherd::as_operator(request.clone(), &operator))
+            .await
+            .expect_err("not an amend");
+        assert_eq!(refused.code(), Code::InvalidArgument, "{request:?}");
+        assert!(refused.message().contains(wanted), "{refused}");
+    }
+    let nobody = AmendBudgetRequest {
+        run_id: "run_nobody".into(),
+        ..amend(&run, "max_usd", 1.0)
+    };
+    let missing = client
+        .amend_budget(tetherd::as_operator(nobody, &operator))
+        .await
+        .expect_err("no run");
+    assert_eq!(missing.code(), Code::NotFound);
+    assert!(events_in(&run.trace_path)
+        .iter()
+        .all(|event| event["data"]["server"] != "tether"));
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn an_amend_reaches_a_run_that_is_waiting_on_an_ask() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    let operator = std::fs::read_to_string(operator_file(&served).await).expect("the token");
+    let (run, subject, pending) = run_at_an_ask(&served, &mut client).await;
+
+    // The call that asked holds the run. The amend does not wait for it.
+    let amended = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.amend_budget(tetherd::as_operator(
+            amend(&run, "max_tool_calls", 9.0),
+            &operator,
+        )),
+    )
+    .await
+    .expect("the amend did not wait for the answer")
+    .expect("amend")
+    .into_inner();
+    assert_eq!(amended.outcome(), Outcome::Allowed);
+    assert!(amended.seq > subject);
+
+    let yes = AskAnswer {
+        run_id: run.run_id.clone(),
+        subject_seq: subject,
+        allow: true,
+        ..AskAnswer::default()
+    };
+    client.answer(yes).await.expect("answer");
+    pending.await.expect("join").expect("the call went through");
+
+    let events = events_in(&run.trace_path);
+    let seq_of = |wanted: &str| {
+        events
+            .iter()
+            .find(|event| event["type"] == wanted)
+            .expect("the event")["seq"]
+            .as_u64()
+            .expect("seq")
+    };
+    assert!(seq_of("policy.ask") < seq_of("budget.amend"));
+    assert!(seq_of("budget.amend") < seq_of("policy.answer"));
+    let amend = events
+        .iter()
+        .find(|event| event["type"] == "budget.amend")
+        .expect("a budget.amend");
+    assert_eq!(
+        amend["data"],
+        json!({"field": "max_tool_calls", "from": null, "to": 9, "by": "operator"})
+    );
+    tether_trace::verify(&run.trace_path).expect("verify");
+    served.daemon.abort();
 }

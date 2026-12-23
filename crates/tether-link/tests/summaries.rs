@@ -816,3 +816,92 @@ fn there_is_no_budget_before_the_first_tick_and_no_rate_before_two_steps() {
     assert_eq!(budget.usd_per_minute_micros, 500_000 * 60 / secs);
     assert_eq!(i64::from(budget.secs_to_usd_cap), secs);
 }
+
+/// The events of a budget amend, as the run loop writes them: the call on
+/// the `tether` server, the decision, the amend when it was allowed, the
+/// result and a tick.
+fn amend(trace: &mut Trace, step: u64, allowed: bool) {
+    let call = trace.push(
+        step,
+        None,
+        "tool.call",
+        json!({
+            "id": "amend-1", "name": "budget.amend", "server": "tether",
+            "arguments": {"field": "max_usd", "to": 5.0}, "external": false,
+        }),
+    );
+    if allowed {
+        trace.decide(step, call, json!({"outcome": "allow"}));
+        trace.push(
+            step,
+            Some(call),
+            "budget.amend",
+            json!({
+                "field": "max_usd", "from": 1.0, "to": 5.0, "by": "link:phone-1",
+                "device": "phone-1", "note": "one more pass",
+            }),
+        );
+    } else {
+        let no = json!({"outcome": "deny", "reason": "this run keeps its budget"});
+        trace.decide(step, call, no);
+    }
+    trace.push(
+        step,
+        Some(call),
+        "tool.result",
+        json!({"id": "amend-1", "content": "x", "is_error": !allowed, "duration_ms": 0}),
+    );
+    trace.tick(step, 0.1);
+}
+
+#[test]
+fn an_amend_is_no_step_and_no_tool_call_and_is_listed_on_the_step_it_lands_in() {
+    // Before any turn, on its own: there is no step to show.
+    let mut trace = Trace::new();
+    amend(&mut trace, 0, true);
+    assert!(step_summaries(&trace.events, &no_blobs, None).is_empty());
+
+    // In a step with one tool call of the agent's.
+    let mut trace = Trace::new();
+    trace.allowed_step(1, 0.1);
+    let alone = step_summaries(&trace.events, &no_blobs, None)[0].clone();
+    amend(&mut trace, 1, true);
+    amend(&mut trace, 1, false);
+    let summaries = step_summaries(&trace.events, &no_blobs, None);
+    assert_eq!(summaries.len(), 1);
+    let step = &summaries[0];
+    // What the step is said to be is what the agent did, as without them:
+    // one tool call, nothing denied, the same kind, title and markers.
+    assert_eq!(step.tool_calls, 1);
+    assert_eq!(step.denied, 0);
+    assert_eq!(step.kind(), alone.kind());
+    assert_eq!(step.title, alone.title);
+    assert_eq!(step.detail, alone.detail);
+    assert_eq!(marker_kinds(step), marker_kinds(&alone));
+    assert!(step.last_seq > alone.last_seq, "the step holds the amends");
+
+    // The step's detail has one tool, the agent's, and the amends among its
+    // events under the name a rule knows them by.
+    let detail = step_detail(&trace.events, 1, &no_blobs, None).expect("the step");
+    assert_eq!(detail.tools.len(), 1);
+    assert_eq!(detail.tools[0].name, "exec");
+    let lines: Vec<(&str, &str)> = detail
+        .events
+        .iter()
+        .map(|event| (event.r#type.as_str(), event.summary.as_str()))
+        .collect();
+    assert!(
+        lines.contains(&(
+            "tool.call",
+            r#"tether.budget.amend {"field":"max_usd","to":5.0}"#
+        )),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&(
+            "budget.amend",
+            "max_usd from 1.0 to 5.0, by link:phone-1: one more pass"
+        )),
+        "{lines:?}"
+    );
+}

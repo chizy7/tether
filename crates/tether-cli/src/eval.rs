@@ -147,9 +147,25 @@ fn check(events: &[&Event], asserted: &Assertions) -> Summary {
     let mut written: BTreeMap<String, String> = BTreeMap::new();
     let mut failed_calls: BTreeSet<String> = BTreeSet::new();
 
+    // What the operator asked of the run, a budget amend for one, is
+    // recorded as a call and is nothing the agent did: it is no tool the
+    // agent called, and a refusal of it is no refusal of the agent.
+    let operators: BTreeSet<u64> = events
+        .iter()
+        .filter(|event| {
+            matches!(&event.body, EventType::ToolCall(call) if call.server == tether_types::TETHER_SERVER)
+        })
+        .map(|event| event.seq)
+        .collect();
     for event in events {
         summary.steps = summary.steps.max(event.step);
+        if operators.contains(&event.seq) {
+            continue;
+        }
         match &event.body {
+            EventType::PolicyDecision { subject, .. } if operators.contains(subject) => {}
+            EventType::ToolResult(_)
+                if event.parent.is_some_and(|seq| operators.contains(&seq)) => {}
             EventType::RunStateChanged {
                 state: now, reason, ..
             } => state = Some((*now, reason)),
@@ -552,4 +568,79 @@ pub async fn eval(options: Options) -> anyhow::Result<bool> {
         writeln!(stdout, "new traces: {}", out.display())?;
     }
     Ok(failed.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    fn event(seq: u64, parent: Option<u64>, kind: &str, data: Value) -> Event {
+        let mut event = json!({
+            "v": 0, "run": "run_test", "seq": seq, "ts": "2026-12-01T10:00:00Z", "step": 1,
+            "agent": "main", "hash": "blake3:00", "type": kind, "data": data,
+        });
+        if let Some(parent) = parent {
+            event["parent"] = json!(parent);
+        }
+        serde_json::from_value(event).expect("an event")
+    }
+
+    #[test]
+    fn a_budget_amend_is_no_tool_the_agent_called_and_its_refusal_no_deny_of_the_agent() {
+        let budget = json!({
+            "tokens_used": 0, "tokens_limit": null, "usd_used": 0.0, "usd_limit": null,
+            "wall_secs_used": 0, "wall_secs_limit": null,
+            "tool_calls_used": 0, "tool_calls_limit": null,
+        });
+        let events = [
+            event(
+                0,
+                None,
+                "tool.call",
+                json!({
+                    "id": "amend-1", "name": "budget.amend", "server": "tether",
+                    "arguments": {"field": "max_usd", "to": 5.0}, "external": false,
+                }),
+            ),
+            event(
+                1,
+                Some(0),
+                "policy.decision",
+                json!({
+                    "subject": 0, "rule": "no-amends", "budget": budget,
+                    "decision": {"outcome": "deny", "reason": "this run keeps its budget"},
+                }),
+            ),
+            event(
+                2,
+                Some(0),
+                "tool.result",
+                json!({"id": "amend-1", "content": "x", "is_error": true, "duration_ms": 0}),
+            ),
+            event(
+                3,
+                None,
+                "run.state",
+                json!({"state": "finished", "reason": "agent done"}),
+            ),
+        ];
+        let events: Vec<&Event> = events.iter().collect();
+
+        let fine = Assertions {
+            no_deny: Some(true),
+            tool_not_called: Some(vec!["budget.amend".into(), "tether.budget.amend".into()]),
+            ..Assertions::default()
+        };
+        assert_eq!(check(&events, &fine).failures, []);
+
+        let wanted = Assertions {
+            tool_called: Some(vec!["tether.budget.amend".into()]),
+            ..Assertions::default()
+        };
+        let failures = check(&events, &wanted).failures;
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].check, "tool_called");
+    }
 }

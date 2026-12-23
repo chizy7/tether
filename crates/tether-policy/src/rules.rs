@@ -1,13 +1,15 @@
 //! The rule engine: the `[[rule]]` tables of a `tether.toml` as a [`Policy`].
 //!
 //! Rules are tried top to bottom and the first match decides. A call no rule
-//! matches is an `ask` with no rule name.
+//! matches is an `ask` with no rule name. The one exception is a call on the
+//! `tether` server, such as `tether.budget.amend`: it comes from the person
+//! operating the run and never from the agent, so with no rule it is allowed.
 //!
 //! The engine matches on what the call says, not on what it will do: a rule
 //! on `argv0 = "rm"` does not see `sh -c "rm -rf ."`. Deny by default and
 //! allow narrowly if that matters; the sandbox is what enforces.
 
-use tether_types::{Decision, ToolCall};
+use tether_types::{Decision, ToolCall, TETHER_SERVER};
 
 use crate::config::{Action, PolicyConfig, Rule};
 use crate::glob::{glob_match, name_match};
@@ -45,6 +47,11 @@ impl RulePolicy {
 impl Policy for RulePolicy {
     fn decide(&self, call: &ToolCall, _ctx: &RunCtx) -> Verdict {
         let Some(rule) = self.matching(call) else {
+            // The operator's own request, not the agent's: nobody to ask
+            // but the person who made it.
+            if call.server == TETHER_SERVER {
+                return Decision::Allow.into();
+            }
             return Decision::Ask {
                 prompt: describe(call),
             }

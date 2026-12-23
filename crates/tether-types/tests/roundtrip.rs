@@ -172,3 +172,64 @@ fn policy_answer_carries_an_optional_device_signature_and_note() {
     );
     assert_eq!(serde_json::to_string(&ev).expect("serialize"), signed);
 }
+
+#[test]
+fn budget_amend_carries_the_limit_and_who_changed_it() {
+    // From the terminal: the four fields every amend has, in this order,
+    // and a count written whole.
+    let plain = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","parent":7,"hash":"blake3:00","type":"budget.amend","data":{"field":"max_tool_calls","from":null,"to":400,"by":"operator"}}"#;
+    let ev: Event = serde_json::from_str(plain).expect("deserialize");
+    let EventType::BudgetAmend {
+        field,
+        from,
+        to,
+        by,
+        device,
+        signature,
+        signature_alg,
+        note,
+    } = &ev.body
+    else {
+        panic!("expected budget.amend, got {:?}", ev.body)
+    };
+    assert_eq!(
+        (field.as_str(), by.as_str()),
+        ("max_tool_calls", "operator")
+    );
+    assert_eq!(from, &None);
+    assert_eq!(to.as_u64(), Some(400));
+    assert!(device.is_none() && signature.is_none() && signature_alg.is_none() && note.is_none());
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), plain);
+
+    // From a paired device, with a note: dollars keep their decimals.
+    let signed = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","parent":7,"hash":"blake3:00","type":"budget.amend","data":{"field":"max_usd","from":0.01,"to":1.0,"by":"link:phone-1","device":"phone-1","signature":"3045ab","signature_alg":"ecdsa_p256_sha256","note":"one more pass"}}"#;
+    let ev: Event = serde_json::from_str(signed).expect("deserialize");
+    let EventType::BudgetAmend {
+        from, to, device, ..
+    } = &ev.body
+    else {
+        panic!("expected budget.amend, got {:?}", ev.body)
+    };
+    assert_eq!(
+        from.as_ref().and_then(serde_json::Number::as_f64),
+        Some(0.01)
+    );
+    assert_eq!(to.as_f64(), Some(1.0));
+    assert_eq!(device.as_deref(), Some("phone-1"));
+    assert_eq!(serde_json::to_string(&ev).expect("serialize"), signed);
+}
+
+#[test]
+fn a_budget_amend_this_build_cannot_read_is_carried_as_an_extension() {
+    // What a later release might write. It must not stop the trace being
+    // read: the event is kept whole and left out of replay, as `ext.*` is.
+    let later = r#"{"v":0,"run":"r","seq":9,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","hash":"blake3:00","type":"budget.amend","data":{"field":"max_usd","to":null,"by":"operator"}}"#;
+    let ev: Event = serde_json::from_str(later).expect("deserialize");
+    match &ev.body {
+        EventType::Ext { r#type, data } => {
+            assert_eq!(r#type, "budget.amend");
+            assert_eq!(data["by"], "operator");
+        }
+        other => panic!("expected Ext, got {other:?}"),
+    }
+}

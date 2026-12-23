@@ -104,13 +104,14 @@ who can rewrite the whole file can rewrite the chain.
 ## Decision 2: capture nondeterminism at the boundary
 
 For a replay to be exact, everything the run learned from outside has to be
-in the trace, recorded on the way in. There are four sources:
+in the trace, recorded on the way in. There are five sources:
 
 | Source | Recorded as | Under replay |
 | --- | --- | --- |
 | The model | `model.response`, with its price, or the provider's error | Given back, matched on the hashes of the request's messages |
 | Tools | `tool.result` | Given back, matched on tool name and arguments. The tool does not run |
 | A human answering an ask | `policy.answer` | Given back, in order |
+| The operator changing a budget | The `tool.call` on the server `tether`, and its `budget.amend` | Made again at the same place by the run itself, and put to policy again |
 | The clock | Timestamps and durations on the events | Restored (see decision 4) |
 
 The agent does not know which it is talking to. In a replay it makes the
@@ -132,6 +133,15 @@ a looser policy that now allows the call therefore diverges at that point:
 it needs something the recording does not have. Replay under a stricter
 policy does not diverge at all, because refusing a call needs nothing from
 outside. That asymmetry is why the policy example above runs to the end.
+
+**A budget amend is replayed by the run, not by whoever replays it.** An
+amend came from outside the agent, so the agent's stand-in has no call to
+make for it. The run loop finds the recorded amend at the boundary it was
+applied at and applies it again there, with who made it. It goes through
+policy like the first time, so `replay --policy` with a rule that refuses
+amends drops it, the old limit stands, and the replay halts where the
+recording carried on. `tether diff --decisions` then names
+`tether.budget.amend` as the decision that changed.
 
 ## Decision 3: one blob per message
 

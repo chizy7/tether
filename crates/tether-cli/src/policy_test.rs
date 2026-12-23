@@ -163,7 +163,11 @@ pub fn evaluate_with<'a>(
                 agent: event.agent.clone(),
                 budget: recorded.map(|recorded| recorded.2).unwrap_or_default(),
             };
-            let verdict = policy.decide(call, &ctx);
+            let mut verdict = policy.decide(call, &ctx);
+            if call.server == tether_types::TETHER_SERVER {
+                // As the run takes it: nobody is asked about an amend.
+                verdict = verdict.for_operator().0;
+            }
             Decided::new(&verdict.decision, verdict.rule)
         } else {
             continue;

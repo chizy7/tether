@@ -109,6 +109,35 @@ pub enum EventType {
         price: Option<crate::policy::Price>,
     },
 
+    /// From 0.8: a budget limit changed while the run was going, by the
+    /// person operating it. Written only for an amend policy allowed, after
+    /// the `tool.call` on the `tether` server and the `policy.decision` that
+    /// let it through. The limit holds from this event on.
+    #[serde(rename = "budget.amend")]
+    BudgetAmend {
+        /// The limit, by its `tether.toml` key: `max_tokens`, `max_usd`,
+        /// `max_wall_secs` or `max_tool_calls`.
+        field: String,
+        /// The limit before. Null when there was none.
+        from: Option<serde_json::Number>,
+        /// The limit from here on.
+        to: serde_json::Number,
+        /// Who amended it: `operator`, or `link:<device>`.
+        by: String,
+        /// On an amend a paired device signed: the device's id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// The device's signature over the amend, in lowercase hex.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature: Option<String>,
+        /// What `signature` was made with: `ecdsa_p256_sha256` or `ed25519`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signature_alg: Option<String>,
+        /// What the person amending wrote, if anything.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+
     #[serde(rename = "checkpoint")]
     Checkpoint { step: u64, snapshot: Option<String> },
 

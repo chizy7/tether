@@ -80,6 +80,8 @@ pub struct Prepared {
     /// the resume marker.
     changed: Option<String>,
     checkpoint_every: u64,
+    /// The budget amends that still hold, from the trace.
+    amends: Vec<(tether_policy::budget::Field, serde_json::Number)>,
 }
 
 /// What a resume is started with.
@@ -142,11 +144,19 @@ impl Prepared {
                 ));
             }
         }
+        // Under the policy the run was held to, the amends made since it
+        // came in still hold, and the trace is where they are read from. A
+        // changed policy brings its own limits, and they replace all four.
+        let amends = match changed {
+            Some(_) => Vec::new(),
+            None => recording.amends_in_force(),
+        };
         Ok(Self {
             plan,
             policy,
             changed,
             checkpoint_every: recording.checkpoint_every(),
+            amends,
         })
     }
 
@@ -177,6 +187,7 @@ impl Prepared {
             policy,
             changed,
             checkpoint_every,
+            amends,
         } = self;
         let workspace = trace.with_extension(format!("resume-{}.workspace", plan.resumes + 1));
         let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
@@ -220,6 +231,7 @@ impl Prepared {
             step: plan.step,
             budget: plan.budget,
             policy: changed,
+            amends,
         };
         let run = Run::resume(config, deps, from).await?;
         Ok(Resumed {

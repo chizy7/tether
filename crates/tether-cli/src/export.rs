@@ -227,6 +227,21 @@ impl Spans {
                     }
                 }
             }
+            // What the operator asked of the run is a span of its own
+            // kind, under the name a rule knows it by: the agent ran no
+            // tool, so it is no `execute_tool`.
+            EventType::ToolCall(call) if call.server == tether_types::TETHER_SERVER => {
+                let mut span = Span::new(
+                    self.id("seq", event.seq),
+                    self.parent(),
+                    format!("{}.{}", call.server, call.name),
+                    KIND_INTERNAL,
+                    at,
+                );
+                span.set("tether.seq", event.seq);
+                span.set("tether.operator.arguments", call.arguments.to_string());
+                self.calls.insert(event.seq, span);
+            }
             EventType::ToolCall(call) => {
                 let mut span = Span::new(
                     self.id("seq", event.seq),
