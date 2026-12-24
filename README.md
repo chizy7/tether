@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/tether-logo-white.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/tether-logo-black.png">
-    <img alt="Tether" src="assets/tether-logo-black.png" width="180">
+    <img alt="Tether" src="assets/tether-logo-black.png" width="130">
   </picture>
 </p>
 
