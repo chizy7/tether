@@ -1,0 +1,9 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "5cf35370eade5d5538905b2be8ad8db838bf5121",
+  "branch": "steer-note",
+  "prompts": {},
+  "integrity": {"v":1,"commit":"5cf35370eade5d5538905b2be8ad8db838bf5121","tree":"97bbeb4674f0dbb37b4fc0b978fed9a85e0dcc15","files":{},"digest":"9e3962b96fe66c140a3e2a920c7ac642002a705fbcc3cdc6cb88a6b111d14054"}
+}
