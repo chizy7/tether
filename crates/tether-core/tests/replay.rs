@@ -443,7 +443,7 @@ async fn record_amended(dir: &Path) -> PathBuf {
     )
     .expect("amend");
     let told = run.amends().post(amend);
-    run.apply_amends().await.expect("apply");
+    run.apply_posted().await.expect("apply");
     assert!(told.await.expect("the outcome").allowed);
     run.complete(turn(1)).await.expect("second");
     run.complete(turn(2)).await.expect("third, past two cents");
@@ -605,7 +605,7 @@ async fn a_recorded_verdict_about_an_amend_is_never_given_to_a_tool_call_of_the_
     let amend = tether_core::Amend::new("max_usd", 9.0, "operator".into(), Default::default())
         .expect("amend");
     let told = run.amends().post(amend);
-    run.apply_amends().await.expect("apply");
+    run.apply_posted().await.expect("apply");
     assert!(!told.await.expect("the outcome").allowed);
     run.call_tool("call_1", "count", json!({"n": 1}))
         .await
@@ -641,4 +641,219 @@ async fn a_recorded_verdict_about_an_amend_is_never_given_to_a_tool_call_of_the_
     // Past the recording an amend is the operator's, and allowed.
     let later = recorded.decide(&call("tether", "budget.amend"), &ctx);
     assert_eq!(later.decision, Decision::Allow);
+}
+
+// ---------- steering notes ----------
+
+const ALLOW_ALL: &str = r#"
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+
+const NO_NOTES: &str = r#"
+[[rule]]
+name = "no-notes"
+match = { tool = "tether.steer" }
+action = "deny"
+
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+
+/// The agent of these tests: three turns and one tool call, asking for its
+/// notes before every turn, as a loop that polls does. Returns the texts
+/// each asking got.
+async fn polling_agent(
+    run: &mut Run,
+    mut between: impl FnMut(&mut Run, usize),
+) -> Result<Vec<Vec<String>>, RunError> {
+    let mut got = Vec::new();
+    for at in 0..3 {
+        between(run, at);
+        let notes = run.take_steers().await?;
+        got.push(notes.into_iter().map(|note| note.text).collect());
+        run.complete(turn(at)).await?;
+        if at == 0 {
+            run.call_tool("call_1", "count", json!({"n": 1})).await?;
+        }
+    }
+    Ok(got)
+}
+
+/// Record the agent with four notes posted along the way: none before the
+/// first turn, two before the second, one before the third, and one after
+/// the last reading, which nobody reads.
+async fn record_steered(dir: &Path) -> (PathBuf, Vec<Vec<String>>) {
+    let trace = dir.join("recorded.jsonl");
+    let deps = RunDeps {
+        model: Arc::new(model()),
+        tools: Arc::new(Counter::default()),
+        policy: Arc::new(tether_policy::RulePolicy::from_toml(ALLOW_ALL).expect("policy")),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: Arc::new(Ticking(AtomicU64::new(1_700_000_000_000))),
+        replay: None,
+    };
+    let config = RunConfig {
+        steerable: true,
+        ..RunConfig::new(RunId("recorded".into()), &trace)
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    let note = |text: &str, by: &str| {
+        let detail = tether_core::AnswerDetail {
+            device: by.strip_prefix("link:").map(str::to_owned),
+            ..Default::default()
+        };
+        tether_core::Note::new(text.into(), by.into(), detail).expect("note")
+    };
+    // Posted and left: the reading that follows is what records each.
+    let got = polling_agent(&mut run, |run, at| {
+        let steers = run.steers();
+        match at {
+            1 => {
+                drop(steers.post(note("skip the migration", "operator")));
+                drop(steers.post(note("use the staging key", "link:phone-1")));
+            }
+            2 => drop(steers.post(note("and stop after this", "operator"))),
+            _ => {}
+        }
+    })
+    .await
+    .expect("the agent");
+    drop(run.steers().post(note("too late to be read", "operator")));
+    run.apply_posted().await.expect("apply");
+    run.finish(json!("done")).await.expect("finish");
+    (trace, got)
+}
+
+/// The same agent again, against the recording. Nobody posts a note: the
+/// ones in the recording are the run loop's to bring back.
+async fn replay_steered(
+    recorded: &Path,
+    out: &Path,
+    policy: Option<&str>,
+) -> Result<Vec<Vec<String>>, RunError> {
+    let recording = Recording::load(recorded).expect("load");
+    assert!(recording.steerable());
+    let parts = recording
+        .parts(Live {
+            model: None,
+            tools: None,
+            answerer: None,
+        })
+        .expect("parts");
+    let deps = RunDeps {
+        model: parts.model.clone(),
+        tools: parts.tools.clone(),
+        policy: match policy {
+            Some(text) => Arc::new(tether_policy::RulePolicy::from_toml(text).expect("policy")),
+            None => parts.recorded_policy.clone(),
+        },
+        sandbox: None,
+        answerer: parts.answerer.clone(),
+        kill: parts.kill.clone(),
+        clock: Arc::new(SystemClock),
+        replay: Some(parts.timeline.clone()),
+    };
+    let config = RunConfig {
+        steerable: true,
+        ..RunConfig::new(RunId("replayed".into()), out)
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    let got = polling_agent(&mut run, |_, _| {}).await?;
+    run.finish(json!("done")).await?;
+    Ok(got)
+}
+
+#[tokio::test]
+async fn a_replay_hands_the_agent_the_same_notes_at_the_same_request() {
+    let dir = dir("replay_steer");
+    let (recorded, got) = record_steered(&dir).await;
+    assert_eq!(
+        got,
+        [
+            vec![],
+            vec![
+                "skip the migration".to_owned(),
+                "use the staging key".to_owned()
+            ],
+            vec!["and stop after this".to_owned()],
+        ]
+    );
+
+    // From the recorded decisions, and again from the recorded policy.
+    for (name, policy) in [("decisions", None), ("policy", Some(ALLOW_ALL))] {
+        let out = dir.join(format!("replayed-{name}.jsonl"));
+        let again = replay_steered(&recorded, &out, policy)
+            .await
+            .expect("the replay finishes as the recording did");
+        assert_eq!(again, got, "{name}");
+        let (before, after) = (read(&recorded), read(&out));
+        assert!(diff(&before, &after).is_empty(), "{name}");
+        assert_eq!(before.len(), after.len(), "{name}");
+        for (old, new) in before.iter().zip(&after) {
+            let same = Event {
+                run: old.run.clone(),
+                hash: old.hash.clone(),
+                ..new.clone()
+            };
+            // `run.created` holds the policy, which the first replay has none of.
+            if old.seq > 0 {
+                // Ids included: a replay makes none of its own.
+                assert_eq!(*old, same, "{name}");
+            }
+        }
+        // The asking that found nothing left no event, then or now, and
+        // the note posted last was recorded and never read.
+        let kinds = |wanted: &str| {
+            after
+                .iter()
+                .filter(|e| serde_json::to_value(e).expect("json")["type"] == wanted)
+                .count()
+        };
+        assert_eq!((kinds("steer.note"), kinds("steer.read")), (4, 2), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_replay_under_a_policy_that_refuses_notes_hands_the_agent_none() {
+    let dir = dir("replay_steer_refused");
+    let (recorded, _) = record_steered(&dir).await;
+    let out = dir.join("replayed.jsonl");
+    let got = replay_steered(&recorded, &out, Some(NO_NOTES))
+        .await
+        .expect("the run still finishes");
+    assert_eq!(got, [vec![], vec![], Vec::<String>::new()]);
+
+    let after = read(&out);
+    let count = |wanted: &str| {
+        after
+            .iter()
+            .filter(|e| serde_json::to_value(e).expect("json")["type"] == wanted)
+            .count()
+    };
+    assert_eq!((count("steer.note"), count("steer.read")), (0, 0));
+    // All four postings are there, each refused, and the first is where
+    // the two traces part.
+    let refused = after
+        .iter()
+        .filter(|e| {
+            matches!(&e.body, tether_types::EventType::ToolResult(ToolResult {
+                content: Payload::Inline(text), is_error: true, ..
+            }) if text.as_str().is_some_and(|t| t.starts_with("denied by rule no-notes: note by ")))
+        })
+        .count();
+    assert_eq!(refused, 4);
+    let changed = diff(&read(&recorded), &after);
+    let first = changed.decisions().next().expect("a decision changed");
+    let about = |side: &Option<tether_trace::diff::Side>| {
+        let decision = side.as_ref().and_then(|side| side.decision.clone());
+        decision.map(|decision| (decision.outcome, decision.about))
+    };
+    let note = r#"tether.steer {"text":"skip the migration"}"#.to_owned();
+    assert_eq!(about(&first.a), Some(("allow", note.clone())));
+    assert_eq!(about(&first.b), Some(("deny", note)));
 }

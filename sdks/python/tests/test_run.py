@@ -323,3 +323,55 @@ def test_no_daemon_and_no_binary_is_a_clear_error(where, monkeypatch):
     with pytest.raises(tether.TetherError) as error:
         start(where)
     assert "neither tetherd nor tether is on PATH" in str(error.value)
+
+
+def post(where: Path, run: tether.Run, text: str):
+    """Post a note as the operator does: with the credential the daemon
+    left beside its socket, which the agent is not given."""
+    from tether import _run
+
+    token = (where / "runs" / "operator.token").read_text().strip()
+    channel = _run._connect(where / "runs" / "tetherd.sock", start=False)
+    try:
+        request = _run.pb.SteerRequest(run_id=run.id, text=text)
+        stub = _run.pb_grpc.TetherStub(channel)
+        return stub.Steer(request, metadata=(("x-tether-operator", token),))
+    finally:
+        channel.close()
+
+
+def test_steer_returns_the_notes_posted_since_the_last_call_and_each_once(where):
+    with start(where, steerable=True) as run:
+        run.complete(model="fake-1", messages=[tether.user("Tidy up.")])
+        # Asking with nothing posted is fine, and leaves nothing in the trace.
+        assert run.steer() == []
+        first = post(where, run, "skip the migration")
+        second = post(where, run, "use the staging key")
+        notes = run.steer()
+        assert notes == [
+            tether.Note(first.id, "skip the migration", "operator"),
+            tether.Note(second.id, "use the staging key", "operator"),
+        ]
+        assert run.steer() == []
+    events = trace(run)
+    assert events[0]["data"]["steerable"] is True
+    assert [e["data"]["text"] for e in events if e["type"] == "steer.note"] == [
+        "skip the migration",
+        "use the staging key",
+    ]
+    readings = [e["data"] for e in events if e["type"] == "steer.read"]
+    assert readings == [{"ids": [first.id, second.id]}]
+
+
+def test_a_run_not_created_steerable_takes_no_notes(where):
+    with start(where) as run:
+        run.complete(model="fake-1", messages=[tether.user("Tidy up.")])
+        with pytest.raises(grpc.RpcError) as error:
+            post(where, run, "hello")
+        assert error.value.code() == grpc.StatusCode.FAILED_PRECONDITION
+        with pytest.raises(tether.TetherError) as error:
+            run.steer()
+        assert error.value.code == grpc.StatusCode.FAILED_PRECONDITION
+    events = trace(run)
+    assert "steerable" not in events[0]["data"]
+    assert not [e for e in events if e["data"].get("server") == "tether"]

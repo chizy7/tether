@@ -1590,7 +1590,7 @@ fn amend_of(field: &str, to: f64) -> tether_core::Amend {
 /// does when no call is in flight.
 async fn amend_now(run: &mut Run, amend: tether_core::Amend) -> tether_core::Amended {
     let told = run.amends().post(amend);
-    run.apply_amends().await.expect("apply");
+    run.apply_posted().await.expect("apply");
     told.await.expect("the outcome")
 }
 
@@ -1980,7 +1980,7 @@ async fn an_amend_for_a_run_that_is_over_is_not_applied_and_whoever_waits_is_tol
         .await
         .expect_err("halted");
     let late = run.amends().post(amend_of("max_tool_calls", 50.0));
-    run.apply_amends().await.expect("nothing to do");
+    run.apply_posted().await.expect("nothing to do");
     assert!(late.await.is_err(), "an amend was applied to a halted run");
     let before = read(&path).len();
     drop(run);
@@ -2080,4 +2080,379 @@ async fn a_resume_reads_amends_back_from_the_trace_and_a_changed_policy_replaces
     // And they stay gone on the resume after that, under the same policy.
     assert_eq!(limits_after_resume(&path, None).await, (Some(2), None));
     verify(&path).expect("verify");
+}
+
+// ---------- steering notes ----------
+
+fn note_of(text: &str) -> tether_core::Note {
+    tether_core::Note::new(text.into(), "operator".into(), AnswerDetail::default()).expect("note")
+}
+
+/// Post a note and have it recorded between two calls, as whoever holds
+/// the run does when no call is in flight.
+async fn post_now(run: &mut Run, note: tether_core::Note) -> tether_core::Posted {
+    let told = run.steers().post(note);
+    run.apply_posted().await.expect("apply");
+    told.await.expect("the outcome")
+}
+
+/// Each posting in the trace: its `tool.call` and everything that answers it.
+fn postings(path: &Path) -> Vec<Vec<Event>> {
+    let events = read(path);
+    events
+        .iter()
+        .filter(|e| matches!(&e.body, EventType::ToolCall(call) if call.server == "tether" && call.name == "steer"))
+        .map(|call| {
+            events
+                .iter()
+                .filter(|e| e.seq == call.seq || e.parent == Some(call.seq))
+                .cloned()
+                .collect()
+        })
+        .collect()
+}
+
+fn readings(path: &Path) -> Vec<Vec<String>> {
+    read(path)
+        .into_iter()
+        .filter_map(|e| match e.body {
+            EventType::SteerRead { ids } => Some(ids),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn two_notes_are_handed_over_in_one_reading_and_only_once() {
+    let path = trace_path("steer_two_notes");
+    let mut run = start_with(
+        &path,
+        three_priced_calls(),
+        Arc::new(EchoTools::default()),
+        budget("max_tool_calls = 1"),
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    run.complete(request("one")).await.expect("first");
+    // An agent may ask on every turn. With nothing posted it gets nothing.
+    assert!(run.take_steers().await.expect("take").is_empty());
+
+    let first = post_now(&mut run, note_of("skip the migration")).await;
+    let mut signed = note_of("use the staging key");
+    signed.by = "link:phone-1".into();
+    signed.detail = AnswerDetail {
+        device: Some("phone-1".into()),
+        signature: Some("3045ab".into()),
+        signature_alg: Some("ecdsa_p256_sha256".into()),
+        note: None,
+    };
+    let second = post_now(&mut run, signed).await;
+    assert!(first.allowed && second.allowed);
+    assert!(first.reason.is_empty());
+    // Ids come from the run's clock and a count, and are the calls' ids.
+    assert!(
+        first.id.starts_with("steer-") && first.id.ends_with("-1"),
+        "{}",
+        first.id
+    );
+    assert!(second.id.ends_with("-2"), "{}", second.id);
+
+    let taken = run.take_steers().await.expect("take");
+    assert_eq!(
+        taken
+            .iter()
+            .map(|n| (n.id.as_str(), n.text.as_str(), n.by.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (first.id.as_str(), "skip the migration", "operator"),
+            (second.id.as_str(), "use the staging key", "link:phone-1"),
+        ]
+    );
+    // Handed over once.
+    assert!(run.take_steers().await.expect("take").is_empty());
+    run.complete(request("two")).await.expect("second");
+    run.finish(json!("done")).await.expect("finish");
+
+    let posted = postings(&path);
+    assert_eq!(posted.len(), 2);
+    for group in &posted {
+        assert_eq!(
+            group.iter().map(type_of).collect::<Vec<_>>(),
+            ["tool.call", "policy.decision", "steer.note", "tool.result"]
+        );
+        // On the step the run was on, and opening none.
+        assert!(group.iter().all(|e| e.step == 1));
+    }
+    let EventType::ToolCall(call) = &posted[1][0].body else {
+        panic!("{:?}", posted[1][0])
+    };
+    assert_eq!(call.id, second.id);
+    assert_eq!(call.arguments, json!({"text": "use the staging key"}));
+    assert!(!call.external);
+    assert_eq!(posted[1][0].seq, second.seq);
+    assert_eq!(
+        posted[1][2].body,
+        EventType::SteerNote {
+            id: second.id.clone(),
+            text: "use the staging key".into(),
+            by: "link:phone-1".into(),
+            device: Some("phone-1".into()),
+            signature: Some("3045ab".into()),
+            signature_alg: Some("ecdsa_p256_sha256".into()),
+        }
+    );
+    let EventType::ToolResult(result) = &posted[1][3].body else {
+        panic!("{:?}", posted[1][3])
+    };
+    assert!(!result.is_error);
+    assert_eq!(
+        result.content,
+        Payload::Inline(json!(format!("note {} posted by link:phone-1", second.id)))
+    );
+
+    // One reading, of both, and none for the takes that found nothing.
+    assert_eq!(readings(&path), [vec![first.id, second.id]]);
+    // A note is no tool call of the agent's: none was counted.
+    let events = read(&path);
+    let used = events.iter().rev().find_map(|e| match &e.body {
+        EventType::BudgetTick { budget, .. } => Some(budget.tool_calls_used),
+        _ => None,
+    });
+    assert_eq!(used, Some(0));
+    verify(&path).expect("verify");
+}
+
+const NO_NOTES: &str = r#"
+[[rule]]
+name = "no-notes"
+match = { tool = "tether.steer" }
+action = "deny"
+reason = "this run takes no notes"
+
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+
+#[tokio::test]
+async fn a_denied_note_is_recorded_with_its_text_and_the_agent_gets_nothing() {
+    let path = trace_path("steer_denied");
+    let mut run = start_with(
+        &path,
+        three_priced_calls(),
+        Arc::new(EchoTools::default()),
+        Arc::new(RulePolicy::from_toml(NO_NOTES).expect("policy")),
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    run.complete(request("one")).await.expect("first");
+    let mut note = note_of("drop the table");
+    note.by = "link:phone-1".into();
+    let posted = post_now(&mut run, note).await;
+    assert!(!posted.allowed);
+    assert_eq!(posted.rule.as_deref(), Some("no-notes"));
+    assert_eq!(posted.reason, "this run takes no notes");
+    assert!(run.take_steers().await.expect("take").is_empty());
+    run.finish(json!("done")).await.expect("finish");
+
+    let posted = postings(&path);
+    assert_eq!(
+        posted[0].iter().map(type_of).collect::<Vec<_>>(),
+        ["tool.call", "policy.decision", "tool.result"]
+    );
+    // What was refused is still in the trace, on the call.
+    let EventType::ToolCall(call) = &posted[0][0].body else {
+        panic!("{:?}", posted[0][0])
+    };
+    assert_eq!(call.arguments, json!({"text": "drop the table"}));
+    let EventType::PolicyDecision { decision, rule, .. } = &posted[0][1].body else {
+        panic!("{:?}", posted[0][1])
+    };
+    assert!(matches!(decision, Decision::Deny { .. }));
+    assert_eq!(rule.as_deref(), Some("no-notes"));
+    let EventType::ToolResult(result) = &posted[0][2].body else {
+        panic!("{:?}", posted[0][2])
+    };
+    assert!(result.is_error);
+    assert_eq!(
+        result.content,
+        Payload::Inline(json!("denied by rule no-notes: note by link:phone-1"))
+    );
+    assert!(readings(&path).is_empty());
+}
+
+#[tokio::test]
+async fn a_rule_that_asks_about_a_note_refuses_it() {
+    let path = trace_path("steer_ask_unsupported");
+    let policy = r#"
+[[rule]]
+name = "ask-notes"
+match = { server = "tether" }
+action = "ask"
+"#;
+    let mut run = start_with(
+        &path,
+        three_priced_calls(),
+        Arc::new(EchoTools::default()),
+        Arc::new(RulePolicy::from_toml(policy).expect("policy")),
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    let posted = post_now(&mut run, note_of("anything")).await;
+    assert!(!posted.allowed);
+    assert!(
+        posted.reason.starts_with("ask_unsupported: "),
+        "{}",
+        posted.reason
+    );
+    assert_eq!(run.state(), RunState::Running);
+    drop(run);
+    let posted = postings(&path);
+    assert_eq!(
+        posted[0].iter().map(type_of).collect::<Vec<_>>(),
+        ["tool.call", "policy.decision", "tool.result"]
+    );
+    let EventType::ToolResult(result) = &posted[0][2].body else {
+        panic!("{:?}", posted[0][2])
+    };
+    assert_eq!(
+        result.content,
+        Payload::Inline(json!(
+            "denied by rule ask-notes (ask_unsupported): note by operator"
+        ))
+    );
+}
+
+#[test]
+fn a_note_says_something_and_is_at_most_4096_bytes() {
+    let new =
+        |text: String| tether_core::Note::new(text, "operator".into(), AnswerDetail::default());
+    assert!(new(String::new()).is_err());
+    assert!(new("  \n".into()).is_err());
+    assert!(new("a".repeat(4096)).is_ok());
+    let long = new("a".repeat(4097)).expect_err("too long");
+    assert!(long.contains("4096") && long.contains("4097"), "{long}");
+    // Bytes, not characters.
+    assert!(new("é".repeat(2049)).is_err());
+}
+
+#[tokio::test]
+async fn a_note_posted_and_left_is_recorded_by_the_reading_that_follows() {
+    let path = trace_path("steer_posted_and_left");
+    let mut run = start(&path, Arc::new(EchoTools::default()), Arc::new(AllowAll))
+        .await
+        .expect("start");
+    run.complete(request("one")).await.expect("first");
+    // Nobody applies it: the agent's own next call is the boundary.
+    let told = run.steers().post(note_of("look at the logs first"));
+    let taken = run.take_steers().await.expect("take");
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].text, "look at the logs first");
+    assert_eq!(told.await.expect("the outcome").id, taken[0].id);
+
+    run.finish(json!("done")).await.expect("finish");
+    let events = read(&path);
+    let kinds: Vec<_> = events.iter().map(type_of).collect();
+    let note = kinds.iter().position(|k| k == "steer.note").expect("note");
+    let reading = kinds.iter().position(|k| k == "steer.read").expect("read");
+    assert!(note < reading);
+}
+
+async fn resumed(path: &Path) -> Run {
+    use tether_core::resume::{open, Prepared, ResumeWith};
+    let opened = open(path).expect("open");
+    let prepared = Prepared::new(&opened.recording, None).expect("prepare");
+    let with = ResumeWith {
+        model: Arc::new(FakeAdapter::new([Completion::text("carrying on")])),
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+    };
+    prepared.start(path, with).await.expect("resume").run
+}
+
+#[tokio::test]
+async fn a_resume_reads_the_notes_nobody_read_back_from_the_trace() {
+    let path = trace_path("steer_resume");
+    let texts = ["a", "b"].map(Completion::text);
+    let mut run = start_with(
+        &path,
+        Arc::new(FakeAdapter::new(texts)),
+        Arc::new(EchoTools::default()),
+        Arc::new(
+            RulePolicy::from_toml("[[rule]]\nname = \"all\"\naction = \"allow\"\n")
+                .expect("policy"),
+        ),
+        StepClock::new(),
+    )
+    .await
+    .expect("start");
+    run.complete(request("one")).await.expect("first");
+    let read_before = post_now(&mut run, note_of("already read")).await;
+    assert_eq!(run.take_steers().await.expect("take").len(), 1);
+    run.complete(request("two")).await.expect("second");
+    // Posted after the last checkpoint, so in the stretch a resume goes
+    // back over, and never read.
+    let unread = post_now(&mut run, note_of("still waiting")).await;
+    // The run is left as a crash leaves it: nothing in memory survives.
+    run.release().await;
+
+    let mut run = resumed(&path).await;
+    let taken = run.take_steers().await.expect("take");
+    assert_eq!(
+        taken
+            .iter()
+            .map(|n| (n.id.as_str(), n.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(unread.id.as_str(), "still waiting")]
+    );
+    // A note posted now gets an id none before it has.
+    let third = post_now(&mut run, note_of("a third")).await;
+    assert!(third.id.ends_with("-3"), "{}", third.id);
+    assert_ne!(third.id, read_before.id);
+    run.release().await;
+
+    // And on the resume after that, only the one nobody has read.
+    let mut run = resumed(&path).await;
+    let taken = run.take_steers().await.expect("take");
+    assert_eq!(
+        taken.iter().map(|n| n.id.clone()).collect::<Vec<_>>(),
+        [third.id]
+    );
+    assert!(run.take_steers().await.expect("take").is_empty());
+    run.release().await;
+    verify(&path).expect("verify");
+}
+
+#[tokio::test]
+async fn a_steerable_run_says_so_in_run_created_and_no_other_does() {
+    let created = |path: &Path| match &read(path)[0].body {
+        EventType::RunCreated(data) => data.clone(),
+        other => panic!("{other:?}"),
+    };
+    let path = trace_path("steerable_created");
+    let deps = || RunDeps {
+        model: Arc::new(script()),
+        tools: Arc::new(EchoTools::default()),
+        policy: Arc::new(AllowAll),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+        replay: None,
+    };
+    let config = RunConfig {
+        steerable: true,
+        ..RunConfig::new(RunId("run_test".into()), path.clone())
+    };
+    drop(Run::start(config, deps()).await.expect("start"));
+    assert_eq!(created(&path)["steerable"], json!(true));
+
+    let plain = trace_path("steerable_not_created");
+    let config = RunConfig::new(RunId("run_test".into()), plain.clone());
+    drop(Run::start(config, deps()).await.expect("start"));
+    assert!(created(&plain).get("steerable").is_none());
 }

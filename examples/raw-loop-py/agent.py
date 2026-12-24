@@ -5,6 +5,13 @@ model, run the tools it asks for, feed the results back, stop when it asks
 for none. Its two call sites go through a `tether.Run` instead of a provider
 SDK and a tool dispatcher, and that is the whole integration.
 
+It also reads the notes posted to it: before each model call it asks the run
+for them with `run.steer()`, prints each one, and passes it to the model as a
+user message. That last part is this agent's choice. Tether delivers a note
+and puts it nowhere. Post one from another terminal with `tether steer`, or
+pass `--steer TEXT` to have this program post one to itself as the operator
+would, since the scripted run is over in a moment.
+
 By default the model is scripted, so this needs no API key. `--model
 anthropic` swaps in a real model and nothing else changes: the tools are
 real either way and run in the sandbox.
@@ -12,8 +19,10 @@ real either way and run in the sandbox.
     python agent.py
     ANTHROPIC_API_KEY=... python agent.py --model anthropic
     OPENAI_BASE_URL=http://localhost:11434/v1 python agent.py --model openai_compat <model name>
+    python agent.py --steer "Keep the greeting short."
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -28,9 +37,14 @@ TASK = "Write hello.txt, then show me what is in it."
 
 
 def agent(run: tether.Run, model: str, params: dict) -> str:
-    """The agent. Everything Tether-specific is the two `run.` calls."""
+    """The agent. Everything Tether-specific is the three `run.` calls."""
     messages = [tether.system(SYSTEM), tether.user(TASK)]
     while True:
+        # Notes from whoever is operating the run, each handed over once.
+        # Where a note goes is the agent's decision: this one tells the model.
+        for note in run.steer():
+            print(f"note from {note.by}: {note.text}")
+            messages.append(tether.user(f"A note from the person running you: {note.text}"))
         reply = run.complete(model=model, messages=messages, params=params)
         # The reply goes back into the history exactly as it came.
         messages.append(reply.message)
@@ -46,6 +60,11 @@ def agent(run: tether.Run, model: str, params: dict) -> str:
 
 def main() -> int:
     args = sys.argv[1:]
+    note = None
+    if "--steer" in args[:-1]:
+        at = args.index("--steer")
+        note = args[at + 1]
+        del args[at : at + 2]
     if args in ([], ["--model", "fake"]):
         # What the scripted model does: write a file, read it back, report.
         settings = dict(provider="fake", script=HERE / "script.json")
@@ -64,15 +83,27 @@ def main() -> int:
         model, params = args[2], {}
     else:
         print(
-            "usage: agent.py [--model fake|anthropic|openai_compat <model name>]",
+            "usage: agent.py [--model fake|anthropic|openai_compat <model name>] [--steer TEXT]",
             file=sys.stderr,
         )
         return 2
 
     # The file tools and a few read-only commands are allowed; anything else
     # asks, and with nobody answering an ask halts the run.
-    with tether.Run(policy=HERE / "tether.toml", dir=HERE / ".tether", **settings) as run:
-        print(f"trace: {run.trace_path}")
+    # `steerable` says this agent reads its notes; without it they are refused.
+    with tether.Run(
+        policy=HERE / "tether.toml", dir=HERE / ".tether", steerable=True, **settings
+    ) as run:
+        print(f"trace: {run.trace_path}", flush=True)
+        if note is not None:
+            # The operator's part, played here for the demo: `tether steer`
+            # uses the credential the daemon left in its directory, which
+            # the agent's own calls never carry.
+            steer = ["tether", "steer", run.id, note, "--dir", str(HERE / ".tether")]
+            # Spawned, not forked: gRPC's threads complain about a fork.
+            _, status = os.waitpid(os.posix_spawnp("tether", steer, os.environ), 0)
+            if status != 0:
+                print("the note was not posted", file=sys.stderr)
         try:
             answer = agent(run, model, params)
         except tether.Halted as halted:

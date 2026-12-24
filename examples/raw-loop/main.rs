@@ -5,6 +5,12 @@
 //! a [`Run`] instead of a provider SDK and a tool dispatcher, and that is the
 //! whole integration.
 //!
+//! It also reads the notes posted to it: before each model call it asks the
+//! run for them with `run.take_steers()`, prints each one, and passes it to
+//! the model as a user message. That last part is this agent's choice.
+//! Tether delivers a note and puts it nowhere. `--steer TEXT` posts one as
+//! the operator of the run would, to show it arriving.
+//!
 //! By default the model is the scripted `fake` adapter, so this needs no API
 //! key. `--model anthropic` swaps in a real model and nothing else changes:
 //! the tools are real either way and run in the process sandbox.
@@ -12,6 +18,7 @@
 //! ```text
 //! cargo run -p tether-core --example raw-loop
 //! ANTHROPIC_API_KEY=... cargo run -p tether-core --example raw-loop -- --model anthropic
+//! cargo run -p tether-core --example raw-loop -- --steer "Keep the greeting short."
 //! cargo run -p tether-cli -- inspect target/raw-loop/<run>.jsonl
 //! ```
 
@@ -20,7 +27,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use tether_core::{Clock, Run, RunConfig, RunDeps, RunError, SandboxRef, SystemClock, Unattended};
+use tether_core::{
+    AnswerDetail, Clock, Note, Run, RunConfig, RunDeps, RunError, SandboxRef, SystemClock,
+    Unattended,
+};
 use tether_mcp::sandbox_server::SandboxServer;
 use tether_models::anthropic::AnthropicAdapter;
 use tether_models::fake::FakeAdapter;
@@ -41,7 +51,7 @@ struct Model {
     params: Value,
 }
 
-/// The agent. Everything Tether-specific is the two `run.` calls.
+/// The agent. Everything Tether-specific is the three `run.` calls.
 async fn agent(run: &mut Run, model: &Model, task: &str) -> Result<String, RunError> {
     let tools: Vec<ToolDef> = run
         .tools()
@@ -57,6 +67,13 @@ async fn agent(run: &mut Run, model: &Model, task: &str) -> Result<String, RunEr
         Message::text(Role::User, task),
     ];
     loop {
+        // Notes from whoever is operating the run, each handed over once.
+        // Where a note goes is the agent's decision: this one tells the model.
+        for note in run.take_steers().await? {
+            println!("note from {}: {}", note.by, note.text);
+            let told = format!("A note from the person running you: {}", note.text);
+            messages.push(Message::text(Role::User, told));
+        }
         let request = CompletionRequest {
             model: model.name.clone(),
             messages: messages.clone(),
@@ -152,11 +169,13 @@ fn anthropic() -> Result<Model, Box<dyn Error>> {
 }
 
 /// Run the agent under Tether in `dir` and return the path of its trace.
+/// `note` is posted to the run as its operator would post it.
 async fn run_demo(
     dir: &Path,
     clock: Arc<dyn Clock>,
     model: Model,
     policy: Arc<dyn Policy>,
+    note: Option<String>,
 ) -> Result<PathBuf, Box<dyn Error>> {
     let sandbox = Arc::new(ProcessSandbox::new());
     let spec = SandboxSpec {
@@ -167,7 +186,11 @@ async fn run_demo(
 
     let run_id = format!("run_{}", clock.now_ms());
     let trace = dir.join(format!("{run_id}.jsonl"));
-    let config = RunConfig::new(RunId(run_id), trace.clone());
+    let config = RunConfig {
+        // This agent reads its notes.
+        steerable: true,
+        ..RunConfig::new(RunId(run_id), trace.clone())
+    };
     let deps = RunDeps {
         model: model.adapter.clone(),
         tools: Arc::new(SandboxServer::new(sandbox.clone(), handle.clone())),
@@ -180,6 +203,13 @@ async fn run_demo(
     };
 
     let mut run = Run::start(config, deps).await?;
+    if let Some(text) = note {
+        // The operator's part, played here for the demo. In-process the
+        // operator is whoever holds the run's queue; under the daemon it is
+        // `tether steer`, with a credential the agent does not have.
+        let note = Note::new(text, "operator".into(), AnswerDetail::default())?;
+        drop(run.steers().post(note));
+    }
     let outcome = agent(&mut run, &model, TASK).await;
     // A halted run still left a trace worth reading.
     println!("trace written to {}", trace.display());
@@ -191,12 +221,29 @@ async fn run_demo(
 
 /// The scripted run, which needs no key. The end-to-end test calls this.
 pub async fn demo(dir: &Path, clock: Arc<dyn Clock>) -> Result<PathBuf, Box<dyn Error>> {
-    run_demo(dir, clock, scripted(), Arc::new(AllowAll)).await
+    run_demo(dir, clock, scripted(), Arc::new(AllowAll), None).await
+}
+
+/// The scripted run with a note posted to it.
+pub async fn demo_steered(
+    dir: &Path,
+    clock: Arc<dyn Clock>,
+    note: &str,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let policy = Arc::new(AllowAll);
+    run_demo(dir, clock, scripted(), policy, Some(note.to_owned())).await
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut note = None;
+    if let Some(at) = args.iter().position(|arg| arg == "--steer") {
+        if at + 1 < args.len() {
+            note = Some(args.remove(at + 1));
+            args.remove(at);
+        }
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (model, policy): (Model, Arc<dyn Policy>) = match args.as_slice() {
         [] | ["--model", "fake"] => (scripted(), Arc::new(AllowAll)),
@@ -204,10 +251,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             anthropic()?,
             Arc::new(RulePolicy::from_toml(REAL_MODEL_POLICY)?),
         ),
-        _ => return Err("usage: raw-loop [--model fake|anthropic]".into()),
+        _ => return Err("usage: raw-loop [--model fake|anthropic] [--steer TEXT]".into()),
     };
     let dir = Path::new("target/raw-loop");
-    let trace = run_demo(dir, Arc::new(SystemClock), model, policy).await?;
+    let trace = run_demo(dir, Arc::new(SystemClock), model, policy, note).await?;
     println!(
         "read it with: cargo run -p tether-cli -- inspect {}",
         trace.display()

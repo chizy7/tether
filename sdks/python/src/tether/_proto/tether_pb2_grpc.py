@@ -87,6 +87,16 @@ class TetherStub:
                 request_serializer=tether__pb2.AmendBudgetRequest.SerializeToString,
                 response_deserializer=tether__pb2.AmendBudgetResult.FromString,
                 _registered_method=True)
+        self.Steer = channel.unary_unary(
+                '/tether.v1.Tether/Steer',
+                request_serializer=tether__pb2.SteerRequest.SerializeToString,
+                response_deserializer=tether__pb2.SteerResult.FromString,
+                _registered_method=True)
+        self.TakeSteers = channel.unary_unary(
+                '/tether.v1.Tether/TakeSteers',
+                request_serializer=tether__pb2.RunRef.SerializeToString,
+                response_deserializer=tether__pb2.SteerNotes.FromString,
+                _registered_method=True)
 
 
 class TetherServicer:
@@ -174,6 +184,32 @@ class TetherServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Steer(self, request, context):
+        """Post a note for the agent of a run that is going. A note is a channel
+        and never an injection: the daemon puts it in no model request, and the
+        agent gets it when it calls TakeSteers. The posting goes through policy
+        as the call `tether.steer` and is recorded either way, at the run's
+        next event boundary, and the call returns once it is in the trace.
+        Takes the operator credential and nothing else: a run does not write
+        its own notes. Whether the run can be steered at all is checked before
+        policy, so a Steer answered FAILED_PRECONDITION leaves nothing in the
+        trace, no tool.call and no decision.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def TakeSteers(self, request, context):
+        """The agent asks for its notes: every one posted and not handed over
+        before, oldest first, each handed over once. Records one steer.read
+        naming them, and nothing when there are none, so a loop may call this
+        on every turn. Takes the run's token, as Complete does, and nothing
+        else: the operator taking a note would keep it from the agent.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_TetherServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -226,6 +262,16 @@ def add_TetherServicer_to_server(servicer, server):
                     servicer.AmendBudget,
                     request_deserializer=tether__pb2.AmendBudgetRequest.FromString,
                     response_serializer=tether__pb2.AmendBudgetResult.SerializeToString,
+            ),
+            'Steer': grpc.unary_unary_rpc_method_handler(
+                    servicer.Steer,
+                    request_deserializer=tether__pb2.SteerRequest.FromString,
+                    response_serializer=tether__pb2.SteerResult.SerializeToString,
+            ),
+            'TakeSteers': grpc.unary_unary_rpc_method_handler(
+                    servicer.TakeSteers,
+                    request_deserializer=tether__pb2.RunRef.FromString,
+                    response_serializer=tether__pb2.SteerNotes.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -501,6 +547,60 @@ class Tether:
             '/tether.v1.Tether/AmendBudget',
             tether__pb2.AmendBudgetRequest.SerializeToString,
             tether__pb2.AmendBudgetResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Steer(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/Steer',
+            tether__pb2.SteerRequest.SerializeToString,
+            tether__pb2.SteerResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def TakeSteers(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/TakeSteers',
+            tether__pb2.RunRef.SerializeToString,
+            tether__pb2.SteerNotes.FromString,
             options,
             channel_credentials,
             insecure,

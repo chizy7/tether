@@ -35,6 +35,22 @@ service Tether {
   // returns once it is in the trace. Takes the operator credential and
   // nothing else: a run must not be able to raise its own budget.
   rpc AmendBudget(AmendBudgetRequest) returns (AmendBudgetResult);
+  // Post a note for the agent of a run that is going. A note is a channel
+  // and never an injection: the daemon puts it in no model request, and the
+  // agent gets it when it calls TakeSteers. The posting goes through policy
+  // as the call `tether.steer` and is recorded either way, at the run's
+  // next event boundary, and the call returns once it is in the trace.
+  // Takes the operator credential and nothing else: a run does not write
+  // its own notes. Whether the run can be steered at all is checked before
+  // policy, so a Steer answered FAILED_PRECONDITION leaves nothing in the
+  // trace, no tool.call and no decision.
+  rpc Steer(SteerRequest) returns (SteerResult);
+  // The agent asks for its notes: every one posted and not handed over
+  // before, oldest first, each handed over once. Records one steer.read
+  // naming them, and nothing when there are none, so a loop may call this
+  // on every turn. Takes the run's token, as Complete does, and nothing
+  // else: the operator taking a note would keep it from the agent.
+  rpc TakeSteers(RunRef) returns (SteerNotes);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -46,7 +62,7 @@ service Tether {
 // unless its creator gave it both.
 //
 // The operator credential stands in for either on Answer, Halt and Events,
-// for any run, and is what Resume and AmendBudget take. The daemon makes it when it starts and writes it to
+// for any run, and is what Resume, AmendBudget and Steer take. The daemon makes it when it starts and writes it to
 // `operator.token` beside its socket, readable by its owner only; a call
 // carries it under `x-tether-operator`. It is for what watches and answers
 // runs it did not create. It creates nothing and makes no run's calls.
@@ -58,13 +74,18 @@ service Tether {
 // Errors are gRPC statuses:
 //   NOT_FOUND            no such run
 //   UNAUTHENTICATED      the token is missing or is not this run's
-//   PERMISSION_DENIED    AmendBudget with a run's own token or its answer
-//                        token, which may not change that run's budget
-//   INVALID_ARGUMENT     a field that is not valid JSON, an unknown tool name
+//   PERMISSION_DENIED    AmendBudget or Steer with a run's own token or its
+//                        answer token, which may not change that run's
+//                        budget or post it a note
+//   INVALID_ARGUMENT     a field that is not valid JSON, an unknown tool name,
+//                        a note that is empty or over 4096 bytes
 //   FAILED_PRECONDITION  the run is halted or finished, or for Resume is not
 //                        halted or cannot be resumed; the message says why.
-//                        AmendBudget is for a run that is going, and answers
-//                        this for one that is not
+//                        AmendBudget and Steer are for a run that is going,
+//                        and answer this for one that is not. Steer and
+//                        TakeSteers answer it for a run not created
+//                        `steerable`, and Steer for one the daemon is
+//                        carrying on after a Resume, which has no agent
 //   UNIMPLEMENTED        a sandbox or provider this build does not have
 //   INTERNAL             the trace could not be written
 
@@ -90,6 +111,7 @@ message CreateRunRequest {
   string dir = 7;           // where the trace goes; default .tether
   repeated string betas = 8; // provider beta headers a params field needs
   bool model_only = 9;      // the agent runs its own tools and reports none: the run refuses POST /v1/tool_calls and its trace says model_only
+  bool steerable = 10;      // the agent reads its notes with TakeSteers: the run takes Steer and its trace says steerable. Off, as for a program that only uses the model endpoint, Steer is refused
 }
 
 message Run {
@@ -229,6 +251,47 @@ message AmendBudgetResult {
   // Why not, for DENIED. It starts `ask_unsupported` when the rule said
   // ask: nobody can be asked about an amend, so it is refused.
   string reason = 4;
+}
+
+message SteerRequest {
+  string run_id = 1;
+  // What the person wrote. Not empty, and at most 4096 bytes of UTF-8.
+  string text = 2;
+  // The paired device that signed the note, its signature and what the
+  // signature was made with, as on AskAnswer. Recorded in steer.note as
+  // they are given, the signature in hex; the daemon does not check it.
+  // With a device the trace says the note was by `link:<device>`, and
+  // without one by `operator`.
+  string device = 3;
+  bytes signature = 4;
+  string signature_alg = 5;
+}
+
+// How a posting came out. A refusal by policy is an outcome and not an
+// error: it is in the trace, text and all, like the note that was allowed.
+message SteerResult {
+  enum Outcome {
+    OUTCOME_UNKNOWN = 0;
+    POSTED = 1;              // recorded as a steer.note, waiting for the agent
+    DENIED = 2;
+  }
+  Outcome outcome = 1;
+  string id = 2;             // the note's id, which a steer.read names it by
+  uint64 seq = 3;            // of the tool.call that records the posting
+  string rule = 4;           // the rule that decided; empty when none matched
+  // Why not, for DENIED. It starts `ask_unsupported` when the rule said
+  // ask: nobody can be asked about a note, so it is refused.
+  string reason = 5;
+}
+
+message SteerNotes {
+  repeated SteerNote notes = 1;   // oldest first; empty when there are none
+}
+
+message SteerNote {
+  string id = 1;
+  string text = 2;
+  string by = 3;             // operator, or link:<device>
 }
 
 message ListRunsRequest {}

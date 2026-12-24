@@ -7,13 +7,10 @@
 //! `policy.decision` on that call, a `budget.amend` if policy allowed it, a
 //! `tool.result` and a `budget.tick`, and the limit holds from there on.
 
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-
 use tether_policy::budget::Field;
-use tokio::sync::oneshot;
 
 use crate::ask::AnswerDetail;
+use crate::queue::Queue;
 
 /// One limit to change, and who is changing it.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,56 +58,6 @@ pub struct Amended {
     pub reason: String,
 }
 
-type Waiting = (Amend, oneshot::Sender<Amended>);
-
-#[derive(Default)]
-struct Inner {
-    waiting: VecDeque<Waiting>,
-    /// The run is over: nothing more will be applied.
-    closed: bool,
-}
-
 /// The amends waiting for a run. Cheap to clone; every clone is the same
 /// queue. Whoever holds one posts; the run takes them at its boundaries.
-#[derive(Clone, Default)]
-pub struct Amends {
-    inner: Arc<Mutex<Inner>>,
-}
-
-impl Amends {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Hand the run an amend. The receiver gets how it came out once the
-    /// run has recorded it, and an error if the run ended first.
-    pub fn post(&self, amend: Amend) -> oneshot::Receiver<Amended> {
-        let (tx, rx) = oneshot::channel();
-        let mut inner = self.lock();
-        // Dropped at once for a run that is over, which the receiver sees.
-        if !inner.closed {
-            inner.waiting.push_back((amend, tx));
-        }
-        rx
-    }
-
-    pub(crate) fn next(&self) -> Option<Waiting> {
-        self.lock().waiting.pop_front()
-    }
-
-    /// The run is over. Whoever is waiting is told, by their sender going.
-    pub(crate) fn close(&self) {
-        let mut inner = self.lock();
-        inner.closed = true;
-        inner.waiting.clear();
-    }
-}
-
-/// A run's own hold on its queue, which closes it when the run goes.
-pub(crate) struct Held(pub(crate) Amends);
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.0.close();
-    }
-}
+pub type Amends = Queue<Amend, Amended>;

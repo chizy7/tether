@@ -50,6 +50,20 @@ class Tool:
 
 
 @dataclass(frozen=True)
+class Note:
+    """A note for the agent from the person operating its run.
+
+    ``by`` is who posted it: ``operator`` for the terminal, or
+    ``link:<device>`` for a paired phone. What to do with ``text`` is the
+    agent's decision; Tether puts it in no model request.
+    """
+
+    id: str
+    text: str
+    by: str
+
+
+@dataclass(frozen=True)
 class ToolCall:
     """A tool the model asked for."""
 
@@ -280,6 +294,11 @@ class Run:
     which answers with :func:`tether.answer`. Whoever has it can approve
     this run's calls, so an agent that should not approve its own must not
     be given it.
+
+    ``steerable=True`` says this agent reads the notes posted to it, by
+    calling :meth:`steer` in its loop. Only then does the run take notes
+    (``tether steer``, or a paired phone); without it they are refused, so
+    nobody writes to an agent that is not reading.
     """
 
     def __init__(
@@ -292,6 +311,7 @@ class Run:
         workspace: Union[str, os.PathLike, None] = None,
         agent: str = "main",
         betas: Sequence[str] = (),
+        steerable: bool = False,
         socket: Union[str, os.PathLike, None] = None,
     ) -> None:
         # The daemon may have another working directory: send absolute paths.
@@ -315,6 +335,7 @@ class Run:
                     script_path=absolute(script),
                     dir=str(run_dir),
                     betas=list(betas),
+                    steerable=steerable,
                 )
             )
         except grpc.RpcError as error:
@@ -396,6 +417,22 @@ class Run:
             is_error=result.is_error,
             duration_ms=result.duration_ms,
         )
+
+    def steer(self) -> list:
+        """Take the notes posted to this run since the last call.
+
+        Returns a list of :class:`Note`, oldest first, and an empty list
+        when there are none; each note is returned once. Call it wherever
+        the loop can act on a note, before each model call for one, and put
+        the text where the agent wants it: Tether records that the notes
+        were taken and adds them to nothing. The run must have been created
+        with ``steerable=True``.
+        """
+        try:
+            taken = self._stub.TakeSteers(pb.RunRef(run_id=self.id), metadata=self._auth)
+        except grpc.RpcError as error:
+            _raise(error)
+        return [Note(note.id, note.text, note.by) for note in taken.notes]
 
     def finish(self, outcome: Any = None) -> None:
         """Say the agent is done. ``outcome`` is recorded in the trace."""

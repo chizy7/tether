@@ -62,7 +62,8 @@ impl Verdict {
             };
             self.decision = Decision::Deny {
                 reason: format!(
-                    "ask_unsupported: {who}, and a budget amend cannot wait to be asked about"
+                    "ask_unsupported: {who}, and what the operator asks of a run cannot wait to \
+                     be asked about"
                 ),
             };
         }

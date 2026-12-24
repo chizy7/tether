@@ -14,6 +14,7 @@ export type {
   Block,
   CompleteOptions,
   Message,
+  Note,
   Reply,
   RunOptions,
   Tool,

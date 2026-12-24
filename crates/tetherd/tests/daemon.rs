@@ -10,8 +10,8 @@ use tetherd::proto::amend_budget_result::Outcome;
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
     AmendBudgetRequest, AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest,
-    ModelRequest, ResumeRequest, Run, RunRef, RunState, RunSummary, ToolCall, ToolCallRequest,
-    ToolResult,
+    ModelRequest, ResumeRequest, Run, RunRef, RunState, RunSummary, SteerRequest, ToolCall,
+    ToolCallRequest, ToolResult,
 };
 
 use tokio::task::JoinHandle;
@@ -1754,5 +1754,405 @@ async fn an_amend_reaches_a_run_that_is_waiting_on_an_ask() {
         json!({"field": "max_tool_calls", "from": null, "to": 9, "by": "operator"})
     );
     tether_trace::verify(&run.trace_path).expect("verify");
+    served.daemon.abort();
+}
+
+// ---------- steering notes ----------
+
+fn note(run: &Run, text: &str) -> SteerRequest {
+    SteerRequest {
+        run_id: run.run_id.clone(),
+        text: text.into(),
+        ..SteerRequest::default()
+    }
+}
+
+fn of(run: &Run) -> RunRef {
+    RunRef {
+        run_id: run.run_id.clone(),
+    }
+}
+
+/// A daemon with `policy`, its operator credential, and a run one model
+/// call in whose agent reads notes, or does not.
+async fn run_to_steer(policy: &str, steerable: bool) -> (Served, Client, String, Run) {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    std::fs::write(served.path("script.json"), PRICED_SCRIPT).expect("write script");
+    std::fs::write(served.path("tether.toml"), policy).expect("write policy");
+    let operator = std::fs::read_to_string(operator_file(&served).await).expect("the token");
+    let request = CreateRunRequest {
+        steerable,
+        ..create(&served)
+    };
+    let run = client
+        .create_run(request)
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    client
+        .complete(ask(&run, json!([user("One?")])))
+        .await
+        .expect("the first call");
+    (served, client, operator, run)
+}
+
+fn of_type<'a>(events: &'a [Value], wanted: &str) -> Vec<&'a Value> {
+    events.iter().filter(|e| e["type"] == wanted).collect()
+}
+
+#[tokio::test]
+async fn two_notes_posted_by_the_operator_are_taken_by_the_agent_in_one_reading() {
+    use tetherd::proto::steer_result::Outcome as Posting;
+    let (served, mut client, operator, run) = run_to_steer("", true).await;
+    assert_eq!(events_in(&run.trace_path)[0]["data"]["steerable"], true);
+    // The agent may ask on every turn, and gets nothing when nothing waits.
+    let none = client
+        .take_steers(of(&run))
+        .await
+        .expect("take")
+        .into_inner();
+    assert!(none.notes.is_empty());
+
+    // The operator, on a connection of its own, as the terminal and the
+    // link are.
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+    let first = bare
+        .steer(tetherd::as_operator(
+            note(&run, "skip the migration"),
+            &operator,
+        ))
+        .await
+        .expect("steer")
+        .into_inner();
+    let signed = SteerRequest {
+        device: "phone-1".into(),
+        signature: vec![0x30, 0x45],
+        signature_alg: "ecdsa_p256_sha256".into(),
+        ..note(&run, "use the staging key")
+    };
+    let second = bare
+        .steer(tetherd::as_operator(signed, &operator))
+        .await
+        .expect("steer")
+        .into_inner();
+    for posted in [&first, &second] {
+        assert_eq!(posted.outcome(), Posting::Posted);
+        assert!(posted.id.starts_with("steer-"), "{}", posted.id);
+        assert!(posted.rule.is_empty() && posted.reason.is_empty());
+    }
+
+    let taken = client
+        .take_steers(of(&run))
+        .await
+        .expect("take")
+        .into_inner();
+    assert_eq!(
+        taken
+            .notes
+            .iter()
+            .map(|n| (n.id.as_str(), n.text.as_str(), n.by.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (first.id.as_str(), "skip the migration", "operator"),
+            (second.id.as_str(), "use the staging key", "link:phone-1"),
+        ]
+    );
+    // Each is handed over once.
+    let again = client
+        .take_steers(of(&run))
+        .await
+        .expect("take")
+        .into_inner();
+    assert!(again.notes.is_empty());
+    client
+        .complete(ask(&run, json!([user("Two?")])))
+        .await
+        .expect("the run goes on");
+    client
+        .finish(FinishRequest {
+            run_id: run.run_id.clone(),
+            outcome_json: String::new(),
+        })
+        .await
+        .expect("finish");
+
+    let events = events_in(&run.trace_path);
+    let notes = of_type(&events, "steer.note");
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes[0]["data"],
+        json!({"id": first.id, "text": "skip the migration", "by": "operator"})
+    );
+    assert_eq!(
+        notes[1]["data"],
+        json!({
+            "id": second.id, "text": "use the staging key", "by": "link:phone-1",
+            "device": "phone-1", "signature": "3045", "signature_alg": "ecdsa_p256_sha256",
+        })
+    );
+    // Each posting is a call on the `tether` server that policy decided.
+    let call = &events[first.seq as usize];
+    assert_eq!(call["type"], "tool.call");
+    assert_eq!(
+        (
+            &call["data"]["server"],
+            &call["data"]["name"],
+            &call["data"]["id"]
+        ),
+        (&json!("tether"), &json!("steer"), &json!(first.id))
+    );
+    assert_eq!(
+        call["data"]["arguments"],
+        json!({"text": "skip the migration"})
+    );
+    assert_eq!(events[first.seq as usize + 1]["type"], "policy.decision");
+    assert_eq!(
+        events[first.seq as usize + 1]["data"]["decision"]["outcome"],
+        "allow"
+    );
+    // One reading, of both; the two that found nothing left no event.
+    let readings = of_type(&events, "steer.read");
+    assert_eq!(readings.len(), 1);
+    assert_eq!(readings[0]["data"], json!({"ids": [first.id, second.id]}));
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn only_the_operator_posts_a_note_and_only_the_run_takes_its_own() {
+    let (served, mut client, operator, run) = run_to_steer("", true).await;
+    let before = events_in(&run.trace_path).len();
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+
+    // A run's tokens do not post it a note, alone or together.
+    let refused = bare
+        .steer(tetherd::for_run(
+            note(&run, "more budget please"),
+            &run.token,
+        ))
+        .await
+        .expect_err("the run token is not the operator's");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    assert!(
+        refused.message().contains("cannot post it a note"),
+        "{refused}"
+    );
+    let refused = bare
+        .steer(tetherd::answering(note(&run, "x"), &run.answer_token))
+        .await
+        .expect_err("the answer token is not the operator's");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    let refused = client
+        .steer(note(&run, "x"))
+        .await
+        .expect_err("both of the run's tokens are not the operator's");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    let refused = bare
+        .steer(note(&run, "x"))
+        .await
+        .expect_err("no credential");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+
+    // Taking is the run's own call: its token, and nothing in its place.
+    bare.steer(tetherd::as_operator(note(&run, "for the agent"), &operator))
+        .await
+        .expect("steer");
+    let refused = bare
+        .take_steers(tetherd::as_operator(of(&run), &operator))
+        .await
+        .expect_err("the operator does not take a run's notes");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    let refused = bare
+        .take_steers(tetherd::answering(of(&run), &run.answer_token))
+        .await
+        .expect_err("the answer token is for answers");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    let refused = bare.take_steers(of(&run)).await.expect_err("no credential");
+    assert_eq!(refused.code(), Code::Unauthenticated);
+    // The note is still there for the agent.
+    let taken = bare
+        .take_steers(tetherd::for_run(of(&run), &run.token))
+        .await
+        .expect("take")
+        .into_inner();
+    assert_eq!(taken.notes.len(), 1);
+    assert_eq!(taken.notes[0].text, "for the agent");
+
+    // A note says something, in at most 4096 bytes, to a run there is.
+    for text in [String::new(), "a".repeat(4097)] {
+        let refused = bare
+            .steer(tetherd::as_operator(note(&run, &text), &operator))
+            .await
+            .expect_err("no such note");
+        assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
+    }
+    let mut nowhere = note(&run, "x");
+    nowhere.run_id = "run_0_0".into();
+    let refused = bare
+        .steer(tetherd::as_operator(nowhere, &operator))
+        .await
+        .expect_err("no such run");
+    assert_eq!(refused.code(), Code::NotFound);
+    // Only the one note that was posted reached the trace: its four
+    // events and the reading.
+    assert_eq!(events_in(&run.trace_path).len(), before + 5);
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn a_run_whose_agent_reads_no_notes_refuses_them_before_policy_is_asked() {
+    // Created as `tether run --endpoint` creates one: not steerable. The
+    // rule would refuse the note, and is never reached.
+    let policy = "[[rule]]\nname = \"no-notes\"\nmatch = { tool = \"tether.steer\" }\n\
+                  action = \"deny\"\n";
+    let (served, mut client, operator, run) = run_to_steer(policy, false).await;
+    let before = events_in(&run.trace_path);
+    assert!(before[0]["data"].get("steerable").is_none());
+
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+    let refused = bare
+        .steer(tetherd::as_operator(note(&run, "hello"), &operator))
+        .await
+        .expect_err("not steerable");
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(refused.message().contains("cannot be steered"), "{refused}");
+    let refused = client
+        .take_steers(of(&run))
+        .await
+        .expect_err("not steerable");
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(refused.message().contains("steerable"), "{refused}");
+    // No tool.call, no decision: nothing.
+    assert_eq!(events_in(&run.trace_path), before);
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn a_note_policy_refuses_is_an_outcome_and_the_agent_gets_nothing() {
+    use tetherd::proto::steer_result::Outcome as Posting;
+    let policy = "[[rule]]\nname = \"no-notes\"\nmatch = { tool = \"tether.steer\" }\n\
+                  action = \"deny\"\nreason = \"this run takes no notes\"\n";
+    let (served, mut client, operator, run) = run_to_steer(policy, true).await;
+    let request = SteerRequest {
+        device: "phone-1".into(),
+        ..note(&run, "drop the table")
+    };
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+    let posted = bare
+        .steer(tetherd::as_operator(request, &operator))
+        .await
+        .expect("a refusal is an outcome, not an error")
+        .into_inner();
+    assert_eq!(posted.outcome(), Posting::Denied);
+    assert_eq!(posted.rule, "no-notes");
+    assert_eq!(posted.reason, "this run takes no notes");
+    let taken = client
+        .take_steers(of(&run))
+        .await
+        .expect("take")
+        .into_inner();
+    assert!(taken.notes.is_empty());
+
+    let events = events_in(&run.trace_path);
+    let at = posted.seq as usize;
+    assert_eq!(
+        events[at]["data"]["arguments"],
+        json!({"text": "drop the table"})
+    );
+    assert_eq!(events[at + 1]["data"]["decision"]["outcome"], "deny");
+    assert_eq!(events[at + 1]["data"]["rule"], "no-notes");
+    assert_eq!(events[at + 2]["type"], "tool.result");
+    assert_eq!(
+        events[at + 2]["data"]["content"],
+        "denied by rule no-notes: note by link:phone-1"
+    );
+    assert!(of_type(&events, "steer.note").is_empty());
+    assert!(of_type(&events, "steer.read").is_empty());
+    served.daemon.abort();
+}
+
+#[tokio::test]
+async fn a_halted_run_and_one_the_daemon_carries_on_take_no_notes() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    std::fs::write(served.path("script.json"), RESUME_SCRIPT).expect("write script");
+    // Three seconds to answer an ask, then the run halts.
+    std::fs::write(
+        served.path("tether.toml"),
+        format!("[budget]\nask_timeout_secs = 3\n{POLICY}"),
+    )
+    .expect("write policy");
+    let operator = std::fs::read_to_string(operator_file(&served).await).expect("the token");
+    let request = CreateRunRequest {
+        steerable: true,
+        ..create(&served)
+    };
+    let run = client
+        .create_run(request)
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+
+    // The agent: one step done, then the `rm`, which nobody answers for.
+    let mut history = vec![user("Tidy up.")];
+    let first = client
+        .complete(ask(&run, json!(history)))
+        .await
+        .expect("complete")
+        .into_inner();
+    history.push(serde_json::from_str(&first.message_json).expect("message"));
+    client
+        .call_tool(call(&run, &first.tool_calls[0]))
+        .await
+        .expect("call");
+    history.push(json!({"role": "tool", "content": [
+        {"type": "tool_result", "id": "call_1", "content": {"bytes": 13}}
+    ]}));
+    let second = client
+        .complete(ask(&run, json!(history)))
+        .await
+        .expect("complete")
+        .into_inner();
+    client
+        .call_tool(call(&run, &second.tool_calls[0]))
+        .await
+        .expect_err("nobody answered");
+
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+    let halted = bare
+        .steer(tetherd::as_operator(note(&run, "too late"), &operator))
+        .await
+        .expect_err("halted");
+    assert_eq!(halted.code(), Code::FailedPrecondition);
+    assert!(halted.message().contains("is not running"), "{halted}");
+
+    // Resumed, the daemon makes the run's calls with its plain loop, which
+    // asks for no notes. The run is going again, waiting on its ask, and
+    // is still not steered.
+    let request = ResumeRequest {
+        run_id: run.run_id.clone(),
+        answer: None,
+    };
+    client
+        .resume(tetherd::as_operator(request, &operator))
+        .await
+        .expect("resume");
+    let carried = bare
+        .steer(tetherd::as_operator(
+            note(&run, "nobody would read this"),
+            &operator,
+        ))
+        .await
+        .expect_err("no agent");
+    assert_eq!(carried.code(), Code::FailedPrecondition);
+    assert!(
+        carried.message().contains("carrying on after a resume"),
+        "{carried}"
+    );
+
+    let events = events_in(&run.trace_path);
+    assert!(events
+        .iter()
+        .all(|event| event["type"] != "steer.note" && event["data"]["server"] != "tether"));
     served.daemon.abort();
 }

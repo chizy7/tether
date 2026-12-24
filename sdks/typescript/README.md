@@ -54,10 +54,11 @@ temporary path in a private subdirectory. The run directory can stay where it is
 
 | | |
 | --- | --- |
-| `Run.start({ policy, provider, script, dir, workspace, agent, betas, socket })` | Start a run. `provider` is `"anthropic"`, `"openai_compat"` (any server with an OpenAI-style `/chat/completions`, set by `OPENAI_BASE_URL` and `OPENAI_API_KEY`) or, with `script`, `"fake"` |
+| `Run.start({ policy, provider, script, dir, workspace, agent, betas, steerable, socket })` | Start a run. `provider` is `"anthropic"`, `"openai_compat"` (any server with an OpenAI-style `/chat/completions`, set by `OPENAI_BASE_URL` and `OPENAI_API_KEY`) or, with `script`, `"fake"`. `steerable: true` says the loop reads its notes; without it the run refuses them |
 | `run.tools` | The tools the run offers |
 | `run.complete({ model, messages, tools, params })` | One model turn. Resolves to a `Reply` |
 | `run.callTool(call)` | Run a tool the model asked for. Resolves to a `ToolResult` |
+| `run.steer()` | The notes posted to the run since the last call (`tether steer`, or a paired phone), as a list of `Note` with `text`, `by` and `id`; empty when there are none. Tether adds them to nothing: the loop decides where they go |
 | `run.finish(outcome)` | The agent is done |
 | `run.halt()` | Trip the run's kill switch |
 | `run.answer(subjectSeq, allow)` | Answer a policy ask, while the call that asked is pending |

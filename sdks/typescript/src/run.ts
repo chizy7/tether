@@ -61,6 +61,19 @@ export interface ToolCall {
 }
 
 /**
+ * A note for the agent from the person operating its run.
+ *
+ * `by` is who posted it: `operator` for the terminal, or `link:<device>`
+ * for a paired phone. What to do with `text` is the agent's decision;
+ * Tether puts it in no model request.
+ */
+export interface Note {
+  id: string;
+  text: string;
+  by: string;
+}
+
+/**
  * What a tool call came to.
  *
  * A call that policy denied comes back here with `isError` set, like any
@@ -144,6 +157,13 @@ export interface RunOptions {
   agent?: string;
   /** Provider beta headers that a field in `params` needs. */
   betas?: readonly string[];
+  /**
+   * This agent reads the notes posted to it, by calling `run.steer()` in
+   * its loop. Only then does the run take notes (`tether steer`, or a
+   * paired phone); without it they are refused, so nobody writes to an
+   * agent that is not reading. Default `false`.
+   */
+  steerable?: boolean;
   /** The daemon's socket. Default `<dir>/tetherd.sock`. */
   socket?: string;
 }
@@ -380,6 +400,7 @@ export class Run {
         script_path: absolute(options.script),
         dir,
         betas: [...(options.betas ?? [])],
+        steerable: options.steerable ?? false,
       });
       return new Run(stub, created);
     } catch (error) {
@@ -440,6 +461,20 @@ export class Run {
       isError: result.is_error,
       durationMs: result.duration_ms,
     };
+  }
+
+  /**
+   * Take the notes posted to this run since the last call: oldest first,
+   * and an empty list when there are none. Each note is returned once.
+   *
+   * Call it wherever the loop can act on a note, before each model call for
+   * one, and put the text where the agent wants it: Tether records that the
+   * notes were taken and adds them to nothing. The run must have been
+   * started with `steerable: true`.
+   */
+  async steer(): Promise<Note[]> {
+    const taken = await this.call<{ notes: Note[] }>("TakeSteers", { run_id: this.id });
+    return taken.notes.map((note) => ({ id: note.id, text: note.text, by: note.by }));
   }
 
   /** Say the agent is done. `outcome` is recorded in the trace. */

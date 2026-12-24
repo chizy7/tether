@@ -20,13 +20,15 @@ use tether_sandbox::{Handle, Sandbox, SandboxError};
 use tether_trace::{NewEvent, TraceError, TraceWriter};
 use tether_types::{
     BudgetSnapshot, Decision, Event, EventType, ModelRequest, ModelResponse, Payload, Price, RunId,
-    RunState, ToolCall, ToolResult, BUDGET_AMEND, SCHEMA_VERSION, TETHER_SERVER,
+    RunState, ToolCall, ToolResult, BUDGET_AMEND, SCHEMA_VERSION, STEER, TETHER_SERVER,
 };
 use time::OffsetDateTime;
 
-use crate::amend::{Amend, Amended, Amends, Held};
+use crate::amend::{Amend, Amended, Amends};
 use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
+use crate::queue::Held;
 use crate::replay::Timeline;
+use crate::steer::{Note, Posted, Steer, Steers};
 use crate::trace_task::TraceHandle;
 use crate::Clock;
 
@@ -60,6 +62,10 @@ pub struct RunConfig {
     /// holds its model calls only. Written to `run.created` as
     /// `model_only: true`; left out of it otherwise.
     pub model_only: bool,
+    /// The agent reads the notes posted to it, by asking for them with
+    /// [`Run::take_steers`]. Written to `run.created` as `steerable: true`;
+    /// left out of it otherwise.
+    pub steerable: bool,
 }
 
 impl RunConfig {
@@ -71,6 +77,7 @@ impl RunConfig {
             trace: trace.into(),
             checkpoint_every: 1,
             model_only: false,
+            steerable: false,
         }
     }
 }
@@ -91,6 +98,12 @@ pub struct ResumeFrom {
     /// of the policy's limits. Empty under a changed policy, whose limits
     /// replace everything before it.
     pub amends: Vec<(Field, serde_json::Number)>,
+    /// The notes posted and not yet read, oldest first, as the trace has
+    /// them: every `steer.note` whose id no `steer.read` names.
+    pub notes: Vec<Steer>,
+    /// How many notes the trace has postings of, so the ids of the ones
+    /// to come stay apart from theirs.
+    pub steered: u64,
 }
 
 /// The sandbox a run's tools work in, for the things the run loop itself
@@ -157,6 +170,12 @@ fn failed(call: &ToolCall, why: String) -> ToolResult {
     }
 }
 
+/// What a recording has the operator asking of the run.
+enum Asked {
+    Amend(Amend),
+    Note(Note),
+}
+
 /// How an ask came out, when the run goes on.
 enum Answer {
     Allow,
@@ -193,9 +212,15 @@ pub struct Run {
     /// `tool.call` in the trace that has no `tool.result` yet.
     agent_calls: HashMap<String, AgentCallWaiting>,
     /// Budget amends waiting for the next event boundary.
-    amends: Held,
+    amends: Held<Amend, Amended>,
     /// How many amends this run has recorded, to tell their ids apart.
     amended: u64,
+    /// Notes waiting for the next event boundary, to be recorded there.
+    steers: Held<Note, Posted>,
+    /// How many notes this run has recorded the posting of.
+    steered: u64,
+    /// Notes recorded and not yet read by the agent, oldest first.
+    notes: Vec<Steer>,
 }
 
 impl Run {
@@ -223,6 +248,9 @@ impl Run {
             agent_calls: HashMap::new(),
             amends: Held(Amends::default()),
             amended: 0,
+            steers: Held(Steers::default()),
+            steered: 0,
+            notes: Vec::new(),
         };
         let mut created = json!({
             "agent": run.agent,
@@ -251,6 +279,9 @@ impl Run {
         // Only said when it is so, for the same reason.
         if config.model_only {
             created["model_only"] = json!(true);
+        }
+        if config.steerable {
+            created["steerable"] = json!(true);
         }
         run.emit(None, EventType::RunCreated(created)).await?;
         run.transition(RunState::Running, "start").await?;
@@ -306,6 +337,9 @@ impl Run {
             agent_calls: HashMap::new(),
             amends: Held(Amends::default()),
             amended: 0,
+            steers: Held(Steers::default()),
+            steered: from.steered,
+            notes: from.notes,
         };
         let marker = EventType::RunStateChanged {
             state: RunState::Running,
@@ -331,18 +365,57 @@ impl Run {
     }
 
     /// Where to post a budget amend for this run. It is applied at the
-    /// run's next event boundary; [`Run::apply_amends`] is that boundary
+    /// run's next event boundary; [`Run::apply_posted`] is that boundary
     /// for a run with no call in flight.
     pub fn amends(&self) -> Amends {
         self.amends.0.clone()
     }
 
-    /// Apply the amends that are waiting, now. For whoever holds the run
-    /// between two of the agent's calls: a call in flight applies them
-    /// itself. Does nothing for a run that is neither running nor waiting
-    /// on an ask.
-    pub async fn apply_amends(&mut self) -> Result<(), RunError> {
-        self.amends_due(false).await
+    /// Where to post a note for this run's agent. It is recorded at the
+    /// run's next event boundary, as an amend is, and waits from there for
+    /// [`Run::take_steers`].
+    pub fn steers(&self) -> Steers {
+        self.steers.0.clone()
+    }
+
+    /// Apply the amends and record the notes that are waiting, now. For
+    /// whoever holds the run between two of the agent's calls: a call in
+    /// flight does it itself. Does nothing for a run that is neither
+    /// running nor waiting on an ask.
+    pub async fn apply_posted(&mut self) -> Result<(), RunError> {
+        self.posted_due(false).await
+    }
+
+    /// Hand the agent its notes: every one posted and not handed over
+    /// before, oldest first. Each is handed over once.
+    ///
+    /// Trace: one `steer.read` naming them, in the step the run is on, and
+    /// nothing at all when there are none, so an agent may ask on every
+    /// turn. What the agent does with a note is the agent's business;
+    /// Tether puts it in no model request.
+    pub async fn take_steers(&mut self) -> Result<Vec<Steer>, RunError> {
+        self.ensure_running()?;
+        // A note posted a moment ago is recorded first and handed over
+        // with the rest. A replay records only the postings its recording
+        // has before this reading, so the reading is the one recorded.
+        self.posted_due(true).await?;
+        self.ensure_running()?;
+        if self.notes.is_empty() {
+            // A replay whose recording has a reading here, of notes this
+            // run does not have (a changed policy refused them), is past
+            // that reading all the same.
+            if let Some(timeline) = self.replaying() {
+                let next = timeline.events.get(self.cursor);
+                if matches!(next.map(|e| &e.body), Some(EventType::SteerRead { .. })) {
+                    self.cursor += 1;
+                }
+            }
+            return Ok(Vec::new());
+        }
+        let notes = std::mem::take(&mut self.notes);
+        let ids = notes.iter().map(|note| note.id.clone()).collect();
+        self.emit(None, EventType::SteerRead { ids }).await?;
+        Ok(notes)
     }
 
     /// Answer a model request. Starts a new step.
@@ -357,10 +430,10 @@ impl Run {
         // a halt on the next two lines still leaves that step resumable.
         // An amend that was waiting comes before it, and a replay finds
         // one the recording has in this place.
-        self.amends_due(true).await?;
+        self.posted_due(true).await?;
         self.checkpoint().await?;
         self.check_kill().await?;
-        self.amends_due(false).await?;
+        self.posted_due(false).await?;
         self.check_budget().await?;
         self.step += 1;
 
@@ -581,7 +654,7 @@ impl Run {
     ) -> Result<(Event, Option<String>), RunError> {
         self.ensure_running()?;
         self.check_kill().await?;
-        self.amends_due(false).await?;
+        self.posted_due(false).await?;
         self.check_budget().await?;
         let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
 
@@ -636,9 +709,10 @@ impl Run {
         self.ensure_running()?;
         // What is still waiting is applied and recorded: whoever asked is
         // told how it came out, and a replay finds it here.
-        self.amends_due(false).await?;
+        self.posted_due(false).await?;
         self.ensure_running()?;
         self.amends.0.close();
+        self.steers.0.close();
         self.transition(RunState::Finished, "agent done").await?;
         self.tick_wall();
         let finished = json!({
@@ -730,11 +804,11 @@ impl Run {
         }
         // An amend the recording has before its halt, with no call after
         // it to bring it back.
-        self.amends_due(true).await?;
+        self.posted_due(true).await?;
         if checkpoint && self.state == RunState::Running {
             self.checkpoint().await?;
         }
-        self.amends_due(false).await?;
+        self.posted_due(false).await?;
         self.halt(reason.to_owned()).await;
         Ok(())
     }
@@ -785,22 +859,30 @@ impl Run {
         Ok(())
     }
 
-    /// Apply the budget amends that are due at this event boundary.
+    /// Do what the operator has posted and is due at this event boundary:
+    /// apply the budget amends, record the notes.
     ///
-    /// A live run takes them from its queue. A replay that is keeping to
-    /// its recording takes them from there: an amend is due where the
-    /// recording has its `tool.call` next. `inside_call` is true while the
-    /// run waits on an ask, where the events of the call under way are
-    /// still to come and only an amend recorded right here is due.
-    async fn amends_due(&mut self, inside_call: bool) -> Result<(), RunError> {
+    /// A live run takes them from its queues. A replay that is keeping to
+    /// its recording takes them from there: one is due where the recording
+    /// has its `tool.call` next. `inside_call` is true while the run waits
+    /// on an ask, where the events of the call under way are still to come
+    /// and only one recorded right here is due.
+    async fn posted_due(&mut self, inside_call: bool) -> Result<(), RunError> {
         if !matches!(self.state, RunState::Running | RunState::Suspended) {
             return Ok(());
         }
         if self.replaying().is_some() {
-            while let Some((at, id, amend)) = self.recorded_amend(inside_call) {
-                self.amend(amend, id).await?;
+            while let Some((at, id, asked)) = self.recorded_posted(inside_call) {
+                match asked {
+                    Asked::Amend(amend) => {
+                        self.amend(amend, id).await?;
+                    }
+                    Asked::Note(note) => {
+                        self.post_note(note, id).await?;
+                    }
+                }
                 if self.cursor <= at {
-                    // The recording was left behind while applying it.
+                    // The recording was left behind while doing it.
                     break;
                 }
             }
@@ -813,12 +895,19 @@ impl Run {
             // Nobody waiting is no reason not to have applied it.
             let _ = told.send(amended);
         }
+        while let Some((note, told)) = self.steers.0.next() {
+            self.steered += 1;
+            let id = format!("steer-{}-{}", self.deps.clock.now_ms(), self.steered);
+            let posted = self.post_note(note, id).await?;
+            let _ = told.send(posted);
+        }
         Ok(())
     }
 
-    /// The amend a recording has next, with where its `tool.call` is and
-    /// the id it was recorded under.
-    fn recorded_amend(&self, inside_call: bool) -> Option<(usize, String, Amend)> {
+    /// What a recording has the operator asking next, with where its
+    /// `tool.call` is and the id it was recorded under. A replay uses that
+    /// id again and makes none of its own.
+    fn recorded_posted(&self, inside_call: bool) -> Option<(usize, String, Asked)> {
         let timeline = self.replaying()?;
         let mut ahead = timeline.events.iter().enumerate().skip(self.cursor);
         let starts_a_call = |event: &Event| {
@@ -835,13 +924,11 @@ impl Run {
         let EventType::ToolCall(call) = &event.body else {
             return None;
         };
-        if call.server != TETHER_SERVER || call.name != BUDGET_AMEND {
+        if call.server != TETHER_SERVER {
             return None;
         }
-        let field = Field::parse(call.arguments["field"].as_str()?)?;
-        let to = call.arguments["to"].as_number()?.clone();
-        // Who asked is on the `budget.amend`, or for one that was refused
-        // at the end of the reason its result gives.
+        // Who asked is on the event an allow wrote, or for one that was
+        // refused at the end of the reason its result gives.
         let its = timeline.events[at + 1..]
             .iter()
             .take_while(|later| !starts_a_call(later))
@@ -867,6 +954,22 @@ impl Run {
                     };
                     break;
                 }
+                EventType::SteerNote {
+                    by: recorded,
+                    device,
+                    signature,
+                    signature_alg,
+                    ..
+                } => {
+                    by.clone_from(recorded);
+                    detail = AnswerDetail {
+                        device: device.clone(),
+                        signature: signature.clone(),
+                        signature_alg: signature_alg.clone(),
+                        note: None,
+                    };
+                    break;
+                }
                 EventType::ToolResult(ToolResult {
                     content: Payload::Inline(text),
                     is_error: true,
@@ -880,13 +983,87 @@ impl Run {
                 _ => {}
             }
         }
-        let amend = Amend {
-            field,
-            to,
-            by,
-            detail,
+        let asked = match call.name.as_str() {
+            BUDGET_AMEND => Asked::Amend(Amend {
+                field: Field::parse(call.arguments["field"].as_str()?)?,
+                to: call.arguments["to"].as_number()?.clone(),
+                by,
+                detail,
+            }),
+            STEER => Asked::Note(Note {
+                text: call.arguments["text"].as_str()?.to_owned(),
+                by,
+                detail,
+            }),
+            _ => return None,
         };
-        Some((at, call.id.clone(), amend))
+        Some((at, call.id.clone(), asked))
+    }
+
+    /// Record one note and, if policy allows it, keep it for the agent.
+    ///
+    /// Trace: `tool.call` on the `tether` server with the text as its
+    /// argument, `policy.decision`, `steer.note` when the decision is
+    /// allow, `tool.result`. No `budget.tick`: nothing was spent and no
+    /// limit moved. It is not one of the agent's tool calls and does not
+    /// count as one. As with an amend, a rule that says `ask` refuses it.
+    async fn post_note(&mut self, note: Note, id: String) -> Result<Posted, RunError> {
+        let call = ToolCall {
+            id: id.clone(),
+            name: STEER.to_owned(),
+            server: TETHER_SERVER.to_owned(),
+            arguments: json!({ "text": note.text }),
+            external: false,
+        };
+        let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
+
+        let (verdict, asking) = self.deps.policy.decide(&call, &self.ctx()).for_operator();
+        self.record_decision(asked.seq, verdict.clone()).await?;
+
+        let (result, reason) = match verdict.decision {
+            Decision::Deny { reason } => {
+                let by = match (&verdict.rule, asking) {
+                    (Some(rule), true) => format!("denied by rule {rule} (ask_unsupported)"),
+                    (Some(rule), false) => format!("denied by rule {rule}"),
+                    (None, _) => "denied by policy".to_owned(),
+                };
+                (failed(&call, format!("{by}: note by {}", note.by)), reason)
+            }
+            // Never an ask by here.
+            Decision::Allow | Decision::Ask { .. } => {
+                let body = EventType::SteerNote {
+                    id: id.clone(),
+                    text: note.text.clone(),
+                    by: note.by.clone(),
+                    device: note.detail.device,
+                    signature: note.detail.signature,
+                    signature_alg: note.detail.signature_alg,
+                };
+                self.emit(Some(asked.seq), body).await?;
+                let result = ToolResult {
+                    id: id.clone(),
+                    content: Payload::Inline(format!("note {id} posted by {}", note.by).into()),
+                    is_error: false,
+                    duration_ms: 0,
+                };
+                self.notes.push(Steer {
+                    id: id.clone(),
+                    text: note.text,
+                    by: note.by,
+                });
+                (result, String::new())
+            }
+        };
+        let allowed = !result.is_error;
+        self.emit(Some(asked.seq), EventType::ToolResult(result))
+            .await?;
+        Ok(Posted {
+            id,
+            seq: asked.seq,
+            allowed,
+            rule: verdict.rule,
+            reason,
+        })
     }
 
     /// Record one budget amend and, if policy allows it, make it the limit.
@@ -1112,7 +1289,7 @@ impl Run {
             .await?;
         self.transition(RunState::Suspended, "policy.ask").await?;
         // A replay has the amends a recording took while it waited here.
-        self.amends_due(true).await?;
+        self.posted_due(true).await?;
 
         // A suspended run is between events, so the kill switch can stop it
         // here without waiting for the answer, and a budget amend lands.
@@ -1128,7 +1305,7 @@ impl Run {
                         if let Some(why) = kill.tripped() {
                             break Err(why);
                         }
-                        self.amends_due(true).await?;
+                        self.posted_due(true).await?;
                     }
                 }
             }

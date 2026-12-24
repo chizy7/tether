@@ -24,6 +24,7 @@ decides anything: every call is one gRPC request.
 from ._run import (
     Event,
     Halted,
+    Note,
     Reply,
     Run,
     TetherError,
@@ -39,6 +40,7 @@ from ._run import (
 __all__ = [
     "Event",
     "Halted",
+    "Note",
     "Reply",
     "Run",
     "TetherError",

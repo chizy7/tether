@@ -24,15 +24,15 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0ctether.proto\x12\ttether.v1\"\x07\n\x05\x45mpty\"\x18\n\x06RunRef\x12\x0e\n\x06run_id\x18\x01 \x01(\t\"1\n\rEventsRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08\x66rom_seq\x18\x02 \x01(\x04\"\xb1\x01\n\x10\x43reateRunRequest\x12\r\n\x05\x61gent\x18\x01 \x01(\t\x12\x13\n\x0bpolicy_path\x18\x02 \x01(\t\x12\x0f\n\x07sandbox\x18\x03 \x01(\t\x12\x11\n\tworkspace\x18\x04 \x01(\t\x12\x10\n\x08provider\x18\x05 \x01(\t\x12\x13\n\x0bscript_path\x18\x06 \x01(\t\x12\x0b\n\x03\x64ir\x18\x07 \x01(\t\x12\r\n\x05\x62\x65tas\x18\x08 \x03(\t\x12\x12\n\nmodel_only\x18\t \x01(\x08\"\x84\x01\n\x03Run\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x12\n\ntrace_path\x18\x02 \x01(\t\x12\"\n\x05tools\x18\x03 \x03(\x0b\x32\x13.tether.v1.ToolSpec\x12\x10\n\x08\x65ndpoint\x18\x04 \x01(\t\x12\r\n\x05token\x18\x05 \x01(\t\x12\x14\n\x0c\x61nswer_token\x18\x06 \x01(\t\"X\n\x08ToolSpec\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06server\x18\x02 \x01(\t\x12\x13\n\x0b\x64\x65scription\x18\x03 \x01(\t\x12\x19\n\x11input_schema_json\x18\x04 \x01(\t\"h\n\x0cModelRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\r\n\x05model\x18\x02 \x01(\t\x12\x15\n\rmessages_json\x18\x03 \x01(\t\x12\r\n\x05tools\x18\x04 \x03(\t\x12\x13\n\x0bparams_json\x18\x05 \x01(\t\"\xcd\x01\n\rModelResponse\x12\x14\n\x0cmessage_json\x18\x01 \x01(\t\x12\'\n\ntool_calls\x18\x02 \x03(\x0b\x32\x13.tether.v1.ToolCall\x12\x14\n\x0cinput_tokens\x18\x03 \x01(\x04\x12\x15\n\routput_tokens\x18\x04 \x01(\x04\x12\x13\n\x0bstop_reason\x18\x06 \x01(\t\x12\x19\n\x11\x63\x61\x63he_read_tokens\x18\x07 \x01(\x04\x12\x1a\n\x12\x63\x61\x63he_write_tokens\x18\x08 \x01(\x04J\x04\x08\x05\x10\x06\"<\n\x08ToolCall\x12\n\n\x02id\x18\x01 \x01(\t\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x16\n\x0e\x61rguments_json\x18\x03 \x01(\t\"D\n\x0fToolCallRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12!\n\x04\x63\x61ll\x18\x02 \x01(\x0b\x32\x13.tether.v1.ToolCall\"U\n\nToolResult\x12\n\n\x02id\x18\x01 \x01(\t\x12\x14\n\x0c\x63ontent_json\x18\x02 \x01(\t\x12\x10\n\x08is_error\x18\x03 \x01(\x08\x12\x13\n\x0b\x64uration_ms\x18\x04 \x01(\x04\"5\n\rFinishRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x14\n\x0coutcome_json\x18\x02 \x01(\t\"0\n\x05\x45vent\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x0c\n\x04type\x18\x02 \x01(\t\x12\x0c\n\x04json\x18\x03 \x01(\t\"\x9c\x01\n\tAskAnswer\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x13\n\x0bsubject_seq\x18\x02 \x01(\x04\x12\r\n\x05\x61llow\x18\x03 \x01(\x08\x12\x13\n\x0b\x61nswered_by\x18\x04 \x01(\t\x12\x0c\n\x04note\x18\x05 \x01(\t\x12\x0e\n\x06\x64\x65vice\x18\x06 \x01(\t\x12\x11\n\tsignature\x18\x07 \x01(\x0c\x12\x15\n\rsignature_alg\x18\x08 \x01(\t\"E\n\rResumeRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12$\n\x06\x61nswer\x18\x02 \x01(\x0b\x32\x14.tether.v1.AskAnswer\"\x87\x01\n\x12\x41mendBudgetRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\r\n\x05\x66ield\x18\x02 \x01(\t\x12\n\n\x02to\x18\x03 \x01(\x01\x12\x0c\n\x04note\x18\x04 \x01(\t\x12\x0e\n\x06\x64\x65vice\x18\x05 \x01(\t\x12\x11\n\tsignature\x18\x06 \x01(\x0c\x12\x15\n\rsignature_alg\x18\x07 \x01(\t\"\xae\x01\n\x11\x41mendBudgetResult\x12\x35\n\x07outcome\x18\x01 \x01(\x0e\x32$.tether.v1.AmendBudgetResult.Outcome\x12\x0b\n\x03seq\x18\x02 \x01(\x04\x12\x0c\n\x04rule\x18\x03 \x01(\t\x12\x0e\n\x06reason\x18\x04 \x01(\t\"7\n\x07Outcome\x12\x13\n\x0fOUTCOME_UNKNOWN\x10\x00\x12\x0b\n\x07\x41LLOWED\x10\x01\x12\n\n\x06\x44\x45NIED\x10\x02\"\x11\n\x0fListRunsRequest\".\n\x07RunList\x12#\n\x04runs\x18\x01 \x03(\x0b\x32\x15.tether.v1.RunSummary\"\xaa\x02\n\nRunSummary\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x12\n\ntrace_path\x18\x02 \x01(\t\x12\r\n\x05\x61gent\x18\x03 \x01(\t\x12\x10\n\x08provider\x18\x04 \x01(\t\x12\x0f\n\x07sandbox\x18\x05 \x01(\t\x12\x12\n\nmodel_only\x18\x06 \x01(\x08\x12\"\n\x05state\x18\x07 \x01(\x0e\x32\x13.tether.v1.RunState\x12\x14\n\x0cstate_reason\x18\x08 \x01(\t\x12\x12\n\nstarted_at\x18\t \x01(\t\x12\x12\n\nupdated_at\x18\n \x01(\t\x12\x10\n\x08last_seq\x18\x0b \x01(\x04\x12\r\n\x05steps\x18\x0c \x01(\x04\x12!\n\x06\x62udget\x18\r \x01(\x0b\x32\x11.tether.v1.Budget\x12\x0c\n\x04live\x18\x0e \x01(\x08\"\x98\x02\n\x06\x42udget\x12\x13\n\x0btokens_used\x18\x01 \x01(\x04\x12\x19\n\x0ctokens_limit\x18\x02 \x01(\x04H\x00\x88\x01\x01\x12\x10\n\x08usd_used\x18\x03 \x01(\x01\x12\x16\n\tusd_limit\x18\x04 \x01(\x01H\x01\x88\x01\x01\x12\x16\n\x0ewall_secs_used\x18\x05 \x01(\x04\x12\x1c\n\x0fwall_secs_limit\x18\x06 \x01(\x04H\x02\x88\x01\x01\x12\x17\n\x0ftool_calls_used\x18\x07 \x01(\x04\x12\x1d\n\x10tool_calls_limit\x18\x08 \x01(\x04H\x03\x88\x01\x01\x42\x0f\n\r_tokens_limitB\x0c\n\n_usd_limitB\x12\n\x10_wall_secs_limitB\x13\n\x11_tool_calls_limit*d\n\x08RunState\x12\x15\n\x11RUN_STATE_UNKNOWN\x10\x00\x12\x0b\n\x07\x43REATED\x10\x01\x12\x0b\n\x07RUNNING\x10\x02\x12\r\n\tSUSPENDED\x10\x03\x12\n\n\x06HALTED\x10\x04\x12\x0c\n\x08\x46INISHED\x10\x05\x32\xd0\x04\n\x06Tether\x12\x38\n\tCreateRun\x12\x1b.tether.v1.CreateRunRequest\x1a\x0e.tether.v1.Run\x12=\n\x08\x43omplete\x12\x17.tether.v1.ModelRequest\x1a\x18.tether.v1.ModelResponse\x12=\n\x08\x43\x61llTool\x12\x1a.tether.v1.ToolCallRequest\x1a\x15.tether.v1.ToolResult\x12\x34\n\x06\x46inish\x12\x18.tether.v1.FinishRequest\x1a\x10.tether.v1.Empty\x12\x36\n\x06\x45vents\x12\x18.tether.v1.EventsRequest\x1a\x10.tether.v1.Event0\x01\x12\x30\n\x06\x41nswer\x12\x14.tether.v1.AskAnswer\x1a\x10.tether.v1.Empty\x12+\n\x04Halt\x12\x11.tether.v1.RunRef\x1a\x10.tether.v1.Empty\x12:\n\x08ListRuns\x12\x1a.tether.v1.ListRunsRequest\x1a\x12.tether.v1.RunList\x12\x39\n\x06Resume\x12\x18.tether.v1.ResumeRequest\x1a\x15.tether.v1.RunSummary\x12J\n\x0b\x41mendBudget\x12\x1d.tether.v1.AmendBudgetRequest\x1a\x1c.tether.v1.AmendBudgetResultb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0ctether.proto\x12\ttether.v1\"\x07\n\x05\x45mpty\"\x18\n\x06RunRef\x12\x0e\n\x06run_id\x18\x01 \x01(\t\"1\n\rEventsRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x10\n\x08\x66rom_seq\x18\x02 \x01(\x04\"\xc4\x01\n\x10\x43reateRunRequest\x12\r\n\x05\x61gent\x18\x01 \x01(\t\x12\x13\n\x0bpolicy_path\x18\x02 \x01(\t\x12\x0f\n\x07sandbox\x18\x03 \x01(\t\x12\x11\n\tworkspace\x18\x04 \x01(\t\x12\x10\n\x08provider\x18\x05 \x01(\t\x12\x13\n\x0bscript_path\x18\x06 \x01(\t\x12\x0b\n\x03\x64ir\x18\x07 \x01(\t\x12\r\n\x05\x62\x65tas\x18\x08 \x03(\t\x12\x12\n\nmodel_only\x18\t \x01(\x08\x12\x11\n\tsteerable\x18\n \x01(\x08\"\x84\x01\n\x03Run\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x12\n\ntrace_path\x18\x02 \x01(\t\x12\"\n\x05tools\x18\x03 \x03(\x0b\x32\x13.tether.v1.ToolSpec\x12\x10\n\x08\x65ndpoint\x18\x04 \x01(\t\x12\r\n\x05token\x18\x05 \x01(\t\x12\x14\n\x0c\x61nswer_token\x18\x06 \x01(\t\"X\n\x08ToolSpec\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x0e\n\x06server\x18\x02 \x01(\t\x12\x13\n\x0b\x64\x65scription\x18\x03 \x01(\t\x12\x19\n\x11input_schema_json\x18\x04 \x01(\t\"h\n\x0cModelRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\r\n\x05model\x18\x02 \x01(\t\x12\x15\n\rmessages_json\x18\x03 \x01(\t\x12\r\n\x05tools\x18\x04 \x03(\t\x12\x13\n\x0bparams_json\x18\x05 \x01(\t\"\xcd\x01\n\rModelResponse\x12\x14\n\x0cmessage_json\x18\x01 \x01(\t\x12\'\n\ntool_calls\x18\x02 \x03(\x0b\x32\x13.tether.v1.ToolCall\x12\x14\n\x0cinput_tokens\x18\x03 \x01(\x04\x12\x15\n\routput_tokens\x18\x04 \x01(\x04\x12\x13\n\x0bstop_reason\x18\x06 \x01(\t\x12\x19\n\x11\x63\x61\x63he_read_tokens\x18\x07 \x01(\x04\x12\x1a\n\x12\x63\x61\x63he_write_tokens\x18\x08 \x01(\x04J\x04\x08\x05\x10\x06\"<\n\x08ToolCall\x12\n\n\x02id\x18\x01 \x01(\t\x12\x0c\n\x04name\x18\x02 \x01(\t\x12\x16\n\x0e\x61rguments_json\x18\x03 \x01(\t\"D\n\x0fToolCallRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12!\n\x04\x63\x61ll\x18\x02 \x01(\x0b\x32\x13.tether.v1.ToolCall\"U\n\nToolResult\x12\n\n\x02id\x18\x01 \x01(\t\x12\x14\n\x0c\x63ontent_json\x18\x02 \x01(\t\x12\x10\n\x08is_error\x18\x03 \x01(\x08\x12\x13\n\x0b\x64uration_ms\x18\x04 \x01(\x04\"5\n\rFinishRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x14\n\x0coutcome_json\x18\x02 \x01(\t\"0\n\x05\x45vent\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x0c\n\x04type\x18\x02 \x01(\t\x12\x0c\n\x04json\x18\x03 \x01(\t\"\x9c\x01\n\tAskAnswer\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x13\n\x0bsubject_seq\x18\x02 \x01(\x04\x12\r\n\x05\x61llow\x18\x03 \x01(\x08\x12\x13\n\x0b\x61nswered_by\x18\x04 \x01(\t\x12\x0c\n\x04note\x18\x05 \x01(\t\x12\x0e\n\x06\x64\x65vice\x18\x06 \x01(\t\x12\x11\n\tsignature\x18\x07 \x01(\x0c\x12\x15\n\rsignature_alg\x18\x08 \x01(\t\"E\n\rResumeRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12$\n\x06\x61nswer\x18\x02 \x01(\x0b\x32\x14.tether.v1.AskAnswer\"\x87\x01\n\x12\x41mendBudgetRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\r\n\x05\x66ield\x18\x02 \x01(\t\x12\n\n\x02to\x18\x03 \x01(\x01\x12\x0c\n\x04note\x18\x04 \x01(\t\x12\x0e\n\x06\x64\x65vice\x18\x05 \x01(\t\x12\x11\n\tsignature\x18\x06 \x01(\x0c\x12\x15\n\rsignature_alg\x18\x07 \x01(\t\"\xae\x01\n\x11\x41mendBudgetResult\x12\x35\n\x07outcome\x18\x01 \x01(\x0e\x32$.tether.v1.AmendBudgetResult.Outcome\x12\x0b\n\x03seq\x18\x02 \x01(\x04\x12\x0c\n\x04rule\x18\x03 \x01(\t\x12\x0e\n\x06reason\x18\x04 \x01(\t\"7\n\x07Outcome\x12\x13\n\x0fOUTCOME_UNKNOWN\x10\x00\x12\x0b\n\x07\x41LLOWED\x10\x01\x12\n\n\x06\x44\x45NIED\x10\x02\"f\n\x0cSteerRequest\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x0c\n\x04text\x18\x02 \x01(\t\x12\x0e\n\x06\x64\x65vice\x18\x03 \x01(\t\x12\x11\n\tsignature\x18\x04 \x01(\x0c\x12\x15\n\rsignature_alg\x18\x05 \x01(\t\"\xad\x01\n\x0bSteerResult\x12/\n\x07outcome\x18\x01 \x01(\x0e\x32\x1e.tether.v1.SteerResult.Outcome\x12\n\n\x02id\x18\x02 \x01(\t\x12\x0b\n\x03seq\x18\x03 \x01(\x04\x12\x0c\n\x04rule\x18\x04 \x01(\t\x12\x0e\n\x06reason\x18\x05 \x01(\t\"6\n\x07Outcome\x12\x13\n\x0fOUTCOME_UNKNOWN\x10\x00\x12\n\n\x06POSTED\x10\x01\x12\n\n\x06\x44\x45NIED\x10\x02\"1\n\nSteerNotes\x12#\n\x05notes\x18\x01 \x03(\x0b\x32\x14.tether.v1.SteerNote\"1\n\tSteerNote\x12\n\n\x02id\x18\x01 \x01(\t\x12\x0c\n\x04text\x18\x02 \x01(\t\x12\n\n\x02\x62y\x18\x03 \x01(\t\"\x11\n\x0fListRunsRequest\".\n\x07RunList\x12#\n\x04runs\x18\x01 \x03(\x0b\x32\x15.tether.v1.RunSummary\"\xaa\x02\n\nRunSummary\x12\x0e\n\x06run_id\x18\x01 \x01(\t\x12\x12\n\ntrace_path\x18\x02 \x01(\t\x12\r\n\x05\x61gent\x18\x03 \x01(\t\x12\x10\n\x08provider\x18\x04 \x01(\t\x12\x0f\n\x07sandbox\x18\x05 \x01(\t\x12\x12\n\nmodel_only\x18\x06 \x01(\x08\x12\"\n\x05state\x18\x07 \x01(\x0e\x32\x13.tether.v1.RunState\x12\x14\n\x0cstate_reason\x18\x08 \x01(\t\x12\x12\n\nstarted_at\x18\t \x01(\t\x12\x12\n\nupdated_at\x18\n \x01(\t\x12\x10\n\x08last_seq\x18\x0b \x01(\x04\x12\r\n\x05steps\x18\x0c \x01(\x04\x12!\n\x06\x62udget\x18\r \x01(\x0b\x32\x11.tether.v1.Budget\x12\x0c\n\x04live\x18\x0e \x01(\x08\"\x98\x02\n\x06\x42udget\x12\x13\n\x0btokens_used\x18\x01 \x01(\x04\x12\x19\n\x0ctokens_limit\x18\x02 \x01(\x04H\x00\x88\x01\x01\x12\x10\n\x08usd_used\x18\x03 \x01(\x01\x12\x16\n\tusd_limit\x18\x04 \x01(\x01H\x01\x88\x01\x01\x12\x16\n\x0ewall_secs_used\x18\x05 \x01(\x04\x12\x1c\n\x0fwall_secs_limit\x18\x06 \x01(\x04H\x02\x88\x01\x01\x12\x17\n\x0ftool_calls_used\x18\x07 \x01(\x04\x12\x1d\n\x10tool_calls_limit\x18\x08 \x01(\x04H\x03\x88\x01\x01\x42\x0f\n\r_tokens_limitB\x0c\n\n_usd_limitB\x12\n\x10_wall_secs_limitB\x13\n\x11_tool_calls_limit*d\n\x08RunState\x12\x15\n\x11RUN_STATE_UNKNOWN\x10\x00\x12\x0b\n\x07\x43REATED\x10\x01\x12\x0b\n\x07RUNNING\x10\x02\x12\r\n\tSUSPENDED\x10\x03\x12\n\n\x06HALTED\x10\x04\x12\x0c\n\x08\x46INISHED\x10\x05\x32\xc2\x05\n\x06Tether\x12\x38\n\tCreateRun\x12\x1b.tether.v1.CreateRunRequest\x1a\x0e.tether.v1.Run\x12=\n\x08\x43omplete\x12\x17.tether.v1.ModelRequest\x1a\x18.tether.v1.ModelResponse\x12=\n\x08\x43\x61llTool\x12\x1a.tether.v1.ToolCallRequest\x1a\x15.tether.v1.ToolResult\x12\x34\n\x06\x46inish\x12\x18.tether.v1.FinishRequest\x1a\x10.tether.v1.Empty\x12\x36\n\x06\x45vents\x12\x18.tether.v1.EventsRequest\x1a\x10.tether.v1.Event0\x01\x12\x30\n\x06\x41nswer\x12\x14.tether.v1.AskAnswer\x1a\x10.tether.v1.Empty\x12+\n\x04Halt\x12\x11.tether.v1.RunRef\x1a\x10.tether.v1.Empty\x12:\n\x08ListRuns\x12\x1a.tether.v1.ListRunsRequest\x1a\x12.tether.v1.RunList\x12\x39\n\x06Resume\x12\x18.tether.v1.ResumeRequest\x1a\x15.tether.v1.RunSummary\x12J\n\x0b\x41mendBudget\x12\x1d.tether.v1.AmendBudgetRequest\x1a\x1c.tether.v1.AmendBudgetResult\x12\x38\n\x05Steer\x12\x17.tether.v1.SteerRequest\x1a\x16.tether.v1.SteerResult\x12\x36\n\nTakeSteers\x12\x11.tether.v1.RunRef\x1a\x15.tether.v1.SteerNotesb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'tether_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_RUNSTATE']._serialized_start=2352
-  _globals['_RUNSTATE']._serialized_end=2452
+  _globals['_RUNSTATE']._serialized_start=2753
+  _globals['_RUNSTATE']._serialized_end=2853
   _globals['_EMPTY']._serialized_start=27
   _globals['_EMPTY']._serialized_end=34
   _globals['_RUNREF']._serialized_start=36
@@ -40,43 +40,53 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_EVENTSREQUEST']._serialized_start=62
   _globals['_EVENTSREQUEST']._serialized_end=111
   _globals['_CREATERUNREQUEST']._serialized_start=114
-  _globals['_CREATERUNREQUEST']._serialized_end=291
-  _globals['_RUN']._serialized_start=294
-  _globals['_RUN']._serialized_end=426
-  _globals['_TOOLSPEC']._serialized_start=428
-  _globals['_TOOLSPEC']._serialized_end=516
-  _globals['_MODELREQUEST']._serialized_start=518
-  _globals['_MODELREQUEST']._serialized_end=622
-  _globals['_MODELRESPONSE']._serialized_start=625
-  _globals['_MODELRESPONSE']._serialized_end=830
-  _globals['_TOOLCALL']._serialized_start=832
-  _globals['_TOOLCALL']._serialized_end=892
-  _globals['_TOOLCALLREQUEST']._serialized_start=894
-  _globals['_TOOLCALLREQUEST']._serialized_end=962
-  _globals['_TOOLRESULT']._serialized_start=964
-  _globals['_TOOLRESULT']._serialized_end=1049
-  _globals['_FINISHREQUEST']._serialized_start=1051
-  _globals['_FINISHREQUEST']._serialized_end=1104
-  _globals['_EVENT']._serialized_start=1106
-  _globals['_EVENT']._serialized_end=1154
-  _globals['_ASKANSWER']._serialized_start=1157
-  _globals['_ASKANSWER']._serialized_end=1313
-  _globals['_RESUMEREQUEST']._serialized_start=1315
-  _globals['_RESUMEREQUEST']._serialized_end=1384
-  _globals['_AMENDBUDGETREQUEST']._serialized_start=1387
-  _globals['_AMENDBUDGETREQUEST']._serialized_end=1522
-  _globals['_AMENDBUDGETRESULT']._serialized_start=1525
-  _globals['_AMENDBUDGETRESULT']._serialized_end=1699
-  _globals['_AMENDBUDGETRESULT_OUTCOME']._serialized_start=1644
-  _globals['_AMENDBUDGETRESULT_OUTCOME']._serialized_end=1699
-  _globals['_LISTRUNSREQUEST']._serialized_start=1701
-  _globals['_LISTRUNSREQUEST']._serialized_end=1718
-  _globals['_RUNLIST']._serialized_start=1720
-  _globals['_RUNLIST']._serialized_end=1766
-  _globals['_RUNSUMMARY']._serialized_start=1769
-  _globals['_RUNSUMMARY']._serialized_end=2067
-  _globals['_BUDGET']._serialized_start=2070
-  _globals['_BUDGET']._serialized_end=2350
-  _globals['_TETHER']._serialized_start=2455
-  _globals['_TETHER']._serialized_end=3047
+  _globals['_CREATERUNREQUEST']._serialized_end=310
+  _globals['_RUN']._serialized_start=313
+  _globals['_RUN']._serialized_end=445
+  _globals['_TOOLSPEC']._serialized_start=447
+  _globals['_TOOLSPEC']._serialized_end=535
+  _globals['_MODELREQUEST']._serialized_start=537
+  _globals['_MODELREQUEST']._serialized_end=641
+  _globals['_MODELRESPONSE']._serialized_start=644
+  _globals['_MODELRESPONSE']._serialized_end=849
+  _globals['_TOOLCALL']._serialized_start=851
+  _globals['_TOOLCALL']._serialized_end=911
+  _globals['_TOOLCALLREQUEST']._serialized_start=913
+  _globals['_TOOLCALLREQUEST']._serialized_end=981
+  _globals['_TOOLRESULT']._serialized_start=983
+  _globals['_TOOLRESULT']._serialized_end=1068
+  _globals['_FINISHREQUEST']._serialized_start=1070
+  _globals['_FINISHREQUEST']._serialized_end=1123
+  _globals['_EVENT']._serialized_start=1125
+  _globals['_EVENT']._serialized_end=1173
+  _globals['_ASKANSWER']._serialized_start=1176
+  _globals['_ASKANSWER']._serialized_end=1332
+  _globals['_RESUMEREQUEST']._serialized_start=1334
+  _globals['_RESUMEREQUEST']._serialized_end=1403
+  _globals['_AMENDBUDGETREQUEST']._serialized_start=1406
+  _globals['_AMENDBUDGETREQUEST']._serialized_end=1541
+  _globals['_AMENDBUDGETRESULT']._serialized_start=1544
+  _globals['_AMENDBUDGETRESULT']._serialized_end=1718
+  _globals['_AMENDBUDGETRESULT_OUTCOME']._serialized_start=1663
+  _globals['_AMENDBUDGETRESULT_OUTCOME']._serialized_end=1718
+  _globals['_STEERREQUEST']._serialized_start=1720
+  _globals['_STEERREQUEST']._serialized_end=1822
+  _globals['_STEERRESULT']._serialized_start=1825
+  _globals['_STEERRESULT']._serialized_end=1998
+  _globals['_STEERRESULT_OUTCOME']._serialized_start=1944
+  _globals['_STEERRESULT_OUTCOME']._serialized_end=1998
+  _globals['_STEERNOTES']._serialized_start=2000
+  _globals['_STEERNOTES']._serialized_end=2049
+  _globals['_STEERNOTE']._serialized_start=2051
+  _globals['_STEERNOTE']._serialized_end=2100
+  _globals['_LISTRUNSREQUEST']._serialized_start=2102
+  _globals['_LISTRUNSREQUEST']._serialized_end=2119
+  _globals['_RUNLIST']._serialized_start=2121
+  _globals['_RUNLIST']._serialized_end=2167
+  _globals['_RUNSUMMARY']._serialized_start=2170
+  _globals['_RUNSUMMARY']._serialized_end=2468
+  _globals['_BUDGET']._serialized_start=2471
+  _globals['_BUDGET']._serialized_end=2751
+  _globals['_TETHER']._serialized_start=2856
+  _globals['_TETHER']._serialized_end=3562
 # @@protoc_insertion_point(module_scope)

@@ -95,6 +95,9 @@ jobs:
       # The v0.3 demo with the scripted model: record, replay, re-prompt, diff.
       - run: cargo build -p tether-cli
       - run: PATH="$PWD/target/debug:$PATH" python examples/replays/demo.py
+      # A loop that reads its notes, with one posted to it by `tether steer`.
+      - run: |
+          PATH="$PWD/target/debug:$PATH" python examples/raw-loop-py/agent.py --steer "Keep the greeting short." | grep "note from operator: Keep the greeting short."
       # A framework's own loop through the SDK, with the scripted model.
       - run: pip install -r examples/openai-agents-sdk/requirements.txt
       - run: PATH="$PWD/target/debug:$PATH" python examples/openai-agents-sdk/agent.py
