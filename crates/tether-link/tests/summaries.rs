@@ -972,3 +972,69 @@ fn a_note_is_no_step_and_no_tool_call_and_is_listed_on_the_step_it_lands_in() {
         assert!(lines.contains(&line), "{line:?} in {lines:?}");
     }
 }
+
+/// The first events of a fork that keeps its parent up to step 2, by which
+/// the parent had spent `usd`.
+fn fork_opening(usd: f64) -> Trace {
+    let mut trace = Trace { events: Vec::new() };
+    let parent = json!({"run_id": "run_parent", "step": 2, "seq": 19, "hash": "blake3:ab"});
+    let created = trace.push(
+        2,
+        None,
+        "run.created",
+        json!({"agent": "main", "parent": parent}),
+    );
+    trace.push(
+        2,
+        None,
+        "run.state",
+        json!({"state": "running", "reason": "forked"}),
+    );
+    trace.push(2, Some(created), "budget.tick", budget(usd));
+    trace.push(2, None, "checkpoint", json!({"step": 2, "snapshot": null}));
+    trace
+}
+
+#[test]
+fn a_forks_steps_start_after_the_one_it_keeps_and_cost_what_the_fork_spent() {
+    // The parent had spent fifty cents. The fork's own two steps cost two
+    // cents and three.
+    let mut trace = fork_opening(0.50);
+    trace.allowed_step(3, 0.52);
+    trace.allowed_step(4, 0.55);
+
+    let summaries = step_summaries(&trace.events, &no_blobs, None);
+
+    // Its steps are numbered on from its parent's, so they do not count
+    // from 1, and its opening is no turn: the first step it has is the
+    // first it did.
+    let steps: Vec<u32> = summaries.iter().map(|s| s.step).collect();
+    assert_eq!(steps, [3, 4]);
+    let costs: Vec<i64> = summaries.iter().map(|s| s.cost_usd_micros).collect();
+    assert_eq!(costs, [20_000, 30_000], "not charged with the parent's");
+    // What the run has cost in all is still the whole of it.
+    let so_far: Vec<i64> = summaries.iter().map(|s| s.cumulative_usd_micros).collect();
+    assert_eq!(so_far, [520_000, 550_000]);
+    assert!(summaries
+        .iter()
+        .all(|s| !marker_kinds(s).contains(&marker::Kind::CostSpike)));
+}
+
+#[test]
+fn a_fork_halted_by_its_budget_before_its_first_call_is_one_halt_step_that_cost_nothing() {
+    let mut trace = fork_opening(0.50);
+    trace.push(
+        2,
+        None,
+        "run.state",
+        json!({"state": "halted", "reason": "budget exceeded: max_usd (0.5 of 0.25)"}),
+    );
+
+    let summaries = step_summaries(&trace.events, &no_blobs, None);
+
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0].step, 2);
+    assert_eq!(summaries[0].kind(), StepKind::Halt);
+    assert_eq!(summaries[0].cost_usd_micros, 0);
+    assert_eq!(summaries[0].cumulative_usd_micros, 500_000);
+}

@@ -28,10 +28,10 @@ use tether_models::{
 use tether_policy::budget::Field;
 use tether_policy::{KillSwitch, Limits, OnTimeout, Policy, RunCtx, Verdict};
 use tether_trace::blob::hash_bytes;
-use tether_trace::{BlobStore, TraceError, TraceReader};
+use tether_trace::{BlobStore, TraceError};
 use tether_types::{
-    BudgetSnapshot, Decision, Event, EventType, ModelRequest, ModelResponse, Payload, Price,
-    RunState, ToolCall, ToolResult, Usage, TETHER_SERVER,
+    BudgetSnapshot, Decision, Event, EventType, ForkParent, ModelRequest, ModelResponse, Payload,
+    Price, RunState, ToolCall, ToolResult, Usage, TETHER_SERVER,
 };
 
 use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
@@ -111,10 +111,71 @@ pub struct ReplayParts {
     pub state: Arc<ReplayState>,
 }
 
+/// The blob stores a recording reads from: the one beside its trace and,
+/// for a fork, the one beside each trace it carries events of. A blob is
+/// looked for in each in turn.
+#[derive(Clone)]
+pub(crate) struct Stores(Vec<BlobStore>);
+
+impl Stores {
+    fn find<T>(
+        &self,
+        hash: &str,
+        read: impl Fn(&BlobStore) -> Result<T, TraceError>,
+    ) -> Result<T, TraceError> {
+        let mut missing = TraceError::MissingBlob(hash.to_owned());
+        for store in &self.0 {
+            match read(store) {
+                Err(e @ TraceError::MissingBlob(_)) => missing = e,
+                found => return found,
+            }
+        }
+        Err(missing)
+    }
+
+    fn get(&self, hash: &str) -> Result<Vec<u8>, TraceError> {
+        self.find(hash, |store| store.get(hash))
+    }
+
+    fn check(&self, hash: &str) -> Result<u64, TraceError> {
+        self.find(hash, |store| store.check(hash))
+    }
+}
+
+/// One trace's stretch of a recording's events.
+#[derive(Clone)]
+struct Stretch {
+    /// The run whose trace holds them.
+    run: String,
+    /// Where it starts in the recording's events.
+    start: u64,
+    /// The trace itself.
+    trace: std::path::PathBuf,
+}
+
 /// A trace loaded for replay.
+///
+/// A fork is loaded as the run it is: the events it carries of each
+/// ancestor, then its own, numbered as one list (see
+/// [`tether_trace::fork::History::joined`]). Every `seq` this type takes
+/// or gives is one of that list, which for a run that is no fork is the
+/// trace's own.
 pub struct Recording {
     events: Vec<Event>,
-    blobs: BlobStore,
+    blobs: Stores,
+    /// The traces the events come from, in order. One, for a run that is
+    /// no fork.
+    stretches: Vec<Stretch>,
+    /// The parent the run was forked from, if it is a fork.
+    parent: Option<ForkParent>,
+}
+
+/// Where a run is forked: the reference its fork carries, and the part of
+/// the run the fork keeps.
+pub struct ForkPoint {
+    pub parent: ForkParent,
+    /// The run up to there, as a recording of its own.
+    pub kept: Recording,
 }
 
 /// How the recorded run was halted, when it was.
@@ -130,29 +191,164 @@ fn halt_reason(events: &[Event]) -> Option<&str> {
 }
 
 impl Recording {
-    /// Read and verify a trace.
+    /// Read and verify a trace and, if it is a fork, what it carries of
+    /// the runs it was forked from.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ReplayError> {
         let path = path.as_ref();
-        let events: Vec<Event> = TraceReader::open(path)?.collect::<Result<_, _>>()?;
+        let history = tether_trace::fork::history(path)?;
         if !matches!(
-            events.first().map(|e| &e.body),
+            history.own.first().map(|e| &e.body),
             Some(EventType::RunCreated(_))
         ) {
             return Err(invalid("it does not start with run.created"));
         }
+        let mut stretches = Vec::new();
+        let mut start = 0;
+        let parts = history
+            .inherited
+            .iter()
+            .map(|part| (&part.events, part.trace.as_path()));
+        for (events, trace) in parts.chain(std::iter::once((&history.own, path))) {
+            stretches.push(Stretch {
+                run: events.first().map(|e| e.run.0.clone()).unwrap_or_default(),
+                start,
+                trace: trace.to_owned(),
+            });
+            start += events.len() as u64;
+        }
         Ok(Self {
-            events,
-            blobs: BlobStore::for_trace(path),
+            events: history.joined(),
+            blobs: Stores(history.stores(BlobStore::for_trace(path))),
+            stretches,
+            parent: history.parent().cloned(),
         })
     }
 
+    /// The run's events: for a fork, the ones it carries of its ancestors
+    /// first, with every `seq` numbered across the whole.
     pub fn events(&self) -> &[Event] {
         &self.events
     }
 
+    /// The parent the run was forked from, if it is a fork.
+    pub fn parent(&self) -> Option<&ForkParent> {
+        self.parent.as_ref()
+    }
+
+    /// How many of [`Recording::events`] the run carries by reference: add
+    /// it to a `seq` of the trace itself to get the `seq` used here. 0 for
+    /// a run that is no fork.
+    pub fn carried(&self) -> u64 {
+        self.stretches.last().map_or(0, |own| own.start)
+    }
+
+    /// Where a fork that keeps the run up to the end of `step` starts.
+    ///
+    /// The end of a step is its last event, leaving out the `run.state`
+    /// and `run.finished` that ended the run if the step is its last: a
+    /// fork carries on from there, which a run that has ended does not.
+    /// The reference names the trace that holds that event, which for a
+    /// step this run itself carries by reference is an ancestor's.
+    pub fn fork_point(&self, step: u64) -> Result<ForkPoint, ReplayError> {
+        if self.model_only() {
+            return Err(invalid(
+                "the run was model-only: its agent ran its own tools, which a fork would have \
+                 to run again and does not have",
+            ));
+        }
+        let agents_own = self.events.iter().any(|event| {
+            matches!(&event.body, EventType::ToolCall(call) if call.server == crate::AGENT_SERVER)
+        });
+        if agents_own {
+            return Err(invalid(
+                "the run's agent ran tools of its own, which a fork does not have",
+            ));
+        }
+        let effective = tether_trace::effective(&self.events);
+        let last_step = effective.iter().map(|e| e.step).max().unwrap_or(0);
+        if step == 0 || step > last_step {
+            return Err(invalid(format!(
+                "it has no step {step} to fork at; its steps are 1 to {last_step}"
+            )));
+        }
+        let ended = effective.iter().rev().find_map(|e| match &e.body {
+            EventType::RunStateChanged { state, .. } => Some(*state),
+            _ => None,
+        });
+        let under_way = matches!(
+            ended,
+            Some(RunState::Running | RunState::Suspended | RunState::Created) | None
+        );
+        if step == last_step && under_way {
+            return Err(invalid(format!(
+                "step {step} is not over: the run has not ended and is still in it. Fork at an \
+                 earlier step, or once the run has halted or finished"
+            )));
+        }
+        let end = effective.iter().rev().find(|e| {
+            e.step == step
+                && !matches!(
+                    e.body,
+                    EventType::RunCreated(_)
+                        | EventType::RunStateChanged { .. }
+                        | EventType::RunFinished(_)
+                )
+        });
+        let Some(end) = end else {
+            return Err(invalid(format!("step {step} has nothing in it")));
+        };
+        let answered = effective
+            .iter()
+            .any(|e| e.step == step && matches!(e.body, EventType::ModelResponse(_)));
+        if !answered {
+            return Err(invalid(format!(
+                "step {step} has no answer from the model, so there is nothing after it to \
+                 carry on from; fork at an earlier step"
+            )));
+        }
+        let stretch = self
+            .stretches
+            .iter()
+            .rev()
+            .find(|stretch| stretch.start <= end.seq)
+            .ok_or_else(|| invalid("its events belong to no trace"))?;
+        // A fork finds its parent by name: `<run id>.jsonl`, beside it.
+        let named = format!("{}.jsonl", stretch.run);
+        let found = stretch.trace.file_name().and_then(|name| name.to_str());
+        if found != Some(named.as_str()) || !tether_trace::fork::is_plain_run_id(&stretch.run) {
+            return Err(invalid(format!(
+                "{} holds the run {:?}, and a fork looks for its parent's trace under the \
+                 run's id; name the trace {named} first",
+                stretch.trace.display(),
+                stretch.run
+            )));
+        }
+        let parent = ForkParent {
+            run_id: stretch.run.clone(),
+            step,
+            seq: end.seq - stretch.start,
+            hash: end.hash.clone(),
+        };
+        let kept = Self {
+            events: self.events[..=end.seq as usize].to_vec(),
+            blobs: self.blobs.clone(),
+            stretches: self
+                .stretches
+                .iter()
+                .filter(|stretch| stretch.start <= end.seq)
+                .cloned()
+                .collect(),
+            parent: self.parent.clone(),
+        };
+        Ok(ForkPoint { parent, kept })
+    }
+
+    /// The `run.created` of the run itself, which for a fork is the one
+    /// in its own trace and comes after what it carries.
     fn created(&self) -> &Value {
-        match &self.events[0].body {
-            EventType::RunCreated(data) => data,
+        let own = self.carried() as usize;
+        match self.events.get(own).map(|event| &event.body) {
+            Some(EventType::RunCreated(data)) => data,
             _ => &Value::Null,
         }
     }
@@ -168,9 +364,13 @@ impl Recording {
     /// resume went back over holds too, since it was the operator's doing
     /// and not part of the step that is done again.
     pub fn amends_in_force(&self) -> Vec<(Field, serde_json::Number)> {
-        let since = tether_trace::resumed::policies(&self.events)
-            .last()
-            .map_or(0, |(seq, _)| *seq);
+        // A fork that kept its parent's policy records it again in its own
+        // `run.created`, and that is no change of policy.
+        let policies = tether_trace::resumed::policies(&self.events);
+        let came_in = (0..policies.len())
+            .rev()
+            .find(|at| *at == 0 || policies[*at].1 != policies[*at - 1].1);
+        let since = came_in.map_or(0, |at| policies[at].0);
         self.events
             .iter()
             .filter(|event| event.seq > since)
@@ -466,6 +666,12 @@ impl Recording {
                 "it was resumed, and replaying a resumed trace is not supported yet",
             ));
         }
+        if self.parent.is_some() {
+            return Err(invalid(
+                "it is a fork, and replaying a fork is not supported yet. Its parent can be \
+                 replayed, and `tether diff` shows where the two part",
+            ));
+        }
         self.check_blobs()?;
         let state = Arc::new(ReplayState::default());
         let kill = KillSwitch::new();
@@ -641,6 +847,20 @@ impl Recording {
         });
         // With no checkpoint the run goes back to its start.
         let (step, upto) = checkpoint.unwrap_or((0, 1));
+        self.plan_from(step, upto)
+    }
+
+    /// Work out how a fork that keeps all of this recording carries on:
+    /// from its last event, which is the end of `step`. For the `kept`
+    /// part of a [`ForkPoint`].
+    pub fn fork_plan(&self, step: u64) -> Result<ResumePlan, ReplayError> {
+        let upto = self.events.last().map_or(0, |event| event.seq);
+        self.plan_from(step, upto)
+    }
+
+    /// How the run carries on from the event `upto`, the end of `step`.
+    fn plan_from(&self, step: u64, upto: u64) -> Result<ResumePlan, ReplayError> {
+        let effective = tether_trace::effective(&self.events);
         let standing = |seq: u64| effective.iter().any(|e| e.seq == seq);
         let before = || effective.iter().filter(move |e| e.seq <= upto);
 
@@ -718,7 +938,7 @@ impl Recording {
 }
 
 /// A stored message, read back.
-fn message_from(blobs: &BlobStore, hash: &str) -> Result<Message, ReplayError> {
+fn message_from(blobs: &Stores, hash: &str) -> Result<Message, ReplayError> {
     let bytes = blobs.get(hash)?;
     serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("blob {hash} is not a message: {e}")))
@@ -726,7 +946,7 @@ fn message_from(blobs: &BlobStore, hash: &str) -> Result<Message, ReplayError> {
 
 /// A recorded `model.response` as the completion the agent got, with its
 /// message and its raw body read from the store.
-fn completion_from(blobs: &BlobStore, response: &ModelResponse) -> Result<Completion, ReplayError> {
+fn completion_from(blobs: &Stores, response: &ModelResponse) -> Result<Completion, ReplayError> {
     Ok(Completion {
         message: message_from(blobs, &response.message)?,
         model: None,
@@ -743,7 +963,7 @@ fn completion_from(blobs: &BlobStore, response: &ModelResponse) -> Result<Comple
 }
 
 /// A recorded result with its content in full.
-fn whole_result(blobs: &BlobStore, result: &ToolResult) -> Result<ToolResult, ReplayError> {
+fn whole_result(blobs: &Stores, result: &ToolResult) -> Result<ToolResult, ReplayError> {
     let content = match &result.content {
         Payload::Blob { blob, .. } => {
             let bytes = blobs.get(blob)?;
@@ -786,7 +1006,7 @@ struct ReplayModel {
     provider: String,
     calls: Mutex<Vec<ModelCall>>,
     /// Where the recorded messages and bodies are read from, as needed.
-    blobs: BlobStore,
+    blobs: Stores,
     served: Mutex<Served>,
     live: Option<Arc<dyn ModelAdapter>>,
     state: Arc<ReplayState>,
@@ -874,7 +1094,7 @@ struct ReplayTools {
     specs: Vec<ToolSpec>,
     servers: Vec<tether_mcp::ServerInfo>,
     calls: Mutex<Vec<ToolCallRecord>>,
-    blobs: BlobStore,
+    blobs: Stores,
     caught_up: AtomicBool,
     live: Option<Arc<dyn McpClient>>,
     state: Arc<ReplayState>,

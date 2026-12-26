@@ -9,6 +9,7 @@ mod budget;
 mod diff;
 mod eval;
 mod export;
+mod fork;
 mod pack;
 mod policy_test;
 mod replay;
@@ -368,11 +369,66 @@ enum Cmd {
         #[arg(long)]
         trust_recorded_servers: bool,
     },
+    /// Start a new run from the end of a step of another, to try the rest
+    /// of it another way: under another policy, or just again.
+    ///
+    /// The fork gets a new run id and a trace of its own beside the
+    /// parent's, which is left as it is. It keeps the parent's steps 1 to
+    /// `--at` by reference and holds no copy of them: its `run.created`
+    /// names the parent, the last event it keeps and the parent's hash
+    /// there, and `tether verify` on the fork checks the parent against
+    /// that. `tether pack` puts what it refers to in the tar. From the next
+    /// step on it runs live, as `tether resume` does: the real model, real
+    /// tools in a fresh workspace `<fork>.workspace` rebuilt by running
+    /// again the calls the parent made before, and a plain tool loop in
+    /// place of the agent's program, which is not run again. Calls the
+    /// parent made to an external server are not made again.
+    ///
+    /// The fork starts with what the parent had used of its budgets by the
+    /// end of the step, so a `--policy` with a limit below that halts it
+    /// before its first call. `tether diff <run> <fork>` shows where the
+    /// two part. A run whose agent ran its own tools cannot be forked.
+    /// Exits 0 if the fork finished, 1 if it halted and 2 if it could not
+    /// be made.
+    Fork {
+        /// Path of the `<run>.jsonl` to fork.
+        run: PathBuf,
+        /// The last step the fork keeps. It goes live at the step after.
+        #[arg(long)]
+        at: u64,
+        /// Hold the fork to this policy in place of its parent's. The MCP
+        /// servers it names must be the ones the parent had. All four
+        /// budget limits are then this policy's; without `--policy` the
+        /// parent's limits hold, with any `tether budget amend` made up to
+        /// the step.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Why the fork was made, recorded on it as a `steer.note`. It
+        /// goes through the fork's policy as any note does. Nothing reads
+        /// it to the model: a fork is carried on by a plain loop, and a
+        /// note is put in no model request.
+        #[arg(long)]
+        note: Option<String>,
+        /// A script to stand in for the live model, as in `tether run`. Its
+        /// replies are the ones still to come.
+        #[arg(long)]
+        script: Option<PathBuf>,
+        /// Start the MCP servers the parent's recorded policy names. Needed
+        /// to fork a run that used any, and only right for a trace you
+        /// made: a stdio server is a command to run.
+        #[arg(long)]
+        trust_recorded_servers: bool,
+    },
     /// Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`.
+    ///
+    /// For a fork, the parent's trace beside it is checked too, up to the
+    /// event the fork names, and it fails if the parent is missing or is
+    /// not the one the fork was made from.
     Verify { run: String },
     /// Bundle a trace and the blobs it refers to into one tar, after
     /// verifying it. `inspect`, `verify`, `diff` and `replay` take the tar
-    /// in place of a `<run>.jsonl`.
+    /// in place of a `<run>.jsonl`. The tar of a fork also holds the events
+    /// it keeps of its parent, so it stands alone.
     Pack {
         /// Path of the `<run>.jsonl` to pack.
         run: PathBuf,
@@ -586,6 +642,31 @@ async fn main() -> anyhow::Result<()> {
             let (policy, script) = (policy.as_deref(), script.as_deref());
             resume::resume(&run, policy, script, trust_recorded_servers).await
         }
+        Cmd::Fork {
+            run,
+            at,
+            policy,
+            note,
+            script,
+            trust_recorded_servers,
+        } => {
+            let options = fork::Options {
+                run: &run,
+                at,
+                policy: policy.as_deref(),
+                note,
+                script: script.as_deref(),
+                trust_recorded_servers,
+            };
+            match fork::fork(options).await {
+                Ok(true) => Ok(()),
+                Ok(false) => std::process::exit(1),
+                Err(e) => {
+                    eprintln!("Error: {e:#}");
+                    std::process::exit(2)
+                }
+            }
+        }
         Cmd::Pack { run, out } => pack::pack(&run, out.as_deref()),
         Cmd::Unpack { tar, dir } => pack::unpack(&tar, dir.as_deref()),
         Cmd::Eval {
@@ -639,9 +720,13 @@ fn is_broken_pipe(e: &anyhow::Error) -> bool {
 fn verify_trace(path: &str) -> anyhow::Result<()> {
     let report = verify(path)?;
     let mut out = io::stdout().lock();
+    let kept = match report.inherited {
+        0 => String::new(),
+        n => format!(" and {n} kept of the runs it was forked from"),
+    };
     writeln!(
         out,
-        "ok: {} events, {} blobs ({} bytes), head {}",
+        "ok: {} events{kept}, {} blobs ({} bytes), head {}",
         report.events, report.blobs, report.blob_bytes, report.head
     )?;
     Ok(())
@@ -671,7 +756,14 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
     match &event.body {
         EventType::RunCreated(data) => {
             let tools = data["tools"].as_array().map_or(0, Vec::len);
-            ("run.created", format!("run {}, {tools} tools", event.run.0))
+            let mut line = format!("run {}, {tools} tools", event.run.0);
+            if let Some(parent) = tether_trace::fork::parent_of(event) {
+                line.push_str(&format!(
+                    ", forked from {} after step {} (its seq {}, {})",
+                    parent.run_id, parent.step, parent.seq, parent.hash
+                ));
+            }
+            ("run.created", line)
         }
         EventType::RunStateChanged {
             state,

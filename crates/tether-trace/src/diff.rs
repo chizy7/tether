@@ -16,6 +16,12 @@
 //! A trace that was resumed is compared as the run it became. The part of a
 //! step that was under way when the run halted, and was done again after the
 //! resume, is left out.
+//!
+//! A fork is compared as the run it is, the steps it keeps of its parent
+//! included: give [`diff`] its events from
+//! [`History::joined`](crate::fork::History::joined). Against its parent
+//! those steps are then equal, as they are the same events, and the diff
+//! starts where the two part.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -245,7 +251,12 @@ fn compared(events: &[Event]) -> Compared {
     for event in crate::resumed::effective(events) {
         let item = match &event.body {
             EventType::RunCreated(data) => {
-                out.policy.push(data["policy"].clone());
+                // A fork read with what it keeps of its parent has a
+                // `run.created` where it began. If it kept the parent's
+                // policy, that is the same policy again and no change.
+                if out.policy.last() != Some(&data["policy"]) {
+                    out.policy.push(data["policy"].clone());
+                }
                 continue;
             }
             EventType::RunStateChanged {

@@ -310,10 +310,40 @@ pub struct VerifyReport {
     pub blob_bytes: u64,
     /// Hash of the last event; empty for an empty trace.
     pub head: String,
+    /// For a fork: how many events it carries by reference, each checked
+    /// in the trace of the ancestor that holds it. Their blobs are checked
+    /// too, and counted in `blobs`. 0 for a run that is not a fork.
+    pub inherited: u64,
+}
+
+/// The blobs `events` refer to that `seen` does not have yet, checked in
+/// `store` and added to `report`.
+fn check_blobs<'a>(
+    events: impl IntoIterator<Item = &'a Event>,
+    store: &BlobStore,
+    seen: &mut HashSet<String>,
+    report: &mut VerifyReport,
+) -> Result<()> {
+    for event in events {
+        for hash in blob_refs(&event.body) {
+            if !seen.contains(&hash) {
+                report.blob_bytes += store.check(&hash)?;
+                report.blobs += 1;
+                seen.insert(hash);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Verify a whole trace: the hash chain, then that every referenced blob is
 /// in the store beside it and still matches its hash.
+///
+/// A fork carries its parent's events by reference, so its parent is
+/// verified with it: the parent's trace is opened, its chain is checked up
+/// to the `seq` the fork names, and the hash there must be the one the
+/// fork was made from. The blobs those events refer to are checked in the
+/// parent's store. A parent that is missing or that differs is an error.
 pub fn verify(path: impl AsRef<Path>) -> Result<VerifyReport> {
     let path = path.as_ref();
     let store = BlobStore::for_trace(path);
@@ -324,17 +354,24 @@ pub fn verify(path: impl AsRef<Path>) -> Result<VerifyReport> {
         blobs: 0,
         blob_bytes: 0,
         head: String::new(),
+        inherited: 0,
     };
+    let mut created = None;
     for event in reader.by_ref() {
         let event = event?;
         report.events += 1;
-        for hash in blob_refs(&event.body) {
-            if seen.insert(hash.clone()) {
-                report.blob_bytes += store.check(&hash)?;
-                report.blobs += 1;
-            }
+        check_blobs([&event], &store, &mut seen, &mut report)?;
+        if event.seq == 0 {
+            created = Some(event);
         }
     }
     report.head = reader.head().to_owned();
+    // Each store is checked for what its own trace refers to, so a blob
+    // the fork and its parent both name is counted once for each.
+    for part in crate::fork::ancestors(path, created.as_ref())? {
+        report.inherited += part.events.len() as u64;
+        let store = BlobStore::for_trace(&part.trace);
+        check_blobs(&part.events, &store, &mut HashSet::new(), &mut report)?;
+    }
     Ok(report)
 }

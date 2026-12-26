@@ -7,6 +7,9 @@
 //! <run>.blobs/blake3/ab/abcd...   content-addressed payloads over INLINE_LIMIT
 //! ```
 //!
+//! A fork's trace holds what the fork did and names its parent's for the
+//! rest; see [`fork`].
+//!
 //! The writer is the single owner of the file; `tether-core` feeds it from a
 //! channel so events have a total order and the hash chain is computed in one
 //! place. There is no index: readers go through the file, which
@@ -47,6 +50,18 @@ pub enum TraceError {
     BlobNotAFile(String),
     #[error("not a blob hash: {0:?}")]
     InvalidBlobHash(String),
+    #[error("the parent run {run} is not at {}, so the events this fork carries by reference cannot be read", path.display())]
+    ParentMissing {
+        run: String,
+        path: std::path::PathBuf,
+    },
+    #[error("the parent run {run} is not the one this fork was made from: at seq {seq} it should hash to {expected}, found {found}")]
+    ParentDiffers {
+        run: String,
+        seq: u64,
+        expected: String,
+        found: String,
+    },
     #[error("pack: {0}")]
     Pack(String),
     #[error("{0} is being written by another process; a trace has one writer")]
@@ -64,6 +79,7 @@ pub type Result<T> = std::result::Result<T, TraceError>;
 pub mod blob;
 mod chain;
 pub mod diff;
+pub mod fork;
 pub mod pack;
 pub mod reader;
 pub mod resumed;

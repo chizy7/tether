@@ -2456,3 +2456,172 @@ async fn a_steerable_run_says_so_in_run_created_and_no_other_does() {
     drop(Run::start(config, deps()).await.expect("start"));
     assert!(created(&plain).get("steerable").is_none());
 }
+
+// ---------- forks ----------
+
+fn allow_all_with(limits: &str) -> String {
+    format!("[budget]\n{limits}\n\n[[rule]]\nname = \"all\"\naction = \"allow\"\n")
+}
+
+/// Fork the run at `parent` after `step`, under `policy` if one is given,
+/// and let go of the fork at once. Returns the fork's trace.
+async fn fork_of(
+    parent: &Path,
+    child: &str,
+    step: u64,
+    policy: Option<&str>,
+) -> Result<PathBuf, String> {
+    use tether_core::fork::{child_trace, Prepared};
+    use tether_core::resume::ResumeWith;
+    let recording = tether_core::Recording::load(parent).expect("load");
+    let prepared =
+        Prepared::new(&recording, step, policy.map(str::to_owned)).map_err(|e| e.to_string())?;
+    assert_eq!(prepared.policy_changed(), policy.is_some());
+    assert_eq!(prepared.parent().step, step);
+    let run = RunId(child.to_owned());
+    let trace = child_trace(parent, &run);
+    let with = ResumeWith {
+        model: Arc::new(FakeAdapter::new([])),
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+    };
+    let forked = prepared
+        .start(&trace, run, with)
+        .await
+        .map_err(|e| e.to_string())?;
+    assert_eq!(forked.step, step);
+    forked.run.release().await;
+    Ok(trace)
+}
+
+#[tokio::test]
+async fn a_fork_starts_with_its_parents_spend_and_amends_and_a_policy_of_its_own_replaces_them() {
+    let dir = trace_path("fork_budget");
+    let parent = dir.with_file_name("run_p.jsonl");
+    let spent = Usage {
+        input_tokens: 10,
+        output_tokens: 5,
+        ..Usage::default()
+    };
+    let replies = [
+        Completion::text("a").with_usage(spent),
+        Completion::text("b").with_usage(spent),
+        Completion::text("c"),
+    ];
+    let config = RunConfig::new(RunId("run_p".into()), &parent);
+    let deps = RunDeps {
+        model: Arc::new(FakeAdapter::new(replies)),
+        tools: Arc::new(EchoTools::default()),
+        policy: Arc::new(
+            RulePolicy::from_toml(&allow_all_with("max_tool_calls = 1")).expect("policy"),
+        ),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: StepClock::new(),
+        replay: None,
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    run.complete(request("one")).await.expect("first");
+    // Amended in step 1: two amends of one limit, and one of another.
+    for (field, to) in [
+        ("max_tool_calls", 3.0),
+        ("max_tool_calls", 5.0),
+        ("max_tokens", 9000.0),
+    ] {
+        assert!(amend_now(&mut run, amend_of(field, to)).await.allowed);
+    }
+    run.complete(request("two")).await.expect("second");
+    run.complete(request("three")).await.expect("third");
+    run.release().await;
+    let before = fs::read(&parent).expect("read parent");
+
+    // What a fork opens with: `run.created` naming the parent, the marker,
+    // the tick with what the parent had used, and a checkpoint.
+    let opening = |trace: &Path| {
+        let events = read(trace);
+        let types: Vec<String> = events.iter().take(4).map(type_of).collect();
+        assert_eq!(
+            types,
+            ["run.created", "run.state", "budget.tick", "checkpoint"]
+        );
+        assert!(matches!(
+            &events[1].body,
+            EventType::RunStateChanged { state: RunState::Running, reason, .. } if reason == "forked"
+        ));
+        let parent = tether_trace::fork::parent_of(&events[0]).expect("a parent");
+        let EventType::BudgetTick { budget, price } = &events[2].body else {
+            panic!("not a tick: {:?}", events[2]);
+        };
+        assert!(price.is_none());
+        assert_eq!(events[2].parent, Some(0));
+        assert!(events.iter().all(|event| event.step == parent.step));
+        (parent, *budget)
+    };
+
+    // Under the parent's policy the amends made by then hold, and the fork
+    // has used what the parent had by the end of the step it keeps.
+    let after_1 = fork_of(&parent, "run_c1", 1, None).await.expect("fork");
+    let (named, budget) = opening(&after_1);
+    assert_eq!((named.run_id.as_str(), named.step), ("run_p", 1));
+    let kept = &read(&parent)[named.seq as usize];
+    assert_eq!(kept.hash, named.hash);
+    assert!(matches!(kept.body, EventType::Checkpoint { step: 1, .. }));
+    assert_eq!(
+        (budget.tool_calls_limit, budget.tokens_limit),
+        (Some(5), Some(9000))
+    );
+    assert_eq!(budget.tokens_used, 15);
+    verify(&after_1).expect("the fork verifies");
+
+    let after_2 = fork_of(&parent, "run_c2", 2, None).await.expect("fork");
+    let (named, budget) = opening(&after_2);
+    assert_eq!(named.step, 2);
+    assert_eq!(budget.tokens_used, 30);
+    assert_eq!(budget.tokens_limit, Some(9000));
+
+    // A policy of the fork's own brings its own limits, all four: the
+    // amended one is the file's, and the one the file leaves out is gone.
+    let given = allow_all_with("max_tool_calls = 2");
+    let own = fork_of(&parent, "run_c3", 2, Some(&given))
+        .await
+        .expect("fork");
+    let (_, budget) = opening(&own);
+    assert_eq!(
+        (budget.tool_calls_limit, budget.tokens_limit),
+        (Some(2), None)
+    );
+    assert_eq!(
+        budget.tokens_used, 30,
+        "what was used is the parent's still"
+    );
+
+    // The step the parent is still in is not forked at, nor one it has not.
+    let under_way = fork_of(&parent, "run_c4", 3, None)
+        .await
+        .expect_err("still in step 3");
+    assert!(under_way.contains("step 3 is not over"), "{under_way}");
+    let none = fork_of(&parent, "run_c5", 4, None)
+        .await
+        .expect_err("no step 4");
+    assert!(none.contains("steps are 1 to 3"), "{none}");
+    assert!(!parent.with_file_name("run_c4.jsonl").exists());
+
+    // A fork's id is new, and its trace is never written over.
+    let taken = fork_of(&parent, "run_c1", 1, None)
+        .await
+        .expect_err("run_c1 is there");
+    assert!(taken.contains("never written over"), "{taken}");
+
+    // The parent was only read.
+    assert_eq!(fs::read(&parent).expect("read parent"), before);
+
+    // A trace that is not named for its run has no name to be found by.
+    let renamed = parent.with_file_name("elsewhere.jsonl");
+    fs::copy(&parent, &renamed).expect("copy");
+    let unnamed = fork_of(&renamed, "run_c6", 1, None)
+        .await
+        .expect_err("not named for its run");
+    assert!(unnamed.contains("name the trace run_p.jsonl"), "{unnamed}");
+}

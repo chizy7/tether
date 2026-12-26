@@ -34,6 +34,7 @@ impl Clock for SystemClock {
 
 pub mod amend;
 pub mod ask;
+pub mod fork;
 pub mod queue;
 pub mod replay;
 pub mod resume;
@@ -45,7 +46,8 @@ mod trace_task;
 pub use amend::{Amend, Amended, Amends};
 pub use ask::{AnswerDetail, Answerer, AskOutcome, AskRequest, Unattended};
 pub use replay::{
-    Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext, ResumePlan, Timeline,
+    ForkPoint, Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext, ResumePlan,
+    Timeline,
 };
 pub use run::{AgentCall, ResumeFrom, Run, RunConfig, RunDeps, RunError, SandboxRef, AGENT_SERVER};
 pub use steer::{Note, Posted, Steer, Steers, MAX_NOTE_BYTES};

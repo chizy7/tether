@@ -37,7 +37,7 @@ pub enum ResumeError {
     Run(#[from] RunError),
 }
 
-fn refused(what: impl std::fmt::Display, e: impl std::fmt::Display) -> ResumeError {
+pub(crate) fn refused(what: impl std::fmt::Display, e: impl std::fmt::Display) -> ResumeError {
     ResumeError::Refused(format!("{what}: {e}"))
 }
 
@@ -116,38 +116,7 @@ impl Prepared {
     /// from where the run was held to it.
     pub fn new(recording: &Recording, policy: Option<String>) -> Result<Self, ResumeError> {
         let plan = recording.resume_plan()?;
-        let in_force = recording.policy_toml();
-        let changed = policy.filter(|text| Some(text.as_str()) != in_force);
-        let policy = match (&changed, in_force) {
-            (Some(text), _) => {
-                RulePolicy::from_toml(text).map_err(|e| refused("loading the policy given", e))?
-            }
-            (None, Some(text)) => RulePolicy::from_toml(text)
-                .map_err(|e| refused("the policy recorded in the trace", e))?,
-            (None, None) => {
-                return Err(ResumeError::Refused(
-                    "the trace records no policy file, so tether cannot tell what the run was \
-                     held to; give one with --policy"
-                        .into(),
-                ))
-            }
-        };
-        if changed.is_some() {
-            // The tools a run has are listed once, in `run.created`. A policy
-            // that named other servers would give it tools the trace never
-            // listed, so the servers stay as they were.
-            let before = match in_force.map(RulePolicy::from_toml) {
-                Some(Ok(before)) => before.config().mcp_servers.clone(),
-                _ => Vec::new(),
-            };
-            if policy.config().mcp_servers != before {
-                return Err(ResumeError::Refused(
-                    "the policy given names different MCP servers from the one the run was held \
-                     to. A resume can change rules and budgets, not the servers a run has"
-                        .into(),
-                ));
-            }
-        }
+        let (policy, changed) = settle_policy(recording.policy_toml(), policy)?;
         // Under the policy the run was held to, the amends made since it
         // came in still hold, and the trace is where they are read from. A
         // changed policy brings its own limits, and they replace all four.
@@ -198,27 +167,7 @@ impl Prepared {
             steered,
         } = self;
         let workspace = trace.with_extension(format!("resume-{}.workspace", plan.resumes + 1));
-        let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
-        let spec = SandboxSpec {
-            time_limit_secs: Some(60),
-            ..SandboxSpec::new(&workspace)
-        };
-        let handle = sandbox
-            .start(&spec)
-            .await
-            .map_err(|e| refused("starting the sandbox", e))?;
-        let builtin: Arc<dyn McpClient> =
-            Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
-        let servers = tools::server_configs(&policy.config().mcp_servers);
-        let tools: Arc<dyn McpClient> = Arc::new(
-            tools::connect(Some((SERVER.to_owned(), builtin)), &servers)
-                .await
-                .map_err(|e| refused("connecting MCP servers", e))?,
-        );
-        for call in plan.earlier_calls.iter().filter(|call| !call.external) {
-            // Its result is already in the trace; only its effect is wanted.
-            let _ = tools.call(call).await;
-        }
+        let (tools, sandbox) = rebuild(&policy, &plan.earlier_calls, &workspace).await?;
 
         let config = RunConfig {
             checkpoint_every,
@@ -229,7 +178,7 @@ impl Prepared {
             model: with.model,
             tools,
             policy: Arc::new(policy),
-            sandbox: Some(SandboxRef { sandbox, handle }),
+            sandbox: Some(sandbox),
             answerer: with.answerer,
             kill: with.kill,
             clock: with.clock,
@@ -251,4 +200,79 @@ impl Prepared {
             workspace,
         })
     }
+}
+
+/// A fresh sandbox in `workspace` with the servers `policy` names
+/// connected, brought to where the run had left its old one by making
+/// `earlier_calls` again. Calls to an external server acted outside the
+/// sandbox and are never made a second time.
+pub(crate) async fn rebuild(
+    policy: &RulePolicy,
+    earlier_calls: &[tether_types::ToolCall],
+    workspace: &Path,
+) -> Result<(Arc<dyn McpClient>, SandboxRef), ResumeError> {
+    let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
+    let spec = SandboxSpec {
+        time_limit_secs: Some(60),
+        ..SandboxSpec::new(workspace)
+    };
+    let handle = sandbox
+        .start(&spec)
+        .await
+        .map_err(|e| refused("starting the sandbox", e))?;
+    let builtin: Arc<dyn McpClient> = Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
+    let servers = tools::server_configs(&policy.config().mcp_servers);
+    let tools: Arc<dyn McpClient> = Arc::new(
+        tools::connect(Some((SERVER.to_owned(), builtin)), &servers)
+            .await
+            .map_err(|e| refused("connecting MCP servers", e))?,
+    );
+    for call in earlier_calls.iter().filter(|call| !call.external) {
+        // Its result is already in the trace; only its effect is wanted.
+        let _ = tools.call(call).await;
+    }
+    Ok((tools, SandboxRef { sandbox, handle }))
+}
+
+/// The policy a run carries on under: the one `given` as the text of its
+/// file, or the one `in_force` in its trace. The second value is the given
+/// one if it is not the one already in force.
+///
+/// A given policy may change rules and budgets and not the servers a run
+/// has: the tools a run has are listed once, in `run.created`.
+pub(crate) fn settle_policy(
+    in_force: Option<&str>,
+    given: Option<String>,
+) -> Result<(RulePolicy, Option<String>), ResumeError> {
+    let changed = given.filter(|text| Some(text.as_str()) != in_force);
+    let policy = match (&changed, in_force) {
+        (Some(text), _) => {
+            RulePolicy::from_toml(text).map_err(|e| refused("loading the policy given", e))?
+        }
+        (None, Some(text)) => RulePolicy::from_toml(text)
+            .map_err(|e| refused("the policy recorded in the trace", e))?,
+        (None, None) => {
+            return Err(ResumeError::Refused(
+                "the trace records no policy file, so tether cannot tell what the run was \
+                 held to; give one with --policy"
+                    .into(),
+            ))
+        }
+    };
+    if changed.is_some() {
+        // A policy that named other servers would give the run tools the
+        // trace never listed, so the servers stay as they were.
+        let before = match in_force.map(RulePolicy::from_toml) {
+            Some(Ok(before)) => before.config().mcp_servers.clone(),
+            _ => Vec::new(),
+        };
+        if policy.config().mcp_servers != before {
+            return Err(ResumeError::Refused(
+                "the policy given names different MCP servers from the one the run was held \
+                 to. It can change rules and budgets, not the servers a run has"
+                    .into(),
+            ));
+        }
+    }
+    Ok((policy, changed))
 }

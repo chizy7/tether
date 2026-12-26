@@ -5,20 +5,66 @@ use std::path::Path;
 
 use anyhow::Context;
 use tether_trace::diff::{diff, Counts, DecisionSide, Divergence, Side, TraceDiff};
-use tether_trace::{BlobStore, TraceReader};
+use tether_trace::fork::{history, History};
+use tether_trace::BlobStore;
 use tether_types::Event;
 
 use crate::{clip, printable};
 
-fn read(path: &str) -> anyhow::Result<Vec<Event>> {
-    let reader = TraceReader::open(path).with_context(|| format!("opening {path}"))?;
-    reader
-        .collect::<Result<_, _>>()
-        .with_context(|| format!("reading {path}"))
+/// A trace read for a diff. A fork is compared as the whole run it is:
+/// the steps it keeps of its parent, then its own.
+struct Read {
+    history: History,
+    /// Every event of the run, numbered across the whole.
+    events: Vec<Event>,
 }
 
-fn run_of(events: &[Event]) -> &str {
-    events.first().map_or("empty trace", |event| &event.run.0)
+fn read(path: &str) -> anyhow::Result<Read> {
+    let history = history(path).with_context(|| format!("opening {path}"))?;
+    let events = history.joined();
+    Ok(Read { history, events })
+}
+
+impl Read {
+    fn run(&self) -> &str {
+        self.history
+            .own
+            .first()
+            .map_or("empty trace", |event| &event.run.0)
+    }
+
+    /// How the trace is named in the first lines of a diff.
+    fn title(&self) -> String {
+        let own = self.history.own.len();
+        match self.history.parent() {
+            None => format!("{} ({own} events)", self.run()),
+            Some(parent) => format!(
+                "{} ({own} events, forked from {} after step {})",
+                self.run(),
+                parent.run_id,
+                parent.step
+            ),
+        }
+    }
+
+    /// Give `side` the `seq` its event has in the trace that holds it. An
+    /// event the run keeps of an ancestor is said to be that run's.
+    fn place(&self, side: &mut Option<Side>) {
+        let Some(side) = side else {
+            return;
+        };
+        let mut start = 0;
+        for part in &self.history.inherited {
+            let len = part.events.len() as u64;
+            if side.seq < start + len {
+                side.seq -= start;
+                side.summary = format!("in {}: {}", part.parent.run_id, side.summary);
+                return;
+            }
+            start += len;
+        }
+        side.seq -= start;
+    }
 }
 
 /// `a/b` counts, or a dash for a trace with nothing in the step.
@@ -174,12 +220,16 @@ fn decisions(out: &mut impl Write, result: &TraceDiff) -> io::Result<()> {
 /// what is printed is every decision that differs in place of the steps
 /// and the first divergence.
 pub fn diff_traces(a: &str, b: &str, only_decisions: bool) -> anyhow::Result<bool> {
-    let (events_a, events_b) = (read(a)?, read(b)?);
-    let result = diff(&events_a, &events_b);
+    let (read_a, read_b) = (read(a)?, read(b)?);
+    let mut result = diff(&read_a.events, &read_b.events);
+    for divergence in &mut result.divergences {
+        read_a.place(&mut divergence.a);
+        read_b.place(&mut divergence.b);
+    }
 
     let mut out = io::stdout().lock();
-    writeln!(out, "a: {} ({} events)", run_of(&events_a), events_a.len())?;
-    writeln!(out, "b: {} ({} events)", run_of(&events_b), events_b.len())?;
+    writeln!(out, "a: {}", read_a.title())?;
+    writeln!(out, "b: {}", read_b.title())?;
     if result.policy_differs {
         writeln!(out, "the two runs were held to different policies")?;
     }

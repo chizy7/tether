@@ -51,6 +51,17 @@ service Tether {
   // on every turn. Takes the run's token, as Complete does, and nothing
   // else: the operator taking a note would keep it from the agent.
   rpc TakeSteers(RunRef) returns (SteerNotes);
+  // Start a new run from the end of a step of another, as `tether fork`
+  // does: under a new run id, in a trace of its own beside the parent's,
+  // keeping the parent's events up to there by reference, in a fresh
+  // workspace. The parent is only read. Returns once the fork is running,
+  // with its summary. No agent drives a fork, so the daemon carries it on
+  // itself as a plain tool loop, with the provider key it holds, to its end
+  // or its halt. Takes the operator credential and nothing else. A run
+  // whose agent ran its own tools cannot be forked, and neither can a step
+  // that is still under way: both are FAILED_PRECONDITION, as is a daemon
+  // with no key for the run's provider.
+  rpc Fork(ForkRequest) returns (RunSummary);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -217,6 +228,29 @@ message ResumeRequest {
   AskAnswer answer = 2;
 }
 
+message ForkRequest {
+  string run_id = 1;         // the parent
+  // The last step the fork keeps. It goes live at the step after.
+  uint64 step = 2;
+  // The policy the fork is held to, as the text of a policy file. Empty
+  // keeps the parent's, with the budget amends made up to the step. The MCP
+  // servers a policy given here names must be the ones the parent had.
+  // Either way the fork starts with what the parent had used of its
+  // budgets, so a limit below that halts it before its first call.
+  string policy = 3;
+  // Why the fork was made, recorded on it as a steer.note, through the
+  // fork's policy as any note. Nothing reads it to the model: the loop
+  // that carries a fork on is no agent. Empty posts none.
+  string note = 4;
+  // The paired device that signed the request, its signature and what the
+  // signature was made with, as on SteerRequest. They are recorded on the
+  // note, which is the only event of a fork that says who asked for it, so
+  // without a note they are not recorded. The daemon does not check them.
+  string device = 5;
+  bytes signature = 6;
+  string signature_alg = 7;
+}
+
 message AmendBudgetRequest {
   string run_id = 1;
   // The limit, by its key in the policy file's [budget] table: max_tokens,
@@ -330,6 +364,10 @@ message RunSummary {
   // RUNNING or SUSPENDED was left by a daemon that went away; it can be
   // resumed like a halted one.
   bool live = 14;
+  // For a fork: the run it was forked from and the last step it keeps of
+  // it, from run.created. Empty and 0 for a run that is no fork.
+  string parent_run_id = 15;
+  uint64 parent_step = 16;
 }
 
 // A limit that is unset is no limit, as null is in the trace.

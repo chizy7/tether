@@ -1143,3 +1143,91 @@ async fn a_relay_of_another_minor_version_is_served() {
 fn unused(_: &Path) -> PathBuf {
     PathBuf::new()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_is_listed_to_the_phone_with_the_run_and_the_step_it_came_from() {
+    // Nothing asks: the run and its fork both go to their ends.
+    let policy = "[[rule]]\nname = \"anything\"\naction = \"allow\"\n";
+    let mut world = World::start(policy).await;
+    let mut phone = Phone::new(PHONE);
+    let status = world.pair(&mut phone, |digits| digits.to_owned()).await;
+    assert!(status.success(), "pairing with the right digits");
+    assert!(phone.pair_result().await.accepted);
+    phone.disconnect().await;
+    let (_serve, _) = world.serve().await;
+    phone.open_session(&world.relay.url).await;
+
+    // The parent: a write, the `rm`, and done. Two of the four replies.
+    let run = world.create_run().await;
+    let mut history =
+        vec![json!({"role": "user", "content": [{"type": "text", "text": "Tidy up."}]})];
+    for id in ["call_1", "call_2"] {
+        let reply = world.complete(&run, &json!(history)).await;
+        history.push(serde_json::from_str(&reply.message_json).expect("message"));
+        world
+            .call(&run, &reply.tool_calls[0])
+            .await
+            .expect("join")
+            .expect("allowed");
+        history.push(json!({"role": "tool", "content": [
+            {"type": "tool_result", "id": id, "content": {"ok": true}}
+        ]}));
+    }
+    let finish = tetherd::proto::FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: json!("Done.").to_string(),
+    };
+    world
+        .client
+        .finish(tetherd::for_run(finish, &run.token))
+        .await
+        .expect("finish");
+
+    // Forked after step 1, by the operator. The daemon carries the fork on
+    // with the two replies that are left.
+    let operator = std::fs::read_to_string(
+        world
+            .project
+            .path()
+            .join(".tether")
+            .join(tetherd::OPERATOR_FILE),
+    )
+    .expect("the operator credential");
+    let fork = tetherd::proto::ForkRequest {
+        run_id: run.run_id.clone(),
+        step: 1,
+        ..Default::default()
+    };
+    let child = world
+        .client
+        .fork(tetherd::as_operator(fork, &operator))
+        .await
+        .expect("fork")
+        .into_inner();
+
+    // The phone's list has both, and says of the fork where it came from.
+    let mut listed = None;
+    for _ in 0..200 {
+        let runs = match phone
+            .request(request::Kind::ListRuns(ListRuns::default()))
+            .await
+        {
+            response::Kind::RunList(list) => list.runs,
+            other => panic!("{other:?}"),
+        };
+        let fork = runs.iter().find(|summary| summary.run_id == child.run_id);
+        if let Some(fork) = fork.filter(|fork| fork.state() == RunStateKind::Finished) {
+            listed = Some((fork.clone(), runs.clone()));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (fork, runs) = listed.expect("the fork is listed, finished");
+    assert_eq!(fork.parent_run_id, run.run_id);
+    assert_eq!(fork.parent_step, 1);
+    let parent = runs
+        .iter()
+        .find(|summary| summary.run_id == run.run_id)
+        .expect("the parent is listed");
+    assert_eq!((parent.parent_run_id.as_str(), parent.parent_step), ("", 0));
+}
