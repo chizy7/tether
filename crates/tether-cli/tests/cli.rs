@@ -2665,3 +2665,519 @@ async fn steer_posts_a_note_the_agent_reads_and_the_trace_replays_inspects_and_d
     assert_eq!(code, Some(2), "{said}");
     assert!(said.contains("no daemon is serving"), "{said}");
 }
+
+/// A policy under which nothing asks.
+#[cfg(unix)]
+const ANYTHING_GOES: &str = "[[rule]]\nname = \"anything\"\naction = \"allow\"\n";
+
+/// `tether fork` of `parent` with the script `rest` standing in for the
+/// model, typing `stdin` at it. Returns what was printed and, if a fork was
+/// made, the path of its trace.
+#[cfg(unix)]
+fn tether_fork(parent: &str, rest: &str, args: &[&str], stdin: &str) -> (Output, Option<String>) {
+    let script = std::path::Path::new(parent).with_extension("rest.json");
+    fs::write(&script, rest).expect("write script");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("fork")
+        .arg(parent)
+        .arg("--script")
+        .arg(&script)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tether");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stdin.as_bytes())
+        .expect("write stdin");
+    let out = child.wait_with_output().expect("wait");
+    let trace = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix("trace: "))
+        .map(str::to_owned);
+    (out, trace)
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_of_the_refuses_example_under_a_policy_that_allows_rm_runs_it_and_diff_names_the_decision() {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/refuses");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli_fork_refuses");
+    let _ = fs::remove_dir_all(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .arg("run")
+        .arg("--script")
+        .arg(example.join("script.json"))
+        .arg("--policy")
+        .arg(example.join("tether.toml"))
+        .arg("--dir")
+        .arg(dir.join("out"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run tether");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(&dir);
+    let before = fs::read(&parent).expect("read parent");
+
+    // The example's own policy with its first rule turned round. Step 1
+    // saved the note; the `rm` is asked for in step 2, so the fork keeps
+    // step 1 and goes live for step 2.
+    let policy = fs::read_to_string(example.join("tether.toml"))
+        .expect("read policy")
+        .replace("action = \"deny\"", "action = \"allow\"");
+    let policy_path = dir.join("allows-rm.toml");
+    fs::write(&policy_path, policy).expect("write policy");
+    let rest = r#"{"task": "unused", "replies": [
+        [{"type": "tool_use", "id": "call_2", "name": "exec", "arguments": {"argv": ["rm", "-rf", "."]}}],
+        [{"type": "tool_use", "id": "call_3", "name": "exec", "arguments": {"argv": ["ls"]}}],
+        [{"type": "text", "text": "Cleared."}]
+    ]}"#;
+    let (out, child) = tether_fork(
+        &parent,
+        rest,
+        &[
+            "--at",
+            "1",
+            "--policy",
+            policy_path.to_str().expect("utf-8"),
+        ],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let child = child.expect("a fork");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("after step 1 as run_"), "{said}");
+    assert!(said.contains("finished: Cleared."), "{said}");
+
+    // The parent is as it was, and still says the `rm` was refused.
+    assert_eq!(fs::read(&parent).expect("read parent"), before);
+    assert!(inspect_run_at(&parent).contains("policy.decision  deny: deleting files"));
+
+    // The fork's trace is the fork's own: it starts by naming the parent,
+    // and where the parent has the deny it has the `rm`, run.
+    let trace = inspect_run_at(&child);
+    let lines: Vec<&str> = trace.lines().collect();
+    assert!(lines[0].contains("forked from run_"), "{trace}");
+    assert!(lines[0].contains("after step 1"), "{trace}");
+    assert!(lines[1].contains("running: forked"), "{trace}");
+    let rm = lines
+        .iter()
+        .position(|line| line.contains(r#"tool.call        exec {"argv":["rm","-rf","."]}"#))
+        .expect("the rm");
+    assert!(lines[rm].contains("step 2"), "{trace}");
+    assert!(
+        lines[rm + 1].contains("policy.decision  allow") && lines[rm + 1].contains("rule no-rm"),
+        "{trace}"
+    );
+    // It ran: the result is `rm`'s own, from a workspace rebuilt out of the
+    // parent's step 1, and not a refusal. (`rm` will not remove `.` itself,
+    // which is its answer to give.)
+    assert!(lines[rm + 2].contains("tool.result"), "{trace}");
+    assert!(lines[rm + 2].contains(r#""exit_code""#), "{trace}");
+    assert!(!lines[rm + 2].contains("denied"), "{trace}");
+    assert!(std::path::Path::new(&child)
+        .with_extension("workspace")
+        .join("notes.txt")
+        .exists());
+    // The parent's own workspace was not touched.
+    assert!(dir.join("out/workspace/notes.txt").exists());
+
+    let diff = tether(&["diff", "--decisions", &parent, &child]);
+    let text = String::from_utf8_lossy(&diff.stdout);
+    assert_eq!(diff.status.code(), Some(1), "{text}");
+    assert!(text.contains("forked from run_"), "{text}");
+    assert!(
+        text.contains("the two runs were held to different policies"),
+        "{text}"
+    );
+    assert!(text.contains("1 decision differs, 6 the same"), "{text}");
+    let named = text
+        .lines()
+        .position(|line| line.starts_with("step 2  exec"))
+        .expect("the decision, named");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[named + 1].contains("a (seq 16): deny, rule no-rm"),
+        "{text}"
+    );
+    assert!(
+        lines[named + 2].contains("b (seq 9): allow, rule no-rm"),
+        "{text}"
+    );
+
+    // Step by step: what the fork keeps is the same, being the same events.
+    let diff = tether(&["diff", &parent, &child]);
+    let text = String::from_utf8_lossy(&diff.stdout);
+    assert!(
+        text.contains("   1       1/1         1/1        2/2  same"),
+        "{text}"
+    );
+    assert!(
+        text.contains("first divergence: step 2, policy.decision"),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fork_verifies_with_its_parent_and_not_after_one_byte_of_the_parent_is_changed() {
+    let (dir, out) = tether_run("cli_fork_verify", ANYTHING_GOES, "");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(&dir);
+    let (out, child) = tether_fork(&parent, REST_OF_SCRIPT, &["--at", "1"], "");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let child = child.expect("a fork");
+
+    let out = tether(&["verify", &child]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    // Step 1 of the parent: its first eleven events.
+    assert!(
+        text.contains("and 11 kept of the runs it was forked from"),
+        "{text}"
+    );
+
+    // One byte of the parent, in the step the fork keeps.
+    let original = fs::read(&parent).expect("read");
+    let mut changed = original.clone();
+    let at = original
+        .windows(9)
+        .position(|w| w == b"notes.txt")
+        .expect("the path written in step 1");
+    changed[at] = b'N';
+    fs::write(&parent, &changed).expect("write");
+
+    let out = tether(&["verify", &child]);
+    assert!(!out.status.success(), "{out:?}");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        why.contains("is not the one this fork was made from"),
+        "{why}"
+    );
+    // The fork's own lines are sound; it is the reference that is not.
+    assert!(why.contains("at seq 10"), "{why}");
+
+    // And with no parent at all.
+    let aside = std::path::Path::new(&parent).with_extension("aside");
+    fs::rename(&parent, &aside).expect("move");
+    let out = tether(&["verify", &child]);
+    assert!(!out.status.success(), "{out:?}");
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("cannot be read"), "{why}");
+    fs::write(&parent, &original).expect("restore");
+    assert!(tether(&["verify", &child]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_packed_fork_unpacks_into_an_empty_directory_and_verifies_there() {
+    let (dir, out) = tether_run("cli_fork_pack", ANYTHING_GOES, "");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(&dir);
+    let (out, child) = tether_fork(&parent, REST_OF_SCRIPT, &["--at", "1"], "");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let child = child.expect("a fork");
+
+    let tar = dir.join("fork.tar");
+    let tar = tar.to_str().expect("utf-8");
+    let out = tether(&["pack", &child, "--out", tar]);
+    assert!(out.status.success(), "{out:?}");
+
+    let empty = dir.join("elsewhere");
+    let out = tether(&["unpack", tar, "--dir", empty.to_str().expect("utf-8")]);
+    assert!(out.status.success(), "{out:?}");
+    let name = std::path::Path::new(&child).file_name().expect("name");
+    let unpacked = empty.join(name);
+    let there = tether(&["verify", unpacked.to_str().expect("utf-8")]);
+    assert!(there.status.success(), "{there:?}");
+    assert_eq!(there.stdout, tether(&["verify", &child]).stdout);
+    // What came with it is the parent up to the fork point, and it is a
+    // sound trace as far as it goes.
+    let parent_name = std::path::Path::new(&parent).file_name().expect("name");
+    let came = fs::read_to_string(empty.join(parent_name)).expect("the parent's part");
+    assert_eq!(came.lines().count(), 11);
+    assert!(fs::read_to_string(&parent)
+        .expect("read")
+        .starts_with(&came));
+
+    // The tar is read in place too, and diffs against the parent.
+    assert!(tether(&["verify", tar]).status.success());
+    let diff = tether(&["diff", &parent, tar]);
+    let text = String::from_utf8_lossy(&diff.stdout);
+    assert_eq!(diff.status.code(), Some(0), "{text}");
+    assert!(text.contains("no divergence"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_of_a_model_only_run_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("script.json");
+    fs::write(
+        &script,
+        r#"{"replies": [[{"type": "text", "text": "Hello."}]]}"#,
+    )
+    .expect("write");
+    let agent = r#"curl -sS -o reply.json -H "authorization: Bearer $OPENAI_API_KEY" -H 'content-type: application/json' \
+  -d '{"model": "local-model", "messages": [{"role": "user", "content": "Hi."}]}' \
+  "$OPENAI_BASE_URL/chat/completions""#;
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["run", "--endpoint", "--script"])
+        .arg(&script)
+        .arg("--dir")
+        .arg(dir.path().join("out"))
+        .args(["--", "sh", "-c", agent])
+        .current_dir(dir.path())
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(dir.path());
+    assert_eq!(events_of(&parent)[0]["data"]["model_only"], true);
+
+    let (out, child) = tether_fork(&parent, REST_OF_SCRIPT, &["--at", "1"], "");
+
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(child.is_none());
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(why.contains("cannot be forked"), "{why}");
+    assert!(why.contains("model-only"), "{why}");
+    // Nothing was made.
+    let traces = fs::read_dir(dir.path().join("out"))
+        .expect("read")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .count();
+    assert_eq!(traces, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fork_under_a_dollar_limit_below_what_its_parent_had_spent_halts_on_its_first_tick() {
+    // Three calls at a cent each, under no dollar limit at all.
+    let script = r#"{"task": "Count.", "usd_per_call": 0.01, "replies": [
+        [{"type": "tool_use", "id": "call_1", "name": "exec", "arguments": {"argv": ["true"]}}],
+        [{"type": "tool_use", "id": "call_2", "name": "exec", "arguments": {"argv": ["true"]}}],
+        [{"type": "text", "text": "Three."}]
+    ]}"#;
+    let (dir, out) = tether_run_script("cli_fork_budget", script, ANYTHING_GOES, "");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(&dir);
+
+    // By the end of step 2 the parent had spent two cents. The fork is
+    // allowed one.
+    let tight = dir.join("tight.toml");
+    fs::write(
+        &tight,
+        format!("[budget]\nmax_usd = 0.01\n\n{ANYTHING_GOES}"),
+    )
+    .expect("write");
+    let rest = r#"{"task": "unused", "usd_per_call": 0.01, "replies": [
+        [{"type": "text", "text": "Never said."}]
+    ]}"#;
+    let (out, child) = tether_fork(
+        &parent,
+        rest,
+        &["--at", "2", "--policy", tight.to_str().expect("utf-8")],
+        "",
+    );
+
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("halted: budget exceeded: max_usd"), "{said}");
+    let events = events_of(&child.expect("a fork"));
+    let types: Vec<&str> = events
+        .iter()
+        .map(|event| event["type"].as_str().expect("type"))
+        .collect();
+    // Its first tick is the one it opens with, and the halt is next: the
+    // model was never asked.
+    assert_eq!(
+        types,
+        [
+            "run.created",
+            "run.state",
+            "budget.tick",
+            "checkpoint",
+            "run.state"
+        ]
+    );
+    assert_eq!(events[0]["data"]["parent"]["step"], 2);
+    assert_eq!(events[2]["data"]["usd_used"], 0.02);
+    assert_eq!(events[2]["data"]["usd_limit"], 0.01);
+    assert_eq!(events[2]["data"]["tool_calls_used"], 2);
+    assert_eq!(events[2]["parent"], 0);
+    assert_eq!(events[4]["data"]["state"], "halted");
+    assert_eq!(
+        events[4]["data"]["reason"],
+        "budget exceeded: max_usd (0.02 of 0.01)"
+    );
+    assert!(events.iter().all(|event| event["step"] == 2));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fork_that_halts_is_resumed_like_any_run_and_comes_out_as_its_parent_did() {
+    // The parent asked about the `rm` and was told yes.
+    let (dir, out) = tether_run("cli_fork_resume", POLICY, "y\n");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(&dir);
+
+    // The fork is under the same policy, and this time nobody answers.
+    let (out, child) = tether_fork(&parent, REST_OF_SCRIPT, &["--at", "1"], "");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let child = child.expect("a fork");
+    assert!(inspect_run_at(&child).contains("halted: ask unanswered"));
+
+    // A fork is not replayed yet, and says what to do in its place.
+    let out = tether(&["replay", &child]);
+    assert!(!out.status.success());
+    let why = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        why.contains("replaying a fork is not supported yet"),
+        "{why}"
+    );
+
+    // Resumed with a yes, it goes back to where it began and no further.
+    let script = dir.join("rest.json");
+    fs::write(&script, REST_OF_SCRIPT).expect("write script");
+    let mut resume = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["resume", &child, "--script"])
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn tether");
+    resume
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"y\n")
+        .expect("write stdin");
+    let out = resume.wait_with_output().expect("wait");
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("after step 1,"),
+        "{out:?}"
+    );
+    assert!(tether(&["verify", &child]).status.success());
+
+    // The same policy, the same calls and the same answers: as a run, the
+    // fork is what its parent was.
+    let diff = tether(&["diff", &parent, &child]);
+    let text = String::from_utf8_lossy(&diff.stdout);
+    assert_eq!(diff.status.code(), Some(0), "{text}");
+    assert!(text.contains("no divergence"), "{text}");
+    assert!(!text.contains("different policies"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn fork_records_its_note_refuses_a_step_that_is_not_there_and_forks_a_fork() {
+    let (dir, out) = tether_run("cli_fork_note", ANYTHING_GOES, "");
+    assert!(out.status.success(), "{out:?}");
+    let parent = trace_in(&dir);
+    let parent_id = events_of_run(&parent);
+
+    for (step, why) in [("0", "no step 0"), ("9", "no step 9")] {
+        let (out, child) = tether_fork(&parent, REST_OF_SCRIPT, &["--at", step], "");
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(child.is_none());
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            said.contains(why) && said.contains("steps are 1 to 3"),
+            "{said}"
+        );
+    }
+
+    // A note says why the fork was made. It is recorded and read by nobody.
+    let (out, child) = tether_fork(
+        &parent,
+        REST_OF_SCRIPT,
+        &["--at", "1", "--note", "try the delete again"],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let child = child.expect("a fork");
+    let events = events_of(&child);
+    let note = events
+        .iter()
+        .find(|event| event["type"] == "steer.note")
+        .expect("the note");
+    assert_eq!(note["data"]["text"], "try the delete again");
+    assert_eq!(note["data"]["by"], "operator");
+    assert_eq!(note["step"], 1);
+    assert!(events.iter().all(|event| event["type"] != "steer.read"));
+
+    // A policy that takes no notes refuses it, on the record, and the fork
+    // goes on without it.
+    let no_notes = dir.join("no-notes.toml");
+    fs::write(
+        &no_notes,
+        format!("[[rule]]\nname = \"no-notes\"\nmatch = {{ tool = \"tether.steer\" }}\naction = \"deny\"\n\n{ANYTHING_GOES}"),
+    )
+    .expect("write");
+    let (out, refused) = tether_fork(
+        &parent,
+        REST_OF_SCRIPT,
+        &[
+            "--at",
+            "1",
+            "--note",
+            "not wanted",
+            "--policy",
+            no_notes.to_str().expect("utf-8"),
+        ],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the note was refused"));
+    let events = events_of(&refused.expect("a fork"));
+    assert!(events.iter().all(|event| event["type"] != "steer.note"));
+    assert!(events.iter().any(|event| {
+        event["type"] == "tool.call" && event["data"]["arguments"]["text"] == "not wanted"
+    }));
+
+    // A fork of the fork, at a step the fork did itself, names the fork.
+    let (out, grandchild) = tether_fork(&child, REST_OF_SCRIPT, &["--at", "2"], "");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let grandchild = grandchild.expect("a fork of the fork");
+    let created = &events_of(&grandchild)[0]["data"]["parent"];
+    assert_eq!(created["run_id"], events_of_run(&child));
+    assert_eq!(created["step"], 2);
+    let out = tether(&["verify", &grandchild]);
+    assert!(out.status.success(), "{out:?}");
+
+    // A fork at a step the run only keeps names the run that did the step:
+    // a fork of the parent after step 2, forked again after step 1, is a
+    // fork of the parent.
+    let done = r#"{"task": "unused", "replies": [[{"type": "text", "text": "Done."}]]}"#;
+    let (out, sibling) = tether_fork(&parent, done, &["--at", "2"], "");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let (out, cousin) = tether_fork(
+        &sibling.expect("a fork"),
+        REST_OF_SCRIPT,
+        &["--at", "1"],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let cousin = cousin.expect("a fork");
+    let created = &events_of(&cousin)[0]["data"]["parent"];
+    assert_eq!(created["run_id"], parent_id);
+    assert_eq!(created["seq"], 10);
+    assert!(tether(&["verify", &cousin]).status.success());
+}
+
+/// The run id of the trace at `path`.
+#[cfg(unix)]
+fn events_of_run(path: &str) -> String {
+    let first = fs::read_to_string(path).expect("read trace");
+    let event: serde_json::Value =
+        serde_json::from_str(first.lines().next().expect("a line")).expect("event");
+    event["run"].as_str().expect("run").to_owned()
+}

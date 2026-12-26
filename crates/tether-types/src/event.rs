@@ -15,6 +15,22 @@ pub const SCHEMA_VERSION: u8 = 0;
 #[serde(transparent)]
 pub struct RunId(pub String);
 
+/// The run a fork came from, in the fork's `run.created` as
+/// `data.parent`. A fork carries its parent's events up to `seq` by
+/// reference and holds no copy of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkParent {
+    /// The parent run. Its trace is `<run_id>.jsonl` beside the fork's.
+    pub run_id: String,
+    /// The last step the fork keeps.
+    pub step: u64,
+    /// `seq` of the last event of the parent's that the fork keeps.
+    pub seq: u64,
+    /// The parent's chain hash at `seq`, so the events up to it can be
+    /// checked to be the ones the fork was made from.
+    pub hash: String,
+}
+
 /// The states a run can be in. Every transition is a `run.state` event.
 ///
 /// See the state machine in `docs/ARCHITECTURE.md`.

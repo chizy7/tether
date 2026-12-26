@@ -252,37 +252,7 @@ impl Run {
             steered: 0,
             notes: Vec::new(),
         };
-        let mut created = json!({
-            "agent": run.agent,
-            "model": { "provider": run.deps.model.id() },
-            "policy": run.deps.policy.snapshot(),
-            "sandbox": run.deps.sandbox.as_ref().map(|s| json!({"backend": s.sandbox.backend()})),
-            // Every server behind the tool list, with the protocol version
-            // each negotiated. The built-in sandbox reports `builtin`.
-            "mcp_servers": run.deps.tools.servers(),
-            "tools": run.tools.iter().map(|t| json!({
-                "name": t.name,
-                "server": t.server,
-                "description": t.description,
-                "input_schema": t.input_schema,
-                "external": t.external,
-            })).collect::<Vec<_>>(),
-            "schema_version": SCHEMA_VERSION,
-        });
-        // A trace from before 0.5 has no `mcp_servers`, and its replay must
-        // not grow one: a replay is equal to its recording.
-        if created["mcp_servers"].as_array().is_some_and(Vec::is_empty) {
-            if let Some(fields) = created.as_object_mut() {
-                fields.remove("mcp_servers");
-            }
-        }
-        // Only said when it is so, for the same reason.
-        if config.model_only {
-            created["model_only"] = json!(true);
-        }
-        if config.steerable {
-            created["steerable"] = json!(true);
-        }
+        let created = run.created(config.model_only, config.steerable);
         run.emit(None, EventType::RunCreated(created)).await?;
         run.transition(RunState::Running, "start").await?;
         Ok(run)
@@ -348,6 +318,75 @@ impl Run {
         };
         run.emit(None, marker).await?;
         run.state = RunState::Running;
+        Ok(run)
+    }
+
+    /// Start a run that is a fork of another: a new trace that carries the
+    /// parent's events up to `parent.seq` by reference and goes on from the
+    /// end of `parent.step`.
+    ///
+    /// The trace at `config.trace` is created, under `config.run`. Its
+    /// first events are `run.created` naming the parent, a `run.state` of
+    /// `running` with the reason `forked`, a `budget.tick` with what the
+    /// parent had used by then against this run's limits, and a
+    /// `checkpoint`, so a resume of the fork never goes back past where it
+    /// began. All four are in the step the fork keeps up to. As with
+    /// [`Run::resume`], the sandbox and the agent's history are the
+    /// caller's to restore.
+    pub async fn fork(
+        config: RunConfig,
+        deps: RunDeps,
+        from: ResumeFrom,
+        parent: tether_types::ForkParent,
+    ) -> Result<Self, RunError> {
+        let tools = deps.tools.list_tools().await?;
+        let mut budget = deps.policy.limits().fresh();
+        for (field, to) in &from.amends {
+            field.set(&mut budget, to);
+        }
+        budget.tokens_used = from.budget.tokens_used;
+        budget.usd_used = from.budget.usd_used;
+        budget.wall_secs_used = from.budget.wall_secs_used;
+        budget.tool_calls_used = from.budget.tool_calls_used;
+        deps.kill.watch_file(config.trace.with_extension("halt"));
+        let writer = TraceWriter::create(&config.trace, config.run.clone())?;
+        // Elapsed time carries on from where the parent was.
+        let started_ms = deps
+            .clock
+            .now_ms()
+            .saturating_sub(budget.wall_secs_used * 1000);
+        let mut run = Self {
+            trace: TraceHandle::spawn(writer),
+            started_ms,
+            deps,
+            agent: config.agent.clone(),
+            tools,
+            state: RunState::Created,
+            step: from.step,
+            budget,
+            checkpoint_every: config.checkpoint_every,
+            // Behind, so the checkpoint below is due.
+            checkpointed: 0,
+            cursor: 0,
+            recorded_ts: None,
+            rebased: false,
+            warned_unpriced: false,
+            agent_calls: HashMap::new(),
+            amends: Held(Amends::default()),
+            amended: 0,
+            steers: Held(Steers::default()),
+            steered: from.steered,
+            notes: from.notes,
+        };
+        let mut created = run.created(config.model_only, config.steerable);
+        created["parent"] = json!(parent);
+        let created = run.emit(None, EventType::RunCreated(created)).await?;
+        run.transition(RunState::Running, tether_trace::fork::FORKED)
+            .await?;
+        // The counters are in the fork's own trace from its start, so what
+        // reads it alone knows what it began with.
+        run.tick(created.seq, None).await?;
+        run.checkpoint_now().await?;
         Ok(run)
     }
 
@@ -727,6 +766,43 @@ impl Run {
         Ok(())
     }
 
+    /// What `run.created` says of this run.
+    fn created(&self, model_only: bool, steerable: bool) -> serde_json::Value {
+        let run = self;
+        let mut created = json!({
+            "agent": run.agent,
+            "model": { "provider": run.deps.model.id() },
+            "policy": run.deps.policy.snapshot(),
+            "sandbox": run.deps.sandbox.as_ref().map(|s| json!({"backend": s.sandbox.backend()})),
+            // Every server behind the tool list, with the protocol version
+            // each negotiated. The built-in sandbox reports `builtin`.
+            "mcp_servers": run.deps.tools.servers(),
+            "tools": run.tools.iter().map(|t| json!({
+                "name": t.name,
+                "server": t.server,
+                "description": t.description,
+                "input_schema": t.input_schema,
+                "external": t.external,
+            })).collect::<Vec<_>>(),
+            "schema_version": SCHEMA_VERSION,
+        });
+        // A trace from before 0.5 has no `mcp_servers`, and its replay must
+        // not grow one: a replay is equal to its recording.
+        if created["mcp_servers"].as_array().is_some_and(Vec::is_empty) {
+            if let Some(fields) = created.as_object_mut() {
+                fields.remove("mcp_servers");
+            }
+        }
+        // Only said when it is so, for the same reason.
+        if model_only {
+            created["model_only"] = json!(true);
+        }
+        if steerable {
+            created["steerable"] = json!(true);
+        }
+        created
+    }
+
     fn ensure_running(&self) -> Result<(), RunError> {
         match self.state {
             RunState::Running => Ok(()),
@@ -836,6 +912,11 @@ impl Run {
         if !due {
             return Ok(());
         }
+        self.checkpoint_now().await
+    }
+
+    /// Write a `checkpoint` for the step the run is on, due or not.
+    async fn checkpoint_now(&mut self) -> Result<(), RunError> {
         let snapshot = match &self.deps.sandbox {
             Some(at) => match at.sandbox.snapshot(&at.handle).await {
                 Ok(id) => Some(id.0),

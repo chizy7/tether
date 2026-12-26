@@ -275,3 +275,29 @@ fn a_steering_note_and_its_reading_are_two_events() {
     assert_eq!(ids, &["steer-1000-1", "steer-1000-2"]);
     assert_eq!(serde_json::to_string(&ev).expect("serialize"), read);
 }
+
+#[test]
+fn a_fork_names_its_parent_inside_run_created() {
+    // No new event type and nothing new in the envelope: the parent is a
+    // field of `run.created`'s data, which a build that does not know it
+    // reads past.
+    let line = r#"{"v":0,"run":"run_2","seq":0,"ts":"1970-01-01T00:00:00Z","step":2,"agent":"main","hash":"blake3:00","type":"run.created","data":{"agent":"main","parent":{"hash":"blake3:ab","run_id":"run_1","seq":19,"step":2}}}"#;
+    let event: Event = serde_json::from_str(line).expect("deserialize");
+    let EventType::RunCreated(data) = &event.body else {
+        panic!("not a run.created: {event:?}");
+    };
+
+    let parent: ForkParent = serde_json::from_value(data["parent"].clone()).expect("a parent");
+
+    assert_eq!(
+        parent,
+        ForkParent {
+            run_id: "run_1".into(),
+            step: 2,
+            seq: 19,
+            hash: "blake3:ab".into(),
+        }
+    );
+    assert_eq!(serde_json::to_value(&parent).expect("json"), data["parent"]);
+    assert_eq!(serde_json::to_string(&event).expect("serialize"), line);
+}

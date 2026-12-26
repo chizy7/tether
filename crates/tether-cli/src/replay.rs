@@ -114,10 +114,11 @@ pub(crate) fn live_model(
     script: Option<&Path>,
 ) -> anyhow::Result<Arc<dyn ModelAdapter>> {
     if let Some(path) = script {
-        let replies = Script::read(path)?.replies;
-        return Ok(Arc::new(FakeAdapter::new(
-            replies.into_iter().map(Completion::new),
-        )));
+        let script = Script::read(path)?;
+        let replies = script.replies.into_iter().map(Completion::new);
+        return Ok(Arc::new(
+            FakeAdapter::new(replies).priced(script.usd_per_call),
+        ));
     }
     let requests = recording
         .events()
