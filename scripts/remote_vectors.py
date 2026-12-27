@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test vectors for the signatures of proto/remote.proto: what a phone signs
-when it answers an ask, halts a run or resumes one. docs/REMOTE.md, "Signed
+when it answers an ask, halts a run or resumes one, and when it steers one:
+a note, a budget amend, a fork, a launch. docs/REMOTE.md, "Signed
 bytes", is the specification; this is a second implementation of it, apart
 from the link's Rust and the app's Swift, which both test against the file
 this writes.
@@ -94,6 +95,29 @@ def signed_bytes(kind, fields):
             + string(fields["device_id"])
             + i64(fields["issued_at_unix"])
             + byte_field(nonce)
+            + tail
+        )
+    tail = string(fields["device_id"]) + i64(fields["issued_at_unix"]) + byte_field(nonce)
+    if kind == "steer":
+        return head + string(fields["run_id"]) + string(fields["text"]) + tail
+    if kind == "amend":
+        return (
+            head
+            + string(fields["run_id"])
+            + string(fields["field"])
+            + i64(fields["to"])
+            + string(fields["note"])
+            + tail
+        )
+    if kind == "fork":
+        # `step` is a uint32 on the wire and 8 bytes here, as every integer is.
+        return head + string(fields["run_id"]) + u64(fields["step"]) + string(fields["note"]) + tail
+    if kind == "launch":
+        return (
+            head
+            + string(fields["project_id"])
+            + string(fields["name"])
+            + string(fields["task"])
             + tail
         )
     sys.exit(f"unknown kind {kind!r}")
@@ -245,13 +269,82 @@ def build():
                 },
             )
         )
+    # The four steering requests, from remote.proto 0.3.0. They come after
+    # every earlier vector, none of which they change.
+    vectors += [
+        vector(
+            "steer",
+            "steer",
+            {
+                "run_id": run,
+                "text": "Leave the migrations alone. Déjà vu ✓",
+                "device_id": device,
+                "issued_at_unix": 1798243200,
+                "nonce": bytes(range(0x70, 0x80)).hex(),
+            },
+        ),
+        # Forty dollars: `to` is millionths of a dollar for max_usd.
+        vector(
+            "amend_max_usd",
+            "amend",
+            {
+                "run_id": run,
+                "field": "max_usd",
+                "to": 40_000_000,
+                "note": "one more hour",
+                "device_id": device,
+                "issued_at_unix": 1798243260,
+                "nonce": bytes(range(0x80, 0x90)).hex(),
+            },
+        ),
+        # A count past 32 bits, and no note.
+        vector(
+            "amend_max_tokens_no_note",
+            "amend",
+            {
+                "run_id": run,
+                "field": "max_tokens",
+                "to": 2**32 + 9000,
+                "note": "",
+                "device_id": device,
+                "issued_at_unix": 1798243260,
+                "nonce": bytes(range(0x90, 0xA0)).hex(),
+            },
+        ),
+        vector(
+            "fork",
+            "fork",
+            {
+                "run_id": run,
+                "step": 3,
+                "note": "what if the tests had run first",
+                "device_id": device,
+                "issued_at_unix": 1798243320,
+                "nonce": bytes(range(0xA0, 0xB0)).hex(),
+            },
+        ),
+        # The task is signed whole: here with a quote, a newline and a `;`,
+        # which nothing splices into a command line.
+        vector(
+            "launch",
+            "launch",
+            {
+                "project_id": "5f2c9d0a1b3e4f67",
+                "name": "fixer",
+                "task": "Fix the build; don't touch \"main\".\nThen stop.",
+                "device_id": device,
+                "issued_at_unix": 1798243380,
+                "nonce": bytes(range(0xB0, 0xC0)).hex(),
+            },
+        ),
+    ]
     return {
         "about": (
-            "Test vectors for SignedBytes in proto/remote.proto 0.2.1, written by "
+            "Test vectors for SignedBytes in proto/remote.proto 0.3.0, written by "
             "scripts/remote_vectors.py. The specification is docs/REMOTE.md, "
             "'Signed bytes'. Every value that is bytes is lowercase hex."
         ),
-        "protocol_version": "0.2.1",
+        "protocol_version": "0.3.0",
         "prefix": PREFIX.decode(),
         "encoding": {
             "string": "4-byte big-endian length, then UTF-8",
@@ -270,6 +363,25 @@ def build():
                 "nonce",
                 "answer_signature: one byte 01 then the bytes field when set, else one byte 00",
             ],
+            "steer": ["run_id", "text", "device_id", "issued_at_unix", "nonce"],
+            "amend": [
+                "run_id",
+                "field",
+                "to: int64; millionths of a dollar when field is max_usd",
+                "note",
+                "device_id",
+                "issued_at_unix",
+                "nonce",
+            ],
+            "fork": [
+                "run_id",
+                "step: uint64, though the message has it as uint32",
+                "note",
+                "device_id",
+                "issued_at_unix",
+                "nonce",
+            ],
+            "launch": ["project_id", "name", "task", "device_id", "issued_at_unix", "nonce"],
         },
         "keys": {
             "about": (
@@ -313,8 +425,9 @@ def check():
         except InvalidSignature:
             sys.exit(f"{name}: a signature does not verify")
     kinds = {case["kind"] for case in file["vectors"]}
-    if kinds != {"answer", "halt", "resume"}:
-        sys.exit(f"vectors cover {sorted(kinds)}, not answer, halt and resume")
+    wanted = {"answer", "halt", "resume", "steer", "amend", "fork", "launch"}
+    if kinds != wanted:
+        sys.exit(f"vectors cover {sorted(kinds)}, not {sorted(wanted)}")
     print(f"{out.name}: {len(file['vectors'])} vectors, bytes, hashes and signatures hold")
 
 

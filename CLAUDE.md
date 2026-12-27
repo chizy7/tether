@@ -95,7 +95,7 @@ signed it. The phone app and the hosted relay are in a separate private repo
 and not released. v0.8 adds `budget.amend` and `steer.note` as events, fork
 as resume at a chosen step, `Steer`, `AmendBudget`, `Fork` and `Launch` on
 the daemon and the phone, and `[[agent]]` launch specs. The designs are in
-`docs/REMOTE.md` under "Later: v0.8" with decisions 25 to 27; the ordered
+`docs/REMOTE.md` under "v0.8" with decisions 25 to 28; the ordered
 checklist with a verifiable "done when" per PR is in `docs/PLAN.md`. Work it
 top to bottom, one PR per item. Two stops are marked there: PR 1
 (`budget.amend`) and PR 2 (`steer.note`) each add an event type, so each

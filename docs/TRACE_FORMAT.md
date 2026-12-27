@@ -244,9 +244,12 @@ limit change, in the ticks. A limit lowered below what is already used
 halts the run at its next call, the usual way: `budget exceeded: <key>
 (<used> of <limit>)`.
 
-`signature` is recorded as it was given. Through 0.8's first release
-nothing checks it: the link checks a device's signature before it passes an
-amend on, from `remote.proto` 0.3.
+`signature` is recorded as it was given, and the daemon does not check it.
+The link does, before it passes an amend on: it is the device's signature
+over `SignedBytes("amend", ...)` of `remote.proto` 0.3, whose `to` is a
+whole number, millionths of a dollar for `max_usd`. The time and the nonce
+that were signed with it are not in the trace, so the trace says which
+device and does not by itself prove it.
 
 A reader from before 0.8 carries `budget.amend` as an extension event and
 reads the `tool.call` on the server `tether` as one more tool call. Its
@@ -304,9 +307,10 @@ A note's id is made once, from the run's clock and a count, when the
 posting is recorded. A replay takes the id from the recording and makes
 none of its own.
 
-`signature` is recorded as it was given. Through 0.8's first release
-nothing checks it: the link checks a device's signature before it passes a
-note on, from `remote.proto` 0.3.
+`signature` is recorded as it was given, and the daemon does not check it.
+The link does, before it passes a note on: it is the device's signature
+over `SignedBytes("steer", ...)` of `remote.proto` 0.3, or over
+`SignedBytes("fork", ...)` for the note a fork from a phone opens with.
 
 A reader from before 0.8 carries `steer.note` and `steer.read` as
 extension events and reads the `tool.call` on the server `tether` as one

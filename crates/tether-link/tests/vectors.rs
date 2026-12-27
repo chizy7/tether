@@ -3,10 +3,10 @@
 //! worked out, and the file the app's tests run against too.
 
 use serde_json::Value;
-use tether_link::remote::{Answer, Halt, Resume, SigningAlg};
+use tether_link::remote::{AmendBudget, Answer, Fork, Halt, Launch, Resume, SigningAlg, Steer};
 use tether_link::signing::{
-    answer_bytes, digest, halt_bytes, resume_bytes, verify_answer, verify_halt, verify_resume,
-    DeviceKey, SigningError,
+    amend_bytes, answer_bytes, digest, fork_bytes, halt_bytes, launch_bytes, resume_bytes,
+    steer_bytes, verify_answer, verify_halt, verify_resume, verify_timed, DeviceKey, SigningError,
 };
 
 const ALGS: [(&str, SigningAlg); 2] = [
@@ -97,6 +97,58 @@ fn resume(fields: &Value) -> Resume {
     }
 }
 
+fn issued_at(fields: &Value) -> i64 {
+    fields["issued_at_unix"].as_i64().expect("issued_at_unix")
+}
+
+fn steer(fields: &Value) -> Steer {
+    Steer {
+        run_id: text(&fields["run_id"]),
+        text: text(&fields["text"]),
+        device_id: text(&fields["device_id"]),
+        issued_at_unix: issued_at(fields),
+        nonce: bytes(&fields["nonce"]),
+        signature: vec![],
+    }
+}
+
+fn amend(fields: &Value) -> AmendBudget {
+    AmendBudget {
+        run_id: text(&fields["run_id"]),
+        field: text(&fields["field"]),
+        to: fields["to"].as_i64().expect("to"),
+        note: text(&fields["note"]),
+        device_id: text(&fields["device_id"]),
+        issued_at_unix: issued_at(fields),
+        nonce: bytes(&fields["nonce"]),
+        signature: vec![],
+    }
+}
+
+fn fork(fields: &Value) -> Fork {
+    Fork {
+        run_id: text(&fields["run_id"]),
+        step: u32::try_from(fields["step"].as_u64().expect("step")).expect("a step"),
+        note: text(&fields["note"]),
+        device_id: text(&fields["device_id"]),
+        issued_at_unix: issued_at(fields),
+        nonce: bytes(&fields["nonce"]),
+        signature: vec![],
+    }
+}
+
+fn launch(fields: &Value) -> Launch {
+    Launch {
+        project_id: text(&fields["project_id"]),
+        name: text(&fields["name"]),
+        task: text(&fields["task"]),
+        device_id: text(&fields["device_id"]),
+        issued_at_unix: issued_at(fields),
+        nonce: bytes(&fields["nonce"]),
+        signature: vec![],
+    }
+}
+
 /// This crate's `SignedBytes` for a vector.
 fn signed_bytes(vector: &Value) -> Vec<u8> {
     let fields = &vector["fields"];
@@ -104,6 +156,10 @@ fn signed_bytes(vector: &Value) -> Vec<u8> {
         "answer" => answer_bytes(&answer(fields)),
         "halt" => halt_bytes(&halt(fields)),
         "resume" => resume_bytes(&resume(fields)),
+        "steer" => steer_bytes(&steer(fields)),
+        "amend" => amend_bytes(&amend(fields)),
+        "fork" => fork_bytes(&fork(fields)),
+        "launch" => launch_bytes(&launch(fields)),
         other => panic!("a kind this test does not know: {other}"),
     }
 }
@@ -112,7 +168,9 @@ fn signed_bytes(vector: &Value) -> Vec<u8> {
 fn the_file_covers_every_kind_and_both_algorithms() {
     let file = file();
     let vectors = file["vectors"].as_array().expect("vectors");
-    for kind in ["answer", "halt", "resume"] {
+    for kind in [
+        "answer", "halt", "resume", "steer", "amend", "fork", "launch",
+    ] {
         assert!(
             vectors.iter().any(|vector| vector["kind"] == kind),
             "{kind}"
@@ -343,4 +401,51 @@ fn a_p256_signature_with_a_high_s_is_accepted() {
 
     let ours = signed_bytes(vector);
     assert_eq!(key.verify(&ours, high.to_der().as_bytes()), Ok(()));
+}
+
+#[test]
+fn each_steering_request_verifies_as_signed_and_not_with_any_field_changed() {
+    let file = file();
+    for (alg_name, alg) in ALGS {
+        let public = public_key(&file, alg_name);
+        let key = DeviceKey {
+            alg,
+            public_key: &public,
+        };
+        let signature = |name: &str| bytes(&vector(&file, name)["signatures"][alg_name]);
+        let fields = |name: &str| vector(&file, name)["fields"].clone();
+
+        let mut note = steer(&fields("steer"));
+        note.signature = signature("steer");
+        assert_eq!(verify_timed(key, &note), Ok(()));
+        note.text.push('!');
+        assert_eq!(verify_timed(key, &note), Err(SigningError::Mismatch));
+
+        // Forty dollars is not forty dollars and a millionth, nor is it
+        // forty of anything else.
+        let mut limit = amend(&fields("amend_max_usd"));
+        limit.signature = signature("amend_max_usd");
+        assert_eq!(verify_timed(key, &limit), Ok(()));
+        limit.to += 1;
+        assert_eq!(verify_timed(key, &limit), Err(SigningError::Mismatch));
+        limit.to -= 1;
+        limit.field = "max_tokens".into();
+        assert_eq!(verify_timed(key, &limit), Err(SigningError::Mismatch));
+
+        let mut child = fork(&fields("fork"));
+        child.signature = signature("fork");
+        assert_eq!(verify_timed(key, &child), Ok(()));
+        child.step += 1;
+        assert_eq!(verify_timed(key, &child), Err(SigningError::Mismatch));
+
+        let mut start = launch(&fields("launch"));
+        start.signature = signature("launch");
+        assert_eq!(verify_timed(key, &start), Ok(()));
+        start.task.push_str(" && rm -rf .");
+        assert_eq!(verify_timed(key, &start), Err(SigningError::Mismatch));
+        // A signature for one kind is none for another over the same run.
+        note.text.pop();
+        note.signature = signature("fork");
+        assert_eq!(verify_timed(key, &note), Err(SigningError::Mismatch));
+    }
 }

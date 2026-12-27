@@ -45,6 +45,10 @@ const RATE_STEPS: usize = 5;
 /// `None` when the blob is not there, which a summary survives.
 pub type Blobs<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
+/// The server a tool call is recorded under when the agent ran the tool
+/// itself, as `tether-core` names it.
+const AGENT_SERVER: &str = "agent";
+
 /// A [`Blobs`] with nothing in it, for a caller that has no blob store.
 /// Reasoning steps then have a stand-in for a title.
 pub fn no_blobs(_hash: &str) -> Option<Vec<u8>> {
@@ -443,11 +447,26 @@ fn derive(
         }
     }
     for event in &step.events {
-        if let EventType::Checkpoint { snapshot, .. } = &event.body {
-            markers.push(marker(
+        match &event.body {
+            EventType::Checkpoint { snapshot, .. } => markers.push(marker(
                 marker::Kind::Checkpoint,
                 snapshot.as_deref().unwrap_or(""),
-            ));
+            )),
+            // Only an amend that was allowed is an event at all.
+            EventType::BudgetAmend {
+                field,
+                from,
+                to,
+                by,
+                ..
+            } => {
+                let note = match from {
+                    Some(from) => format!("{field} from {from} to {to}, by {by}"),
+                    None => format!("{field} set to {to}, by {by}"),
+                };
+                markers.push(marker(marker::Kind::Amended, note));
+            }
+            _ => {}
         }
     }
     if let Some(divergence) = diverged.filter(|divergence| divergence.step == step.number) {
@@ -505,6 +524,12 @@ fn derive_all(
     let mut before = BudgetSnapshot::default();
     let mut costs: Vec<i64> = Vec::new();
     let mut out = Vec::new();
+    // Where a fork came from, until the first step of its own says so.
+    let mut forked = events
+        .iter()
+        .find(|event| matches!(event.body, EventType::RunCreated(_)))
+        .and_then(tether_trace::fork::parent_of)
+        .map(|parent| format!("from {} after step {}", parent.run_id, parent.step));
     for step in by_step(events) {
         // A fork opens with a tick: what its parent had spent by the step
         // it keeps up to. That is where its own steps count from, so none
@@ -515,7 +540,11 @@ fn derive_all(
         if !step.is_a_turn() {
             continue;
         }
-        let derived = derive(&step, &before, &costs, blobs, diverged);
+        let mut derived = derive(&step, &before, &costs, blobs, diverged);
+        if let Some(from) = forked.take() {
+            let markers = &mut derived.summary.markers;
+            markers.insert(0, marker(marker::Kind::Forked, from));
+        }
         if let Some(tick) = step.last_tick() {
             before = *tick;
         }
@@ -523,6 +552,70 @@ fn derive_all(
         out.push((derived, before));
     }
     out
+}
+
+/// The last state the run's trace gives it, as it finally went.
+fn last_state(events: &[Event]) -> Option<RunState> {
+    let kept = tether_trace::effective(events);
+    kept.iter().rev().find_map(|event| match &event.body {
+        EventType::RunStateChanged { state, .. } => Some(*state),
+        _ => None,
+    })
+}
+
+fn created_says(events: &[Event], key: &str) -> bool {
+    events.iter().any(|event| match &event.body {
+        EventType::RunCreated(data) => data[key] == true,
+        _ => false,
+    })
+}
+
+/// Whether the trace says a note posted now would have an agent to read
+/// it: the run was created `steerable`, is going, and has not been resumed,
+/// since a resumed run is carried on by Tether's own loop, which asks for
+/// no notes. A fork is never created steerable, for the same reason. The
+/// trace cannot say whether the daemon still holds the run; the caller
+/// knows that.
+pub fn steerable(events: &[Event]) -> bool {
+    let resumed = events.iter().any(|event| {
+        matches!(
+            &event.body,
+            EventType::RunStateChanged { state: RunState::Running, reason, .. }
+                if reason == "resumed"
+        )
+    });
+    let going = matches!(
+        last_state(events),
+        Some(RunState::Running | RunState::Suspended)
+    );
+    created_says(events, "steerable") && going && !resumed
+}
+
+/// Whether a fork could start from a step of this run. Never for a run
+/// whose agent ran tools of its own, reported or not: nothing could carry
+/// it on. Otherwise once a step is over, which a checkpoint says, or the
+/// run itself is. A hint for the control; the daemon decides for the step
+/// that is asked for.
+pub fn forkable(events: &[Event]) -> bool {
+    let own_tools = created_says(events, "model_only")
+        || events.iter().any(
+            |event| matches!(&event.body, EventType::ToolCall(call) if call.server == AGENT_SERVER),
+        );
+    if own_tools {
+        return false;
+    }
+    let kept = tether_trace::effective(events);
+    let a_step_is_over = kept
+        .iter()
+        .any(|event| matches!(event.body, EventType::Checkpoint { step, .. } if step >= 1));
+    let answered = kept
+        .iter()
+        .any(|event| matches!(event.body, EventType::ModelResponse(_)));
+    let over = matches!(
+        last_state(events),
+        Some(RunState::Halted | RunState::Finished)
+    );
+    a_step_is_over || (over && answered)
 }
 
 /// One summary per step of the run, in order. `events` is the whole trace

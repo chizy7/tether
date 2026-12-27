@@ -397,9 +397,14 @@ fn a_session_starts_with_hello() {
     let Some(request::Kind::Hello(hello)) = asked.kind else {
         panic!("Hello first");
     };
+    // The recorded phone is a 0.2.1 one and stays so, so that the sealed
+    // bytes of the sessions never change. A 0.3 link serves it: only the
+    // first number is compared.
+    assert_eq!(hello.protocol_version, "0.2.1");
+    let major = |version: &str| version.split('.').next().map(str::to_owned);
     assert_eq!(
-        hello.protocol_version,
-        tether_link::remote::PROTOCOL_VERSION
+        major(&hello.protocol_version),
+        major(tether_link::remote::PROTOCOL_VERSION)
     );
 }
 
@@ -555,4 +560,86 @@ fn a_sealed_push_of_an_unknown_kind_is_read_with_no_kind_set() {
     assert_eq!(push.counter, fields["counter"]);
     // Everything before the unknown field is what the link read.
     assert_eq!(push.encode_to_vec(), plain[..plain.len() - field.len()]);
+}
+
+#[test]
+fn each_request_added_in_0_3_is_read_whole_and_its_signature_holds() {
+    // The other direction of "Unknown values": a `Request` as a phone newer
+    // than the link sends it. This link is 0.3 and reads all four; the
+    // bytes are what a link from before 0.3 is tested against, which finds
+    // no kind and says UNSUPPORTED.
+    use tether_link::signing::{verify_timed, DeviceKey, Timed};
+    let file = file();
+    let signed: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/../../proto/remote-vectors.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("remote-vectors.json"),
+    )
+    .expect("JSON");
+    let public = bytes(&signed["keys"]["ECDSA_P256_SHA256"]["public_key"]);
+    let key = DeviceKey {
+        alg: SigningAlg::EcdsaP256Sha256,
+        public_key: &public,
+    };
+    fn holds<T: Timed>(key: DeviceKey<'_>, message: &T, fields: &Value) {
+        assert_eq!(message.device_id(), text(&fields["device_id"]));
+        assert_eq!(message.issued_at_unix(), fields["issued_at_unix"]);
+        assert_eq!(message.nonce(), bytes(&fields["nonce"]));
+        assert_eq!(verify_timed(key, message), Ok(()), "{}", T::WHAT);
+    }
+
+    let mut seen = Vec::new();
+    for name in [
+        "request_steer",
+        "request_amend",
+        "request_fork",
+        "request_launch",
+    ] {
+        let (fields, plain) = unknown_value(&file, name, "remote.Request");
+        let request = tether_link::remote::Request::decode(plain.as_slice()).expect("a Request");
+        // The field the kind is in is the one the entry names: the tag is
+        // the first bytes, a varint of (field << 3 | 2).
+        let vector = list(&file["unknown_values"]["vectors"])
+            .iter()
+            .find(|vector| vector["name"] == name)
+            .expect("the entry");
+        let field = vector["request_field"].as_u64().expect("request_field");
+        assert_eq!(
+            u64::from(plain[0] & 0x7f) | u64::from(plain[1]) << 7,
+            field << 3 | 2
+        );
+        assert!((20..=23).contains(&field), "{field}");
+        seen.push(field);
+
+        match request.kind.as_ref().expect("a kind this link knows") {
+            request::Kind::Steer(steer) => {
+                assert_eq!((name, field), ("request_steer", 23));
+                assert_eq!(steer.text, text(&fields["text"]));
+                holds(key, steer, &fields);
+            }
+            request::Kind::AmendBudget(amend) => {
+                assert_eq!((name, field), ("request_amend", 21));
+                assert_eq!(amend.field, "max_usd");
+                assert_eq!(amend.to, 40_000_000);
+                holds(key, amend, &fields);
+            }
+            request::Kind::Fork(fork) => {
+                assert_eq!((name, field), ("request_fork", 20));
+                assert_eq!(u64::from(fork.step), fields["step"]);
+                assert_eq!(fork.note, text(&fields["note"]));
+                holds(key, fork, &fields);
+            }
+            request::Kind::Launch(launch) => {
+                assert_eq!((name, field), ("request_launch", 22));
+                assert_eq!(launch.task, text(&fields["task"]));
+                holds(key, launch, &fields);
+            }
+            other => panic!("{name} is {other:?}"),
+        }
+        assert_eq!(request.encode_to_vec(), plain, "{name}");
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [20, 21, 22, 23]);
 }

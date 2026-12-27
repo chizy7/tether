@@ -33,7 +33,11 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 out = Path(__file__).resolve().parent.parent / "proto" / "remote-session-vectors.json"
 
-PROTOCOL_VERSION = "0.2.1"
+PROTOCOL_VERSION = "0.3.0"
+# What the phone of the recorded sessions says in its Hello. It is a 0.2.1
+# phone and stays one: a 0.3 link serves it, and the sealed bytes of every
+# session here are the ones the file has had since 0.2.1.
+HELLO_VERSION = "0.2.1"
 NOISE_NAME = b"Noise_XX_25519_ChaChaPoly_SHA256"
 PROLOGUE = b"tether-remote-v1/noise"
 CODE_LABEL = b"tether-remote-v1/code"
@@ -440,7 +444,7 @@ def session_vectors():
     hello = frame(
         1,
         2,
-        message(1, text(1, PROTOCOL_VERSION) + text(2, REQUEST["device_id"]) + text(3, "1.0.0")),
+        message(1, text(1, HELLO_VERSION) + text(2, REQUEST["device_id"]) + text(3, "1.0.0")),
     )
     get_blob = frame(7, 2, message(9, text(1, "blake3:" + "ab" * 32) + number(3, 70_000)))
     return [
@@ -637,6 +641,74 @@ def unknown_push(fields):
     )
 
 
+# The requests remote.proto 0.3.0 added, by the field of Request.kind each
+# is, with the fields of each message in the order of their numbers. To a
+# link from before 0.3 every one is a Request with no kind it knows.
+STEERING = {
+    "steer": (23, ["run_id", "text", "device_id", "issued_at_unix", "nonce", "signature"]),
+    "amend": (
+        21,
+        ["run_id", "field", "to", "note", "device_id", "issued_at_unix", "nonce", "signature"],
+    ),
+    "fork": (20, ["run_id", "step", "note", "device_id", "issued_at_unix", "nonce", "signature"]),
+    "launch": (
+        22,
+        ["project_id", "name", "task", "device_id", "issued_at_unix", "nonce", "signature"],
+    ),
+}
+STEERING_VECTORS = ("steer", "amend_max_usd", "fork", "launch")
+
+
+def steering_request(kind, fields):
+    """A `Request` holding one steering message."""
+    arm, order = STEERING[kind]
+    body = b""
+    for at, name in enumerate(order, start=1):
+        value = fields[name]
+        if name in ("nonce", "signature"):
+            body += blob(at, bytes.fromhex(value))
+        elif isinstance(value, int):
+            body += number(at, value)
+        else:
+            body += text(at, value)
+    return message(arm, body)
+
+
+def steering_vectors():
+    """One `Request` for each steering message, with the fields and the
+    P-256 signature of the vector of the same name in remote-vectors.json,
+    which scripts/remote_vectors.py writes and has to have written first."""
+    signed = json.loads((out.parent / "remote-vectors.json").read_text())["vectors"]
+    by_name = {case["name"]: case for case in signed}
+    vectors = []
+    for name in STEERING_VECTORS:
+        case = by_name.get(name)
+        if case is None:
+            sys.exit(f"remote-vectors.json has no vector {name}; run remote_vectors.py --write")
+        kind = case["kind"]
+        fields = {**case["fields"], "signature": case["signatures"]["ECDSA_P256_SHA256"]}
+        arm, _ = STEERING[kind]
+        vectors.append(
+            {
+                "name": f"request_{kind}",
+                "message": "remote.Request",
+                "about": (
+                    f"A Request whose kind is field {arm}, which remote.proto 0.3.0 "
+                    "added. A link from before 0.3 finds no kind set and answers "
+                    "UNSUPPORTED, and the phone says to update tether-link; it does "
+                    "not retry and does not take the request to have been done. "
+                    "fields is the message in that field, the vector "
+                    f"'{name}' of remote-vectors.json with its ECDSA_P256_SHA256 "
+                    "signature."
+                ),
+                "request_field": arm,
+                "fields": fields,
+                "protobuf": steering_request(kind, fields).hex(),
+            }
+        )
+    return vectors
+
+
 def unknown_value_vectors():
     push = unknown_push(UNKNOWN_PUSH)
     aad = bytes([UNKNOWN_ENUM])
@@ -683,6 +755,7 @@ def unknown_value_vectors():
             "aad": aad.hex(),
             "sealed": sealed.hex(),
         },
+        *steering_vectors(),
     ]
 
 
@@ -761,7 +834,8 @@ def build():
                 "it does not have. A reader decodes every one without error, keeps "
                 "the number it does not know, and shows what docs/REMOTE.md, "
                 "'Unknown values', says. fields is what each message holds; a field "
-                "that is not listed is not set."
+                "that is not listed is not set. The entries named request_* go the "
+                "other way: a Request as a phone newer than the link sends it."
             ),
             "vectors": unknown_value_vectors(),
         },
