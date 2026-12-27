@@ -1,0 +1,50 @@
+scripts/remote_vectors.py
+  s_830eda70c48de9::t_0c314b9a016ade 334
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "43ec7e75be64d415294e484e02fbf710f687c57a",
+  "branch": "remote-proto-0.3.0",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:34e2037abe3dec3e2298ff826cae1ce4032f3afdf6389c015d6831b675595a83",
+      "total_additions": 1,
+      "total_deletions": 1,
+      "accepted_lines": 1,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:34e2037abe3dec3e2298ff826cae1ce4032f3afdf6389c015d6831b675595a83",
+      "stats": {
+        "total_additions": 1,
+        "total_deletions": 1,
+        "accepted_lines": 1,
+        "overriden_lines": 0,
+        "files": {
+          "scripts/remote_vectors.py": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"43ec7e75be64d415294e484e02fbf710f687c57a","tree":"835a40d2832897f7981621a1bac407304014d14d","files":{"scripts/remote_vectors.py":"1777b02be44a1b17b83c951fa10b7b4c7a8bdf9e"},"digest":"654efd5f93c8764d039a5e9aa18154ac18331c9c47e5ed154a67b7ede6e8c298"}
+}
