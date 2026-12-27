@@ -54,7 +54,7 @@ SDKs and `tether run -- <command>` are daemon runs and are covered.
 The link holds one daemon connection per project directory it is
 configured with. `RunSummary.project_id` is how the phone groups runs.
 
-## remote.proto 0.2.1
+## remote.proto 0.3.0
 
 Phone to link. Frames on one relayed stream, not a gRPC service: the relay
 is a message router and the app wants one connection with request ids and
@@ -68,7 +68,7 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.2.1, also in Hello. Additive changes bump the minor;
+// Protocol version 0.3.0, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
@@ -106,7 +106,10 @@ message Request {
     Answer answer = 11;
     Halt halt = 12;
     Resume resume = 13;          // continue a halted run from its last checkpoint
-    // reserved for v0.8: Fork = 20, AmendBudget = 21, Launch = 22, Steer = 23
+    Fork fork = 20;              // a new run from the end of a step of this one
+    AmendBudget amend_budget = 21;
+    Launch launch = 22;          // UNSUPPORTED from a link that has no launch specs
+    Steer steer = 23;            // a note to the run's agent
   }
 }
 
@@ -123,6 +126,10 @@ message Response {
     Blob blob = 9;
     AskList asks = 10;
     RunSummary resumed = 11;     // the run after Resume, state RUNNING
+    SteerResult steered = 12;
+    AmendResult amended = 13;
+    RunSummary forked = 14;      // the new run after Fork, parent_run_id set
+    RunSummary launched = 15;    // the new run after Launch
   }
 }
 
@@ -145,12 +152,13 @@ message Error {
   enum Code {
     UNKNOWN = 0;
     NOT_FOUND = 1;
-    UNAUTHORIZED = 2;            // device not paired, bad signature, stale nonce
+    UNAUTHORIZED = 2;            // device not paired, bad signature, stale or replayed nonce
     DAEMON_OFFLINE = 3;
     ALREADY_ANSWERED = 4;
     EXPIRED = 5;                 // the ask timed out and the run is not resumable
     NOT_HALTED = 6;              // Resume on a run that is not halted
     UNSUPPORTED = 7;             // the link is older than the phone expects
+    FAILED_PRECONDITION = 8;     // Steer, AmendBudget or Fork that the run cannot take as it is; message says why
   }
   Code code = 1;
   string message = 2;
@@ -170,7 +178,7 @@ message HelloAck {
   string tether_version = 3;
   string host_name = 4;
   repeated Project projects = 5;
-  int64 server_time_unix = 6;    // so the phone can bound issued_at on Halt and Resume
+  int64 server_time_unix = 6;    // so the phone can bound issued_at on Halt, Resume and the steering requests
 }
 
 message Project {
@@ -236,6 +244,8 @@ message RunSummary {
   string sandbox = 17;           // process | docker | firecracker
   bool can_snapshot = 18;
   bool resumable = 19;           // HALTED with a checkpoint the link can resume from
+  bool steerable = 20;           // its agent reads notes and is there to read one now; Steer is refused otherwise
+  bool forkable = 21;            // Fork can start from a step of it; never for a run whose agent ran its own tools
 }
 
 message BudgetState {
@@ -307,7 +317,7 @@ message StepSummary {
 }
 
 message Marker {
-  enum Kind { MARKER_UNKNOWN = 0; ASKED = 1; DENIED = 2; COST_SPIKE = 3; DIVERGED = 4; CHECKPOINT = 5; }
+  enum Kind { MARKER_UNKNOWN = 0; ASKED = 1; DENIED = 2; COST_SPIKE = 3; DIVERGED = 4; CHECKPOINT = 5; AMENDED = 6; FORKED = 7; }
   Kind kind = 1;
   string note = 2;
   bool derived = 3;              // always true in this version
@@ -440,6 +450,84 @@ message Resume {
   bytes signature = 6;           // over SignedBytes("resume", ...)
 }
 
+// ---------- steering ----------
+// Steer, AmendBudget, Fork and Launch are signed as Halt is: issued_at_unix
+// within 5 minutes of the link's clock, a random 16-byte nonce the link
+// remembers for 10 minutes. The link verifies, then calls tetherd with the
+// operator credential and passes the device and the signature through to
+// the event that records what was done. Each goes through the run's policy
+// there, so a phone cannot do what the policy file would not let a
+// terminal do.
+
+// A note to the run's agent. A channel and never an injection: the agent
+// reads its notes when its own loop asks for them, and Tether puts a note
+// in no model request. Only a run with RunSummary.steerable takes one.
+message Steer {
+  string run_id = 1;
+  string text = 2;               // not empty; at most 4096 bytes
+  string device_id = 3;
+  int64 issued_at_unix = 4;
+  bytes nonce = 5;
+  bytes signature = 6;           // over SignedBytes("steer", ...)
+}
+
+// How a Steer came out. A refusal by policy is an outcome and not an
+// Error: it is in the trace, text and all, like the note that was posted.
+message SteerResult {
+  bool posted = 1;               // recorded as a steer.note, waiting for the agent
+  string note_id = 2;            // when posted
+  uint64 seq = 3;                // of the tool.call that records the posting
+  string rule = 4;               // the rule that decided; empty when none matched
+  string reason = 5;             // why not, when not posted
+}
+
+// Change one budget limit of a run that is going.
+message AmendBudget {
+  string run_id = 1;
+  string field = 2;              // max_tokens | max_usd | max_wall_secs | max_tool_calls
+  int64 to = 3;                  // the new limit; max_usd in millionths of a dollar, as BudgetState has it. More than 0: an amend changes a limit and removes none
+  string note = 4;               // optional; recorded on the budget.amend
+  string device_id = 5;
+  int64 issued_at_unix = 6;
+  bytes nonce = 7;
+  bytes signature = 8;           // over SignedBytes("amend", ...)
+}
+
+// How an AmendBudget came out. A refusal by policy is an outcome, as for
+// SteerResult.
+message AmendResult {
+  bool amended = 1;              // recorded as a budget.amend; the limit is the new one
+  uint64 seq = 2;                // of the tool.call that records the amend
+  string rule = 3;
+  string reason = 4;             // why not, when not amended
+}
+
+// Start a new run from the end of a step of another, under the same policy
+// and from what the parent had used of its budgets. The parent is left as
+// it is. There is no policy field: no request from a phone edits policy.
+message Fork {
+  string run_id = 1;             // the parent
+  uint32 step = 2;               // the last step the fork keeps; it goes live at the step after
+  string note = 3;               // why; not empty. Recorded on the fork as a steer.note, which is the event that says which device made it
+  string device_id = 4;
+  int64 issued_at_unix = 5;
+  bytes nonce = 6;
+  bytes signature = 7;           // over SignedBytes("fork", ...)
+}
+
+// Start a run of an agent the project's tether.toml names. The command
+// line is the file's; `task` reaches the program as TETHER_TASK and is
+// spliced into nothing.
+message Launch {
+  string project_id = 1;
+  string name = 2;               // of the [[agent]] table
+  string task = 3;
+  string device_id = 4;
+  int64 issued_at_unix = 5;
+  bytes nonce = 6;
+  bytes signature = 7;           // over SignedBytes("launch", ...)
+}
+
 // ---------- push payloads ----------
 // What a sealed push holds: enough to show a notification and nothing to
 // act on. Sealed with HPKE to the device's push key; see the design page.
@@ -514,6 +602,16 @@ The result is hashed with SHA-256 and the hash is signed. For
 | `answer` | `run_id`, `subject_seq`, `allow`, `note`, `device_id`, `nonce` |
 | `halt` | `run_id`, `reason`, `device_id`, `issued_at_unix`, `nonce` |
 | `resume` | `run_id`, `device_id`, `issued_at_unix`, `nonce`, then one byte `1` followed by the inner `Answer.signature` as a byte field when `answer` is set, else one byte `0` |
+| `steer` | `run_id`, `text`, `device_id`, `issued_at_unix`, `nonce` |
+| `amend` | `run_id`, `field`, `to`, `note`, `device_id`, `issued_at_unix`, `nonce` |
+| `fork` | `run_id`, `step`, `note`, `device_id`, `issued_at_unix`, `nonce` |
+| `launch` | `project_id`, `name`, `task`, `device_id`, `issued_at_unix`, `nonce` |
+
+Two of the fields are integers that need a word. `AmendBudget.to` is an
+`int64`, 8 bytes: for `max_usd` it is millionths of a dollar, as every
+amount in this protocol is, so what is signed is a whole number and never a
+float. `Fork.step` is a `uint32` in the message and 8 bytes here, as every
+integer in `SignedBytes` is.
 
 `proto/remote-vectors.json` holds test vectors: for each kind, the input
 fields, the exact bytes as hex, the SHA-256, and a signature with a fixed
@@ -531,6 +629,12 @@ against that file.
 - `Halt` and `Resume` carry `issued_at_unix` and a random 16-byte nonce; the
   link rejects a timestamp more than 5 minutes from its clock and keeps the
   nonces it has seen for 10 minutes.
+- `Steer`, `AmendBudget`, `Fork` and `Launch` are checked as `Halt` is, and
+  against the same record of nonces: one a device has used for any of them
+  is spent for all of them. The nonce is spent once the signature holds,
+  whatever the daemon then says, so a request that is sent again is made
+  again with a new nonce and signed again. That is what makes a second
+  note, a second amend or a second fork something a person did twice.
 - Noise transport messages have their own nonces; a replayed `Envelope`
   fails to decrypt.
 - Pushes carry no nonce and nothing to act on; the app dedupes on
@@ -565,8 +669,13 @@ How a `Frame` crosses the relay, exactly:
 - Watches and tails belong to the session. Events that were in a run's
   trace before the link was started are shown and are not news: no `Ask`
   push and no notification goes out for them. `ListAsks` returns them.
-- A refused `Answer`, `Halt` or `Resume` says `UNAUTHORIZED` and no more.
-  Which check failed is in the link's log on its own machine.
+- A refused `Answer`, `Halt`, `Resume`, `Steer`, `AmendBudget`, `Fork` or
+  `Launch` says `UNAUTHORIZED` and no more. Which check failed is in the
+  link's log on its own machine. That is for the checks of who is asking.
+  A request that is who it says and cannot be done says why:
+  `FAILED_PRECONDITION` carries the daemon's own words, and a refusal by
+  the run's policy is not an error at all but the result, with the rule
+  and its reason.
 
 `proto/remote-session-vectors.json` holds test vectors for everything on
 this page that comes before a signature, so a phone can be built with no
@@ -616,8 +725,22 @@ Two more rules that follow from it:
   `status = 42`, and one `SealedPush` whose `kind` is an unknown field
   number, so a phone's mapper is tested against them, not against the
   happy path alone. CI checks the link reads them without error.
+- From 0.3.0 the same vectors carry the other direction: one `Request` for
+  each frame 0.3.0 added (`request_steer`, `request_amend`, `request_fork`,
+  `request_launch`), with the signature of the vector of the same kind in
+  `remote-vectors.json`. To a link from before 0.3 each is a `Request` with
+  no kind, which it answers `UNSUPPORTED`. A phone that gets `UNSUPPORTED`
+  for one of them says "update tether-link" and takes nothing to have been
+  done. It can tell beforehand: `HelloAck.protocol_version` below 0.3 means
+  the link has none of the four, and the app hides the controls.
+- A phone from before 0.3 meets three new things from a 0.3 link. The
+  markers `AMENDED` and `FORKED` are left out, as any unknown marker is.
+  `RunSummary.steerable` and `forkable` are fields it does not have and
+  ignores. `FAILED_PRECONDITION` it never sees, since only the requests it
+  does not send are answered with it.
 
-This changes nothing on the wire, so the proto version does not move.
+The rule itself added nothing to the wire. What 0.3.0 added is in
+[v0.8](#v08-it-steers).
 
 ## Versions and tags
 
@@ -640,7 +763,8 @@ Three numbers, and they are not the same number:
   app pins in `proto/`: both protocol files and both vectors files. Its
   last number goes up by one each time any of them changes, so it matches
   neither file's version and is not meant to. `remote-proto/v0.2.5` is
-  `remote.proto` 0.2.1 with `relay.proto` 0.2.1.
+  `remote.proto` 0.2.1 with `relay.proto` 0.2.1, and `remote-proto/v0.2.6`
+  is `remote.proto` 0.3.0 with the same `relay.proto`.
 
 `remote.proto` 0.2.1 and `relay.proto` 0.1.1 each added to the wire and
 bumped the third number. That was before this rule was written down, and
@@ -1046,8 +1170,8 @@ tells the person what the relay and Apple can see when they turn it on.
 | --- | --- | --- |
 | `summarize` | `Vec<Event>` to `StepSummary` and `StepDetail`. Pure, no I/O | `tether-types`, `tether-trace` |
 | `blast` | `ToolCall` to `BlastRadius` from `path` and `argv` and whether the sandbox can snapshot; `estimate = true` | `tether-types` |
-| `signing` | `SignedBytes` and verification, ECDSA P-256 (DER) and Ed25519, against `remote-vectors.json` | `p256`, `ed25519-dalek`, `sha2` |
-| `daemon` | one client per project directory: `ListRuns`, `Events` with `from_seq`, `Answer`, `Halt`, `Resume` with the operator token; backoff; offline reporting | `tonic`, the daemon's proto |
+| `signing` | `SignedBytes` for all seven kinds and verification, ECDSA P-256 (DER) and Ed25519, against `remote-vectors.json` | `p256`, `ed25519-dalek`, `sha2` |
+| `daemon` | one client per project directory: `ListRuns`, `Events` with `from_seq`, `Answer`, `Halt`, `Resume`, `Steer`, `AmendBudget`, `Fork` with the operator token; backoff; offline reporting | `tonic`, the daemon's proto |
 | `session` | Noise handshake and transport per paired device; nonce issue and replay cache; signature checks | `snow`, `signing` |
 | `push` | HPKE seal of `SealedPush`; the per-device counter | `hpke` |
 | `relay_client` | one outbound WebSocket, `relay.proto` in and out, one protobuf message per binary WebSocket message | `tokio-tungstenite`, `prost` |
@@ -1070,7 +1194,8 @@ How a step summary is derived:
   `StepDetail.events`, the call as `tether.budget.amend` and the
   `budget.amend` with its field, limits and who made it. One made before
   the first turn has no step to be listed on. The step gets an `AMENDED`
-  marker when `Marker.Kind` has one, in `remote.proto` 0.3.
+  marker for each amend that was allowed, with the field, the limits and
+  who made it as its note; an amend that was refused marks nothing.
 - A steering note is no step and no tool call either, by the same rule:
   its `tool.call` on the server `tether` is left out of everything an amend
   is left out of. The step it landed in lists the call as `tether.steer`,
@@ -1101,9 +1226,22 @@ How a step summary is derived:
   is what the last five steps cost over the time they took.
 - `markers`: `ASKED` and `DENIED` from policy events; `COST_SPIKE` when a
   step costs more than three times the mean of the steps before it;
-  `CHECKPOINT` from `checkpoint` events; `DIVERGED` only on a replay with a
-  recorded divergence, which the trace does not hold and the caller
-  supplies. All `derived = true`.
+  `CHECKPOINT` from `checkpoint` events; `AMENDED` from `budget.amend`
+  events; `FORKED` on the first step a fork has of its own, and on no step
+  of its parent, with `from <run> after step <n>` as its note; `DIVERGED`
+  only on a replay with a recorded divergence, which the trace does not
+  hold and the caller supplies. All `derived = true`.
+- A fork's steps are numbered on from its parent's, so its first is not 1.
+  Its opening events, in the step it keeps, are no turn; its costs count
+  from the tick it opens with, so no step of the fork is charged with what
+  the parent spent.
+- `RunSummary.steerable`: the run was created `steerable`, the daemon holds
+  it, its last state is running or suspended, and it has never been
+  resumed, since a resumed run is carried on by Tether's loop, which reads
+  no notes. A fork is never steerable. `RunSummary.forkable`: the run is
+  not `model_only` and made no call to a tool of its agent's own, and a
+  step of it is over (a checkpoint says so) or the run is. Both are for
+  greying a control. The daemon decides, and says why when it refuses.
 - `ToolCallView.args_blob`: the trace keeps a call's arguments in the event
   whatever their size, so over the inline cap this is the hash of their
   JSON, which the link serves from the event.
@@ -1117,36 +1255,62 @@ tool it cannot classify. A snapshot does not cover a tool outside the
 sandbox.
 
 What the link refuses to do, by construction: it has no request that edits
-policy and no path from a phone message to a command line.
+policy and no path from a phone message to a command line. An `AmendBudget`
+changes one limit of one run and is itself put to that run's policy, as the
+call `tether.budget.amend`; a `Fork` carries no policy and the fork is held
+to its parent's; a `Launch` names a table in the project's file.
 
-## Later: v0.8 "it steers"
+## v0.8 "it steers"
 
-Designs agreed 2026-12-05. The build order, one PR per item with a "done
-when" for each, is the v0.8 checklist in [PLAN.md](PLAN.md); decisions 25
-to 27 below settle what the designs left open.
+What a phone can do to a run beyond answering it and halting it. Designed
+2026-12-05, built as the v0.8 checklist in [PLAN.md](PLAN.md); decisions 25
+to 28 below settle what the designs left open. `remote.proto` 0.3.0 is the
+phone's side of all of it.
 
-- **Fork(run, step)**: replay to the end of `step`, then live, under a new
-  run id; `run.created.data.parent = {run_id, step}` on the child; the
-  parent's events up to `step` carried by reference. A fork of a
-  `model_only` run would re-run the program's own tools live, so forks are
-  disabled for `model_only` runs in the first version.
-- **Steering note**: a channel, never injection. A note is posted through
-  policy as the call `tether.steer` and recorded as a `steer.note`; the
-  run holds it until its agent asks; the SDK exposes `run.steer()`, which
-  returns the notes not yet handed over and records a `steer.read`; the
-  agent's loop decides where they go. A run takes notes only if its agent
-  created it `steerable`, so `--endpoint` runs and runs carried on after a
-  resume cannot be steered, and the app greys the control. Shipped in the
-  daemon, the SDKs and the CLI; the phone's frame is `remote.proto` 0.3.
-- **Budget amend**: a `budget.amend` event (new type, stop-and-ask) that
-  goes through policy as a call named `tether.budget.amend`; the engine
-  takes the latest amend as the limit; replay reads amends from the trace.
+| Request | The daemon's RPC | Goes through policy as | Recorded as | Answer |
+| --- | --- | --- | --- | --- |
+| `Steer` | `Steer` | `tether.steer` `{text}` | `steer.note`, then `steer.read` when the agent takes it | `SteerResult` |
+| `AmendBudget` | `AmendBudget` | `tether.budget.amend` `{field, to}` | `budget.amend` | `AmendResult` |
+| `Fork` | `Fork` | the note, as `tether.steer` on the fork | a new run whose `run.created` has `parent`, and a `steer.note` on it | `RunSummary` (`forked`) |
+| `Launch` | none yet | `tether.launch` `{name}` | `run.created.data.launched_from` | `UNSUPPORTED` until the link has launch specs |
+
+Each is signed by the device, checked by the link as a `Halt` is, and
+passed to the daemon with the operator credential, the device's id, the
+signature and the algorithm. The daemon records those three on the event,
+so the trace says which device did it: `by` is `link:<device_id>`. With no
+rule a `tether.*` call is allowed, since it comes from the operator
+credential and never from the agent; a project that wants no notes or no
+amends from phones writes `deny` for it. A rule that says `ask` refuses,
+with a reason that starts `ask_unsupported`: nobody can be asked about what
+a person is already doing by hand.
+
+- **Steering note**: a channel, never injection. The run holds a note
+  until its agent asks; the SDK exposes `run.steer()`, which returns the
+  notes not yet handed over and records a `steer.read`; the agent's loop
+  decides where they go. A run takes notes only if its agent created it
+  `steerable`, so `--endpoint` runs, forks and runs carried on after a
+  resume cannot be steered: `RunSummary.steerable` is false and the app
+  greys the control. A `Steer` sent anyway is `FAILED_PRECONDITION`.
+- **Budget amend**: the engine takes the latest amend of a field as its
+  limit, and replay reads amends from the trace. `to` is a whole number,
+  millionths of a dollar for `max_usd`. A limit lowered below what is
+  used halts the run at its next call, which is a way to stop a run at a
+  step boundary and say why. An amend is for a run that is going.
+- **Fork**: a new run from the end of `step`, with the parent's events up
+  to there by reference and its budget counters carried on (decision 26).
+  The parent is only read. The fork is carried on by Tether's plain loop
+  and not by the agent's program, so it is not `steerable`, and a run whose
+  agent ran its own tools is not `forkable` (decision 7). A fork from a
+  phone has no policy of its own and always has a note (decision 28).
 - **Decision markers**: derived only, in the link. No `ext.*` writer.
+  `AMENDED` and `FORKED` are the two this phase added.
 - **Launch**: `[[agent]]` tables in `tether.toml` (`name`, `command`,
   `args`, `cwd`, `policy`, `provider`); `Launch(name, task)` on the daemon
   does what `tether run -- <command>` does, with `task` in `TETHER_TASK`.
   The command line is fixed in the file; nothing from the phone is spliced
-  into it.
+  into it. The message and its signed bytes are in 0.3.0 so that an app is
+  built against one tag. Nothing serves it yet: the link checks the
+  signature and answers `UNSUPPORTED`.
 
 ## Decisions
 
@@ -1179,3 +1343,4 @@ to 27 below settle what the designs left open.
 | 25 | How a steering note is recorded | Two event types, as every pair in the trace is two: `steer.note` when a note is posted (`id`, `text`, `by` and the signed fields), after the `tool.call` on the server `tether` that put it to policy as `tether.steer`, and `steer.read` when the agent takes its notes (`ids`, oldest first; never written empty). The notes waiting for an agent are every `steer.note` whose id no `steer.read` names, across the whole trace; the run rebuilds them from that on a resume and replay gives `run.steer()` the same notes at the same request. A run takes notes only when its agent created it `steerable` (`run.created.data.steerable`); `TakeSteers` takes the run's token and `Steer` the operator credential | 2026-12-22 |
 | 26 | What a fork is | `tether resume` at a seq the person chooses, under a new run id: the parent's events to that seq by reference (`run.created.data.parent`, with the parent's chain hash at the seq so `verify` can check it), then Tether's plain loop over the model and the sandbox tools, with the workspace rebuilt as `--live-after-divergence` rebuilds it. `pack` of a child includes the parent's prefix. The plain loop is not the agent, so a fork cannot be steered; a `--note` is recorded on the child and shown, not delivered. Re-running the agent's program against the recording, which would change this, is a later design | 2026-12-21 |
 | 27 | Order and the first cut | `budget.amend`, steer, fork, the proto, launch, docs. Launch is the first cut if the phase runs long; the demo does not use it | 2026-12-21 |
+| 28 | What a phone's `Fork`, `AmendBudget` and `Launch` carry | `Fork` has no policy field: the daemon's RPC takes a policy file's text, and a phone that could send one would be a phone that edits policy, which the link has no request for; a fork under other limits is `tether fork --policy` at the terminal, or a `Fork` and then an `AmendBudget` on it. `Fork.note` is required from a phone, because the note is the one event of a fork that records who made it and a fork with no device on it would break "the trace says which device". `AmendBudget.to` is an `int64`, millionths of a dollar for `max_usd`, so that what is signed is never a float. The four are answered by outcome: policy saying no is a result (`SteerResult.posted`, `AmendResult.amended` false, with the rule and the reason), a run that cannot take the request is the new `FAILED_PRECONDITION` with the daemon's words, and only a failed check of who is asking is `UNAUTHORIZED`. `Launch` before the link serves it is `UNSUPPORTED`, the code that already means "this link cannot do that", and not a code added to be taken away | 2026-12-26 |

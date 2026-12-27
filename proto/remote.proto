@@ -3,7 +3,7 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.2.1, also in Hello. Additive changes bump the minor;
+// Protocol version 0.3.0, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
@@ -41,7 +41,10 @@ message Request {
     Answer answer = 11;
     Halt halt = 12;
     Resume resume = 13;          // continue a halted run from its last checkpoint
-    // reserved for v0.8: Fork = 20, AmendBudget = 21, Launch = 22, Steer = 23
+    Fork fork = 20;              // a new run from the end of a step of this one
+    AmendBudget amend_budget = 21;
+    Launch launch = 22;          // UNSUPPORTED from a link that has no launch specs
+    Steer steer = 23;            // a note to the run's agent
   }
 }
 
@@ -58,6 +61,10 @@ message Response {
     Blob blob = 9;
     AskList asks = 10;
     RunSummary resumed = 11;     // the run after Resume, state RUNNING
+    SteerResult steered = 12;
+    AmendResult amended = 13;
+    RunSummary forked = 14;      // the new run after Fork, parent_run_id set
+    RunSummary launched = 15;    // the new run after Launch
   }
 }
 
@@ -80,12 +87,13 @@ message Error {
   enum Code {
     UNKNOWN = 0;
     NOT_FOUND = 1;
-    UNAUTHORIZED = 2;            // device not paired, bad signature, stale nonce
+    UNAUTHORIZED = 2;            // device not paired, bad signature, stale or replayed nonce
     DAEMON_OFFLINE = 3;
     ALREADY_ANSWERED = 4;
     EXPIRED = 5;                 // the ask timed out and the run is not resumable
     NOT_HALTED = 6;              // Resume on a run that is not halted
     UNSUPPORTED = 7;             // the link is older than the phone expects
+    FAILED_PRECONDITION = 8;     // Steer, AmendBudget or Fork that the run cannot take as it is; message says why
   }
   Code code = 1;
   string message = 2;
@@ -105,7 +113,7 @@ message HelloAck {
   string tether_version = 3;
   string host_name = 4;
   repeated Project projects = 5;
-  int64 server_time_unix = 6;    // so the phone can bound issued_at on Halt and Resume
+  int64 server_time_unix = 6;    // so the phone can bound issued_at on Halt, Resume and the steering requests
 }
 
 message Project {
@@ -171,6 +179,8 @@ message RunSummary {
   string sandbox = 17;           // process | docker | firecracker
   bool can_snapshot = 18;
   bool resumable = 19;           // HALTED with a checkpoint the link can resume from
+  bool steerable = 20;           // its agent reads notes and is there to read one now; Steer is refused otherwise
+  bool forkable = 21;            // Fork can start from a step of it; never for a run whose agent ran its own tools
 }
 
 message BudgetState {
@@ -242,7 +252,7 @@ message StepSummary {
 }
 
 message Marker {
-  enum Kind { MARKER_UNKNOWN = 0; ASKED = 1; DENIED = 2; COST_SPIKE = 3; DIVERGED = 4; CHECKPOINT = 5; }
+  enum Kind { MARKER_UNKNOWN = 0; ASKED = 1; DENIED = 2; COST_SPIKE = 3; DIVERGED = 4; CHECKPOINT = 5; AMENDED = 6; FORKED = 7; }
   Kind kind = 1;
   string note = 2;
   bool derived = 3;              // always true in this version
@@ -373,6 +383,84 @@ message Resume {
   int64 issued_at_unix = 4;
   bytes nonce = 5;
   bytes signature = 6;           // over SignedBytes("resume", ...)
+}
+
+// ---------- steering ----------
+// Steer, AmendBudget, Fork and Launch are signed as Halt is: issued_at_unix
+// within 5 minutes of the link's clock, a random 16-byte nonce the link
+// remembers for 10 minutes. The link verifies, then calls tetherd with the
+// operator credential and passes the device and the signature through to
+// the event that records what was done. Each goes through the run's policy
+// there, so a phone cannot do what the policy file would not let a
+// terminal do.
+
+// A note to the run's agent. A channel and never an injection: the agent
+// reads its notes when its own loop asks for them, and Tether puts a note
+// in no model request. Only a run with RunSummary.steerable takes one.
+message Steer {
+  string run_id = 1;
+  string text = 2;               // not empty; at most 4096 bytes
+  string device_id = 3;
+  int64 issued_at_unix = 4;
+  bytes nonce = 5;
+  bytes signature = 6;           // over SignedBytes("steer", ...)
+}
+
+// How a Steer came out. A refusal by policy is an outcome and not an
+// Error: it is in the trace, text and all, like the note that was posted.
+message SteerResult {
+  bool posted = 1;               // recorded as a steer.note, waiting for the agent
+  string note_id = 2;            // when posted
+  uint64 seq = 3;                // of the tool.call that records the posting
+  string rule = 4;               // the rule that decided; empty when none matched
+  string reason = 5;             // why not, when not posted
+}
+
+// Change one budget limit of a run that is going.
+message AmendBudget {
+  string run_id = 1;
+  string field = 2;              // max_tokens | max_usd | max_wall_secs | max_tool_calls
+  int64 to = 3;                  // the new limit; max_usd in millionths of a dollar, as BudgetState has it. More than 0: an amend changes a limit and removes none
+  string note = 4;               // optional; recorded on the budget.amend
+  string device_id = 5;
+  int64 issued_at_unix = 6;
+  bytes nonce = 7;
+  bytes signature = 8;           // over SignedBytes("amend", ...)
+}
+
+// How an AmendBudget came out. A refusal by policy is an outcome, as for
+// SteerResult.
+message AmendResult {
+  bool amended = 1;              // recorded as a budget.amend; the limit is the new one
+  uint64 seq = 2;                // of the tool.call that records the amend
+  string rule = 3;
+  string reason = 4;             // why not, when not amended
+}
+
+// Start a new run from the end of a step of another, under the same policy
+// and from what the parent had used of its budgets. The parent is left as
+// it is. There is no policy field: no request from a phone edits policy.
+message Fork {
+  string run_id = 1;             // the parent
+  uint32 step = 2;               // the last step the fork keeps; it goes live at the step after
+  string note = 3;               // why; not empty. Recorded on the fork as a steer.note, which is the event that says which device made it
+  string device_id = 4;
+  int64 issued_at_unix = 5;
+  bytes nonce = 6;
+  bytes signature = 7;           // over SignedBytes("fork", ...)
+}
+
+// Start a run of an agent the project's tether.toml names. The command
+// line is the file's; `task` reaches the program as TETHER_TASK and is
+// spliced into nothing.
+message Launch {
+  string project_id = 1;
+  string name = 2;               // of the [[agent]] table
+  string task = 3;
+  string device_id = 4;
+  int64 issued_at_unix = 5;
+  bytes nonce = 6;
+  bytes signature = 7;           // over SignedBytes("launch", ...)
 }
 
 // ---------- push payloads ----------

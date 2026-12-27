@@ -1,6 +1,6 @@
 {
-  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.2.1, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing', 'Push encryption' and 'Unknown values'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
-  "protocol_version": "0.2.1",
+  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.3.0, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing', 'Push encryption' and 'Unknown values'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
+  "protocol_version": "0.3.0",
   "keys": {
     "about": "Test keys only, all X25519: private_key is the 32 bytes handed to the X25519 function, which clamps them; public_key is 32 bytes. A real handshake and a real push use a new random ephemeral key each time; these are fixed so the bytes can be compared.",
     "phone_static": {
@@ -225,7 +225,7 @@
     ]
   },
   "unknown_values": {
-    "about": "Messages as a link newer than the reader might send them, each as protobuf: an enum value this version does not define, and a field it does not have. A reader decodes every one without error, keeps the number it does not know, and shows what docs/REMOTE.md, 'Unknown values', says. fields is what each message holds; a field that is not listed is not set.",
+    "about": "Messages as a link newer than the reader might send them, each as protobuf: an enum value this version does not define, and a field it does not have. A reader decodes every one without error, keeps the number it does not know, and shows what docs/REMOTE.md, 'Unknown values', says. fields is what each message holds; a field that is not listed is not set. The entries named request_* go the other way: a Request as a phone newer than the link sends it.",
     "vectors": [
       {
         "name": "run_summary",
@@ -295,6 +295,70 @@
         "protobuf": "08f8cbd2d80610067a1c0a1372756e5f313739363531353230303030305f3012056669786572",
         "aad": "2a",
         "sealed": "736845d54e87de09d6bb114aa7042c50a4a015bd9901d1a0026f5956533a1519c9cdb2df6c08e6a7485265ffdd1c5d979d1ed6cfc1fac246823592d4f6f18eea823635937b0a0b900f7ba5646c85a990bec489f6dc06"
+      },
+      {
+        "name": "request_steer",
+        "message": "remote.Request",
+        "about": "A Request whose kind is field 23, which remote.proto 0.3.0 added. A link from before 0.3 finds no kind set and answers UNSUPPORTED, and the phone says to update tether-link; it does not retry and does not take the request to have been done. fields is the message in that field, the vector 'steer' of remote-vectors.json with its ECDSA_P256_SHA256 signature.",
+        "request_field": 23,
+        "fields": {
+          "run_id": "run_1796515200000_0",
+          "text": "Leave the migrations alone. Déjà vu ✓",
+          "device_id": "test-device",
+          "issued_at_unix": 1798243200,
+          "nonce": "707172737475767778797a7b7c7d7e7f",
+          "signature": "30450221008eb399d158052990caaaa42575b098b0b88ad58cc4a36f71a082ef5ae6beda330220040b84110f937ad0dabfe177802586416eb5ff3088b6d9a9bed7e4579a0f384f"
+        },
+        "protobuf": "ba01ae010a1372756e5f313739363531353230303030305f3012294c6561766520746865206d6967726174696f6e7320616c6f6e652e2044c3a96ac3a020767520e29c931a0b746573742d646576696365208087bcd9062a10707172737475767778797a7b7c7d7e7f324730450221008eb399d158052990caaaa42575b098b0b88ad58cc4a36f71a082ef5ae6beda330220040b84110f937ad0dabfe177802586416eb5ff3088b6d9a9bed7e4579a0f384f"
+      },
+      {
+        "name": "request_amend",
+        "message": "remote.Request",
+        "about": "A Request whose kind is field 21, which remote.proto 0.3.0 added. A link from before 0.3 finds no kind set and answers UNSUPPORTED, and the phone says to update tether-link; it does not retry and does not take the request to have been done. fields is the message in that field, the vector 'amend_max_usd' of remote-vectors.json with its ECDSA_P256_SHA256 signature.",
+        "request_field": 21,
+        "fields": {
+          "run_id": "run_1796515200000_0",
+          "field": "max_usd",
+          "to": 40000000,
+          "note": "one more hour",
+          "device_id": "test-device",
+          "issued_at_unix": 1798243260,
+          "nonce": "808182838485868788898a8b8c8d8e8f",
+          "signature": "3045022100a6e45517a0c51c46a531fcbd1ebcb71c9271ddd90432261b6c36f33ec595b56a02202f5629c778b6a2f3c189e3b246bf7e30f90060d8aef15f5d11a9b04f99ea4c46"
+        },
+        "protobuf": "aa01a0010a1372756e5f313739363531353230303030305f3012076d61785f7573641880b48913220d6f6e65206d6f726520686f75722a0b746573742d64657669636530bc87bcd9063a10808182838485868788898a8b8c8d8e8f42473045022100a6e45517a0c51c46a531fcbd1ebcb71c9271ddd90432261b6c36f33ec595b56a02202f5629c778b6a2f3c189e3b246bf7e30f90060d8aef15f5d11a9b04f99ea4c46"
+      },
+      {
+        "name": "request_fork",
+        "message": "remote.Request",
+        "about": "A Request whose kind is field 20, which remote.proto 0.3.0 added. A link from before 0.3 finds no kind set and answers UNSUPPORTED, and the phone says to update tether-link; it does not retry and does not take the request to have been done. fields is the message in that field, the vector 'fork' of remote-vectors.json with its ECDSA_P256_SHA256 signature.",
+        "request_field": 20,
+        "fields": {
+          "run_id": "run_1796515200000_0",
+          "step": 3,
+          "note": "what if the tests had run first",
+          "device_id": "test-device",
+          "issued_at_unix": 1798243320,
+          "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+          "signature": "3045022100bad84a8997e3253f6f3cca6cf5b518b7e71e15c711aaf06a2411dff72456ea3702203f742199bf829d29236b846411f150eaa28e258d7e71d34cc1da8708d02e3416"
+        },
+        "protobuf": "a201a6010a1372756e5f313739363531353230303030305f3010031a1f7768617420696620746865207465737473206861642072756e206669727374220b746573742d64657669636528f887bcd9063210a0a1a2a3a4a5a6a7a8a9aaabacadaeaf3a473045022100bad84a8997e3253f6f3cca6cf5b518b7e71e15c711aaf06a2411dff72456ea3702203f742199bf829d29236b846411f150eaa28e258d7e71d34cc1da8708d02e3416"
+      },
+      {
+        "name": "request_launch",
+        "message": "remote.Request",
+        "about": "A Request whose kind is field 22, which remote.proto 0.3.0 added. A link from before 0.3 finds no kind set and answers UNSUPPORTED, and the phone says to update tether-link; it does not retry and does not take the request to have been done. fields is the message in that field, the vector 'launch' of remote-vectors.json with its ECDSA_P256_SHA256 signature.",
+        "request_field": 22,
+        "fields": {
+          "project_id": "5f2c9d0a1b3e4f67",
+          "name": "fixer",
+          "task": "Fix the build; don't touch \"main\".\nThen stop.",
+          "device_id": "test-device",
+          "issued_at_unix": 1798243380,
+          "nonce": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+          "signature": "3043021f6bcce6c5e5908e85ea6cae65dec778141823a7bf7a4d776a7c1a333b2f561102204bd30059968c15b01562831ca47e86eb960542756b0bd7c9080235dd9e015ae1"
+        },
+        "protobuf": "b201b4010a1035663263396430613162336534663637120566697865721a2d46697820746865206275696c643b20646f6e277420746f75636820226d61696e222e0a5468656e2073746f702e220b746573742d64657669636528b488bcd9063210b0b1b2b3b4b5b6b7b8b9babbbcbdbebf3a453043021f6bcce6c5e5908e85ea6cae65dec778141823a7bf7a4d776a7c1a333b2f561102204bd30059968c15b01562831ca47e86eb960542756b0bd7c9080235dd9e015ae1"
       }
     ]
   }

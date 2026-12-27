@@ -1,7 +1,8 @@
 //! The bytes a phone signs, and the check of its signature.
 //!
-//! An `Answer`, a `Halt` and a `Resume` each carry a signature made by the
-//! device's signing key. What is signed is not the protobuf encoding, which
+//! An `Answer`, a `Halt`, a `Resume` and the four steering requests
+//! (`Steer`, `AmendBudget`, `Fork`, `Launch`) each carry a signature made by
+//! the device's signing key. What is signed is not the protobuf encoding, which
 //! two encoders may write differently, but `SignedBytes(kind, fields)` as
 //! `docs/REMOTE.md` gives it. `proto/remote-vectors.json` holds the same
 //! bytes worked out by a second implementation, and this module's tests and
@@ -14,7 +15,7 @@
 use ed25519_dalek::Verifier as _;
 use sha2::{Digest, Sha256};
 
-use crate::remote::{Answer, Halt, Resume, SigningAlg};
+use crate::remote::{AmendBudget, Answer, Fork, Halt, Launch, Resume, SigningAlg, Steer};
 
 /// What every signed message starts with, before its kind.
 pub const PREFIX: &str = "tether-remote-v1/";
@@ -104,6 +105,105 @@ pub fn resume_bytes(resume: &Resume) -> Vec<u8> {
         Some(answer) => writer.bool(true).bytes(&answer.signature).0,
         None => writer.bool(false).0,
     }
+}
+
+/// `SignedBytes("steer", ...)`: `run_id`, `text`, `device_id`,
+/// `issued_at_unix`, `nonce`.
+pub fn steer_bytes(steer: &Steer) -> Vec<u8> {
+    Writer::new("steer")
+        .string(&steer.run_id)
+        .string(&steer.text)
+        .string(&steer.device_id)
+        .i64(steer.issued_at_unix)
+        .bytes(&steer.nonce)
+        .0
+}
+
+/// `SignedBytes("amend", ...)`: `run_id`, `field`, `to`, `note`,
+/// `device_id`, `issued_at_unix`, `nonce`.
+pub fn amend_bytes(amend: &AmendBudget) -> Vec<u8> {
+    Writer::new("amend")
+        .string(&amend.run_id)
+        .string(&amend.field)
+        .i64(amend.to)
+        .string(&amend.note)
+        .string(&amend.device_id)
+        .i64(amend.issued_at_unix)
+        .bytes(&amend.nonce)
+        .0
+}
+
+/// `SignedBytes("fork", ...)`: `run_id`, `step` as a 64-bit integer, `note`,
+/// `device_id`, `issued_at_unix`, `nonce`.
+pub fn fork_bytes(fork: &Fork) -> Vec<u8> {
+    Writer::new("fork")
+        .string(&fork.run_id)
+        .u64(u64::from(fork.step))
+        .string(&fork.note)
+        .string(&fork.device_id)
+        .i64(fork.issued_at_unix)
+        .bytes(&fork.nonce)
+        .0
+}
+
+/// `SignedBytes("launch", ...)`: `project_id`, `name`, `task`, `device_id`,
+/// `issued_at_unix`, `nonce`.
+pub fn launch_bytes(launch: &Launch) -> Vec<u8> {
+    Writer::new("launch")
+        .string(&launch.project_id)
+        .string(&launch.name)
+        .string(&launch.task)
+        .string(&launch.device_id)
+        .i64(launch.issued_at_unix)
+        .bytes(&launch.nonce)
+        .0
+}
+
+/// A request signed as `Halt` is: by the device it names, with the time it
+/// was made and a nonce of its own. The session checks all three the same
+/// way for each of them.
+pub trait Timed {
+    /// What the link's log calls it.
+    const WHAT: &'static str;
+    fn device_id(&self) -> &str;
+    fn issued_at_unix(&self) -> i64;
+    fn nonce(&self) -> &[u8];
+    fn signature(&self) -> &[u8];
+    fn signed_bytes(&self) -> Vec<u8>;
+}
+
+macro_rules! timed {
+    ($message:ty, $what:literal, $bytes:path) => {
+        impl Timed for $message {
+            const WHAT: &'static str = $what;
+            fn device_id(&self) -> &str {
+                &self.device_id
+            }
+            fn issued_at_unix(&self) -> i64 {
+                self.issued_at_unix
+            }
+            fn nonce(&self) -> &[u8] {
+                &self.nonce
+            }
+            fn signature(&self) -> &[u8] {
+                &self.signature
+            }
+            fn signed_bytes(&self) -> Vec<u8> {
+                $bytes(self)
+            }
+        }
+    };
+}
+
+timed!(Steer, "steer", steer_bytes);
+timed!(AmendBudget, "amend", amend_bytes);
+timed!(Fork, "fork", fork_bytes);
+timed!(Launch, "launch", launch_bytes);
+
+/// Checks the signature on a `Steer`, an `AmendBudget`, a `Fork` or a
+/// `Launch`.
+pub fn verify_timed<T: Timed>(key: DeviceKey<'_>, message: &T) -> Result<(), SigningError> {
+    key.verify(&message.signed_bytes(), message.signature())
 }
 
 /// The SHA-256 of `signed_bytes`: what the device's key signs.

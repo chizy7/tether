@@ -40,7 +40,7 @@ use crate::remote::{
 };
 use crate::session::{self, Handshake, Nonces, Transport};
 use crate::store::{Device, Identity, Store};
-use crate::summarize::{budget_state, step_detail, step_summaries};
+use crate::summarize::{self, budget_state, step_detail, step_summaries};
 
 /// The most steps a `Tail` is answered with when it does not say.
 const DEFAULT_TAIL_STEPS: usize = 200;
@@ -544,10 +544,19 @@ impl Engine {
             sandbox: summary.sandbox.clone(),
             can_snapshot: run.can_snapshot(),
             resumable: summary.state() == proto::RunState::Halted,
+            // Whether its agent reads notes is in its trace, so not known
+            // until that is read.
+            steerable: false,
+            // Until the trace is read: a run with a step and without the
+            // one thing the daemon's list says rules a fork out.
+            forkable: !summary.model_only && summary.steps > 0,
         };
         if run.events.is_empty() {
             return out;
         }
+        // A run the daemon no longer holds has nobody to read a note.
+        out.steerable = summary.live && summarize::steerable(&run.events);
+        out.forkable = summarize::forkable(&run.events);
 
         // The events are ahead of the daemon's list by up to one poll.
         let kept = tether_trace::effective(&run.events);
@@ -1064,6 +1073,10 @@ impl Engine {
             request::Kind::Answer(answer) => self.answer(device, answer).await,
             request::Kind::Halt(halt) => self.halt(device, halt).await,
             request::Kind::Resume(resume) => self.resume(device, resume).await,
+            request::Kind::Steer(steer) => self.steer(device, steer).await,
+            request::Kind::AmendBudget(amend) => self.amend_budget(device, amend).await,
+            request::Kind::Fork(fork) => self.fork(device, fork).await,
+            request::Kind::Launch(launch) => self.launch(device, &launch),
         }
     }
 
@@ -1408,6 +1421,146 @@ impl Engine {
             }
             Err(failure_) => from_daemon(failure_),
         }
+    }
+
+    /// The project of a run a steering request names, once the request
+    /// itself has been checked: the device, the time, the nonce and the
+    /// signature, by the rules for a `Halt`.
+    fn steering<T: crate::signing::Timed>(
+        &mut self,
+        device: &Device,
+        message: &T,
+        run_id: &str,
+    ) -> Result<usize, Box<response::Kind>> {
+        session::check_timed(&mut self.nonces, device, message, now_unix())
+            .map_err(|refusal| Box::new(Self::refused(device, T::WHAT, &refusal)))?;
+        self.ensure_loaded(run_id);
+        match self.runs.get(run_id) {
+            Some(run) => Ok(run.project),
+            None => Err(Box::new(failure(error::Code::NotFound, "no such run"))),
+        }
+    }
+
+    async fn steer(&mut self, device: &Device, steer: remote::Steer) -> response::Kind {
+        let project = match self.steering(device, &steer, &steer.run_id) {
+            Ok(project) => project,
+            Err(refused) => return *refused,
+        };
+        let request = proto::SteerRequest {
+            run_id: steer.run_id,
+            text: steer.text,
+            device: device.device_id.clone(),
+            signature: steer.signature,
+            signature_alg: device.signing_alg.clone(),
+        };
+        match self.projects[project].daemon.steer(request).await {
+            Ok(result) => response::Kind::Steered(remote::SteerResult {
+                posted: result.outcome() == proto::steer_result::Outcome::Posted,
+                note_id: result.id,
+                seq: result.seq,
+                rule: result.rule,
+                reason: result.reason,
+            }),
+            Err(failure_) => from_daemon(failure_),
+        }
+    }
+
+    async fn amend_budget(
+        &mut self,
+        device: &Device,
+        amend: remote::AmendBudget,
+    ) -> response::Kind {
+        let project = match self.steering(device, &amend, &amend.run_id) {
+            Ok(project) => project,
+            Err(refused) => return *refused,
+        };
+        if amend.to <= 0 {
+            return failure(
+                error::Code::FailedPrecondition,
+                "a limit is more than 0: an amend changes a limit and removes none",
+            );
+        }
+        // Dollars cross this protocol in millionths, as every amount does;
+        // the daemon and the policy file have them as dollars.
+        let to = match amend.field.as_str() {
+            "max_usd" => amend.to as f64 / 1e6,
+            _ => amend.to as f64,
+        };
+        let request = proto::AmendBudgetRequest {
+            run_id: amend.run_id,
+            field: amend.field,
+            to,
+            note: amend.note,
+            device: device.device_id.clone(),
+            signature: amend.signature,
+            signature_alg: device.signing_alg.clone(),
+        };
+        match self.projects[project].daemon.amend_budget(request).await {
+            Ok(result) => response::Kind::Amended(remote::AmendResult {
+                amended: result.outcome() == proto::amend_budget_result::Outcome::Allowed,
+                seq: result.seq,
+                rule: result.rule,
+                reason: result.reason,
+            }),
+            Err(failure_) => from_daemon(failure_),
+        }
+    }
+
+    async fn fork(&mut self, device: &Device, fork: remote::Fork) -> response::Kind {
+        let project = match self.steering(device, &fork, &fork.run_id) {
+            Ok(project) => project,
+            Err(refused) => return *refused,
+        };
+        // The note is the one event of a fork that says who made it, so a
+        // fork from a phone is never made without one.
+        if fork.note.trim().is_empty() {
+            return failure(
+                error::Code::FailedPrecondition,
+                "a fork from a phone says why: the note is what records the device that made it",
+            );
+        }
+        let request = proto::ForkRequest {
+            run_id: fork.run_id,
+            step: u64::from(fork.step),
+            // Never a policy: no request from a phone edits one. The fork
+            // is held to its parent's.
+            policy: String::new(),
+            note: fork.note,
+            device: device.device_id.clone(),
+            signature: fork.signature,
+            signature_alg: device.signing_alg.clone(),
+        };
+        match self.projects[project].daemon.fork(request).await {
+            Ok(summary) => {
+                let run_id = summary.run_id.clone();
+                self.runs.insert(
+                    run_id.clone(),
+                    Run {
+                        project,
+                        news_from: 0,
+                        summary,
+                        events: Vec::new(),
+                        following: false,
+                    },
+                );
+                self.follow(&run_id);
+                self.tell_watchers(&run_id);
+                response::Kind::Forked(self.run_summary(&self.runs[&run_id]))
+            }
+            Err(failure_) => from_daemon(failure_),
+        }
+    }
+
+    /// `Launch` is in the protocol so that a phone is built against one
+    /// version of it. This link has no launch specs to start anything from.
+    fn launch(&mut self, device: &Device, launch: &remote::Launch) -> response::Kind {
+        if let Err(refusal) = session::check_timed(&mut self.nonces, device, launch, now_unix()) {
+            return Self::refused(device, "launch", &refusal);
+        }
+        failure(
+            error::Code::Unsupported,
+            "this tether-link cannot launch an agent yet",
+        )
     }
 }
 

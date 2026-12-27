@@ -1,6 +1,6 @@
 {
-  "about": "Test vectors for SignedBytes in proto/remote.proto 0.2.1, written by scripts/remote_vectors.py. The specification is docs/REMOTE.md, 'Signed bytes'. Every value that is bytes is lowercase hex.",
-  "protocol_version": "0.2.1",
+  "about": "Test vectors for SignedBytes in proto/remote.proto 0.3.0, written by scripts/remote_vectors.py. The specification is docs/REMOTE.md, 'Signed bytes'. Every value that is bytes is lowercase hex.",
+  "protocol_version": "0.3.0",
   "prefix": "tether-remote-v1/",
   "encoding": {
     "string": "4-byte big-endian length, then UTF-8",
@@ -31,6 +31,38 @@
       "issued_at_unix",
       "nonce",
       "answer_signature: one byte 01 then the bytes field when set, else one byte 00"
+    ],
+    "steer": [
+      "run_id",
+      "text",
+      "device_id",
+      "issued_at_unix",
+      "nonce"
+    ],
+    "amend": [
+      "run_id",
+      "field",
+      "to: int64; millionths of a dollar when field is max_usd",
+      "note",
+      "device_id",
+      "issued_at_unix",
+      "nonce"
+    ],
+    "fork": [
+      "run_id",
+      "step: uint64, though the message has it as uint32",
+      "note",
+      "device_id",
+      "issued_at_unix",
+      "nonce"
+    ],
+    "launch": [
+      "project_id",
+      "name",
+      "task",
+      "device_id",
+      "issued_at_unix",
+      "nonce"
     ]
   },
   "keys": {
@@ -167,6 +199,97 @@
       "signatures": {
         "ECDSA_P256_SHA256": "3045022100ba16fb4c5de53b2ea0532ab96a1cd96a1d0d3e098d9bbe4b54c27df2bb2898ab02201dc99213e1fead42cbdb50e91b20f21327d3c1d917ade573af85b4ee65462ca5",
         "ED25519": "bcf528863c186a0af35e785398ccb6048978ce896b3692be33f982d54dc9899f848bcc0d0b9890d90244c6f379305b2c49fbdbcd13226982826b12bd7c551805"
+      }
+    },
+    {
+      "name": "steer",
+      "kind": "steer",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "text": "Leave the migrations alone. Déjà vu ✓",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243200,
+        "nonce": "707172737475767778797a7b7c7d7e7f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f7374656572000000001372756e5f313739363531353230303030305f30000000294c6561766520746865206d6967726174696f6e7320616c6f6e652e2044c3a96ac3a020767520e29c930000000b746573742d646576696365000000006b2f038000000010707172737475767778797a7b7c7d7e7f",
+      "sha256": "211d191341940f90908a619d2b13692c54a823ee4599e92b433bb117861cfb86",
+      "signatures": {
+        "ECDSA_P256_SHA256": "30450221008eb399d158052990caaaa42575b098b0b88ad58cc4a36f71a082ef5ae6beda330220040b84110f937ad0dabfe177802586416eb5ff3088b6d9a9bed7e4579a0f384f",
+        "ED25519": "7f135e88abb129ff893875883ba0b2685d299afd52ae2289c3bd23fe536ccf7d15f8be9a9de8f9db3808a75bb92b5abdf650714164dfd6e605bf87ba9d93b709"
+      }
+    },
+    {
+      "name": "amend_max_usd",
+      "kind": "amend",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "field": "max_usd",
+        "to": 40000000,
+        "note": "one more hour",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243260,
+        "nonce": "808182838485868788898a8b8c8d8e8f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f616d656e64000000001372756e5f313739363531353230303030305f30000000076d61785f7573640000000002625a000000000d6f6e65206d6f726520686f75720000000b746573742d646576696365000000006b2f03bc00000010808182838485868788898a8b8c8d8e8f",
+      "sha256": "fa2a2d22b7fd0e208af45599ec3ae729a3acbcc507a98a248295502f3b2b0736",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100a6e45517a0c51c46a531fcbd1ebcb71c9271ddd90432261b6c36f33ec595b56a02202f5629c778b6a2f3c189e3b246bf7e30f90060d8aef15f5d11a9b04f99ea4c46",
+        "ED25519": "d635a3ffedee209a70f7ea43804b9b0c1c9e71b9c1e935e8d9ff2a16ce6d17c0ad3fceccac58952f58419910e7f60ee7b9cab3a0c2353bafe891c04e1b31c004"
+      }
+    },
+    {
+      "name": "amend_max_tokens_no_note",
+      "kind": "amend",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "field": "max_tokens",
+        "to": 4294976296,
+        "note": "",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243260,
+        "nonce": "909192939495969798999a9b9c9d9e9f"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f616d656e64000000001372756e5f313739363531353230303030305f300000000a6d61785f746f6b656e730000000100002328000000000000000b746573742d646576696365000000006b2f03bc00000010909192939495969798999a9b9c9d9e9f",
+      "sha256": "f708f3575f1f326df0d1a8afaaa99a86a02b6fe153fb7a1b2e0e8e12b32f3ff9",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100ef60450e4656bb80e6483fc097f0adc3818fa654e2058987edafd379f73eebc80220227f6cad78ef2095eac37c2faa7bde701cd6a72efb9c1a9e7e819b156acd0fd5",
+        "ED25519": "e492c87a4b01b0805d0fe9015763785182a73d822971f22ba682d56e966cd36b6d6bc5961d85cd31f578c8d900839fdeeee9e8025763da85225543a4faec4905"
+      }
+    },
+    {
+      "name": "fork",
+      "kind": "fork",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "step": 3,
+        "note": "what if the tests had run first",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243320,
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f666f726b000000001372756e5f313739363531353230303030305f3000000000000000030000001f7768617420696620746865207465737473206861642072756e2066697273740000000b746573742d646576696365000000006b2f03f800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+      "sha256": "6cbb048b083b56593d763cfcced60fe2f41d1ca00c6dd57423668e6d72f1c06f",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100bad84a8997e3253f6f3cca6cf5b518b7e71e15c711aaf06a2411dff72456ea3702203f742199bf829d29236b846411f150eaa28e258d7e71d34cc1da8708d02e3416",
+        "ED25519": "e241b3cb026a3e8c1fb7ba087b1d1b17abc51a644f046a4f6f606efa2d9d2411216e8e82dd0daea22093f617c1cf65c09586e70f2c4bfe1a2ef90cb92bc4420b"
+      }
+    },
+    {
+      "name": "launch",
+      "kind": "launch",
+      "fields": {
+        "project_id": "5f2c9d0a1b3e4f67",
+        "name": "fixer",
+        "task": "Fix the build; don't touch \"main\".\nThen stop.",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243380,
+        "nonce": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f6c61756e63680000000010356632633964306131623365346636370000000566697865720000002d46697820746865206275696c643b20646f6e277420746f75636820226d61696e222e0a5468656e2073746f702e0000000b746573742d646576696365000000006b2f043400000010b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "sha256": "3b27ab63ab1bb5ec5576352ce221b309e9895d0bb20dedae6669b83743f0cca1",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3043021f6bcce6c5e5908e85ea6cae65dec778141823a7bf7a4d776a7c1a333b2f561102204bd30059968c15b01562831ca47e86eb960542756b0bd7c9080235dd9e015ae1",
+        "ED25519": "79a770860d1df7e21b9ae86161eb79283f5d0bf214449fe777dd012cf0339a4ba2b54c561deb1333e3a72685e1fbd9f77f2a25805a9be06669b7234e1729a005"
       }
     }
   ]

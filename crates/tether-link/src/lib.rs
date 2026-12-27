@@ -39,7 +39,7 @@ pub mod remote {
 
     /// The version of `remote.proto` this crate was built from, as sent in
     /// `Hello` and `HelloAck`.
-    pub const PROTOCOL_VERSION: &str = "0.2.1";
+    pub const PROTOCOL_VERSION: &str = "0.3.0";
 }
 
 /// `proto/relay.proto`: what a phone or the link says to the relay.

@@ -15,7 +15,8 @@ use anyhow::Context;
 use sha2::{Digest, Sha256};
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
-    AskAnswer, Event, EventsRequest, ListRunsRequest, ResumeRequest, RunRef, RunSummary,
+    AmendBudgetRequest, AmendBudgetResult, AskAnswer, Event, EventsRequest, ForkRequest,
+    ListRunsRequest, ResumeRequest, RunRef, RunSummary, SteerRequest, SteerResult,
 };
 use tonic::transport::Channel;
 use tonic::{Code, Status, Streaming};
@@ -73,6 +74,23 @@ impl Failure {
             code: remote::error::Code::DaemonOffline,
             message: message.into(),
         }
+    }
+}
+
+impl Failure {
+    /// What a steering call that did not go through is to the phone: a run
+    /// that cannot take it as it stands, or a limit or a step there is
+    /// not, is `FAILED_PRECONDITION` with the daemon's words; anything
+    /// else is what it is for every call.
+    fn steering(status: &Status) -> Option<Self> {
+        matches!(
+            status.code(),
+            Code::FailedPrecondition | Code::InvalidArgument | Code::OutOfRange
+        )
+        .then(|| Self {
+            code: remote::error::Code::FailedPrecondition,
+            message: status.message().to_owned(),
+        })
     }
 }
 
@@ -192,6 +210,42 @@ impl Daemon {
         };
         let result = client.resume(tetherd::as_operator(request, token)).await;
         Ok(self.note(result)?.into_inner())
+    }
+
+    /// As [`Daemon::note`], for a steering call.
+    fn note_steering<T>(&mut self, result: Result<T, Status>) -> Result<T, Failure> {
+        match result {
+            Err(status) => match Failure::steering(&status) {
+                Some(failure) => Err(failure),
+                None => self.note(Err(status)),
+            },
+            ok => self.note(ok),
+        }
+    }
+
+    /// Posts a note to the run's agent, as the device that signed it.
+    pub async fn steer(&mut self, request: SteerRequest) -> Result<SteerResult, Failure> {
+        let (client, token) = self.connected().await?;
+        let result = client.steer(tetherd::as_operator(request, token)).await;
+        Ok(self.note_steering(result)?.into_inner())
+    }
+
+    pub async fn amend_budget(
+        &mut self,
+        request: AmendBudgetRequest,
+    ) -> Result<AmendBudgetResult, Failure> {
+        let (client, token) = self.connected().await?;
+        let result = client
+            .amend_budget(tetherd::as_operator(request, token))
+            .await;
+        Ok(self.note_steering(result)?.into_inner())
+    }
+
+    /// Forks a run; the summary is the new run's.
+    pub async fn fork(&mut self, request: ForkRequest) -> Result<RunSummary, Failure> {
+        let (client, token) = self.connected().await?;
+        let result = client.fork(tetherd::as_operator(request, token)).await;
+        Ok(self.note_steering(result)?.into_inner())
     }
 }
 

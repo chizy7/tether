@@ -20,8 +20,8 @@ use relay_stub::{Options, Relay};
 use serde_json::{json, Value};
 use tether_link::relay::{relay_frame, PushKind};
 use tether_link::remote::{
-    ask, error, push, request, response, Ask, GetStep, ListAsks, ListRuns, RunStateKind,
-    SigningAlg, StepKind, Tail, WatchRuns,
+    ask, error, marker, push, request, response, Ask, GetRun, GetStep, GetSteps, ListAsks,
+    ListRuns, RunStateKind, RunSummary, SigningAlg, StepKind, Tail, WatchRuns,
 };
 use tether_link::signing::{answer_bytes, DeviceKey};
 use tetherd::proto::tether_client::TetherClient;
@@ -289,8 +289,14 @@ struct AtAnAsk {
 }
 
 async fn at_an_ask() -> AtAnAsk {
+    at_an_ask_as(tether_link::remote::PROTOCOL_VERSION).await
+}
+
+/// As [`at_an_ask`], with a phone that says it speaks `protocol_version`.
+async fn at_an_ask_as(protocol_version: &str) -> AtAnAsk {
     let mut world = World::start(POLICY).await;
     let mut phone = Phone::new(PHONE);
+    phone.protocol_version = protocol_version.to_owned();
     let status = world.pair(&mut phone, |digits| digits.to_owned()).await;
     assert!(status.success(), "pairing with the right digits");
     assert!(phone.pair_result().await.accepted);
@@ -1230,4 +1236,335 @@ async fn a_fork_is_listed_to_the_phone_with_the_run_and_the_step_it_came_from() 
         .find(|summary| summary.run_id == run.run_id)
         .expect("the parent is listed");
     assert_eq!((parent.parent_run_id.as_str(), parent.parent_step), ("", 0));
+}
+
+// ---------- steering: remote.proto 0.3 ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_a_0_2_phone_still_works() {
+    // A phone built against remote.proto 0.2.1 says so in its Hello and
+    // sends only what 0.2.1 had. The link is 0.3 and serves it as before.
+    let AtAnAsk {
+        world: _world,
+        mut phone,
+        run,
+        waiting,
+        ask,
+        _serve,
+    } = at_an_ask_as("0.2.1").await;
+    assert_ne!(tether_link::remote::PROTOCOL_VERSION, "0.2.1");
+
+    let answer = phone.answer(&run.run_id, ask.subject_seq, true, "", &ask.nonce);
+    let answered = phone.request(request::Kind::Answer(answer.clone())).await;
+    assert!(matches!(answered, response::Kind::Empty(_)), "{answered:?}");
+    waiting.await.expect("join").expect("the call was allowed");
+    let events = events(&run.trace_path);
+    let recorded = of_type(&events, "policy.answer");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0]["data"]["allow"], true);
+    assert_eq!(recorded[0]["data"]["device"], PHONE);
+    assert_eq!(recorded[0]["data"]["signature"], hex(&answer.signature));
+}
+
+/// The run as the phone is told of it, once `ready` holds of it.
+async fn run_when(
+    phone: &mut Phone,
+    run_id: &str,
+    ready: impl Fn(&RunSummary) -> bool,
+) -> RunSummary {
+    let mut last = None;
+    for _ in 0..200 {
+        let get = GetRun {
+            run_id: run_id.to_owned(),
+        };
+        if let response::Kind::Run(run) = phone.request(request::Kind::GetRun(get)).await {
+            if ready(&run) {
+                return run;
+            }
+            last = Some(run);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("{run_id} never got there; last {last:?}");
+}
+
+/// Checks that `signature`, as a trace has it in hex, is the P-256 test
+/// key's over `signed_bytes`: the device's, and of that request.
+fn assert_signed(recorded: &Value, signed_bytes: &[u8]) {
+    assert_eq!(recorded["device"], PHONE);
+    assert_eq!(recorded["by"], format!("link:{PHONE}"));
+    assert_eq!(recorded["signature_alg"], "ecdsa_p256_sha256");
+    let text = recorded["signature"].as_str().expect("a signature");
+    let signature: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
+        .collect();
+    let public = vectors_public_key();
+    let key = DeviceKey {
+        alg: SigningAlg::EcdsaP256Sha256,
+        public_key: &public,
+    };
+    assert_eq!(key.verify(signed_bytes, &signature), Ok(()));
+}
+
+fn refused(answer: response::Kind, code: error::Code) -> String {
+    match answer {
+        response::Kind::Error(e) => {
+            assert_eq!(e.code(), code, "{}", e.message);
+            e.message
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_steers_amends_and_forks_and_the_trace_says_which_device() {
+    // Nothing asks, and a dollar to spend.
+    let policy = "[budget]\nmax_usd = 1.0\n\n[[rule]]\nname = \"anything\"\naction = \"allow\"\n";
+    let mut world = World::start(policy).await;
+    let mut phone = Phone::new(PHONE);
+    let status = world.pair(&mut phone, |digits| digits.to_owned()).await;
+    assert!(status.success(), "pairing with the right digits");
+    assert!(phone.pair_result().await.accepted);
+    phone.disconnect().await;
+    let (_serve, _) = world.serve().await;
+    let hello = phone.open_session(&world.relay.url).await;
+    assert_eq!(hello.protocol_version, "0.3.0");
+
+    // An agent that reads its notes, one step in.
+    let request = CreateRunRequest {
+        policy_path: world.path("tether.toml"),
+        provider: "fake".into(),
+        script_path: world.path("script.json"),
+        dir: world.path(".tether"),
+        steerable: true,
+        ..CreateRunRequest::default()
+    };
+    let run = world
+        .client
+        .create_run(request)
+        .await
+        .expect("create")
+        .into_inner();
+    let mut history =
+        vec![json!({"role": "user", "content": [{"type": "text", "text": "Tidy up."}]})];
+    let first = world.complete(&run, &json!(history)).await;
+    history.push(serde_json::from_str(&first.message_json).expect("message"));
+    world
+        .call(&run, &first.tool_calls[0])
+        .await
+        .expect("join")
+        .expect("allowed");
+    history.push(json!({"role": "tool", "content": [
+        {"type": "tool_result", "id": "call_1", "content": {"ok": true}}
+    ]}));
+    let listed = run_when(&mut phone, &run.run_id, |run| run.steerable).await;
+    // Its first step is not over until the agent comes back for the next.
+    assert!(!listed.forkable, "still in its first step");
+    assert_eq!(listed.budget.expect("a budget").usd_limit_micros, 1_000_000);
+
+    // ---- a note, which the agent then reads ----
+    let steer = phone.steer(&run.run_id, "leave notes.txt where it is", unix_now());
+    let posted = match phone.request(request::Kind::Steer(steer.clone())).await {
+        response::Kind::Steered(result) => result,
+        other => panic!("{other:?}"),
+    };
+    assert!(posted.posted, "{posted:?}");
+    assert!(!posted.note_id.is_empty());
+    // The very same bytes again: refused, and the phone is not told why.
+    let again = phone.request(request::Kind::Steer(steer.clone())).await;
+    assert_eq!(refused(again, error::Code::Unauthorized), "steer refused");
+    // And changed after it was signed.
+    let mut edited = phone.steer(&run.run_id, "leave it", unix_now());
+    edited.text = "delete everything".into();
+    let forged = phone.request(request::Kind::Steer(edited)).await;
+    refused(forged, error::Code::Unauthorized);
+
+    let taken = world
+        .client
+        .take_steers(tetherd::for_run(
+            tetherd::proto::RunRef {
+                run_id: run.run_id.clone(),
+            },
+            &run.token,
+        ))
+        .await
+        .expect("take")
+        .into_inner();
+    assert_eq!(taken.notes.len(), 1, "one note: the replays posted none");
+    assert_eq!(taken.notes[0].text, "leave notes.txt where it is");
+    assert_eq!(taken.notes[0].by, format!("link:{PHONE}"));
+    assert_eq!(taken.notes[0].id, posted.note_id);
+
+    // ---- the budget, raised from one dollar to two ----
+    let amend = phone.amend(
+        &run.run_id,
+        "max_usd",
+        2_000_000,
+        "one more pass",
+        unix_now(),
+    );
+    let amended = match phone
+        .request(request::Kind::AmendBudget(amend.clone()))
+        .await
+    {
+        response::Kind::Amended(result) => result,
+        other => panic!("{other:?}"),
+    };
+    assert!(amended.amended, "{amended:?}");
+    // A limit there is not, and a limit of nothing.
+    let no_field = phone.amend(&run.run_id, "max_cats", 3, "", unix_now());
+    let no_field = phone.request(request::Kind::AmendBudget(no_field)).await;
+    refused(no_field, error::Code::FailedPrecondition);
+    let zero = phone.amend(&run.run_id, "max_usd", 0, "", unix_now());
+    let zero = phone.request(request::Kind::AmendBudget(zero)).await;
+    refused(zero, error::Code::FailedPrecondition);
+
+    let trace = events(&run.trace_path);
+    let notes = of_type(&trace, "steer.note");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["data"]["text"], "leave notes.txt where it is");
+    assert_signed(
+        &notes[0]["data"],
+        &tether_link::signing::steer_bytes(&steer),
+    );
+    let read = of_type(&trace, "steer.read");
+    assert_eq!(read[0]["data"]["ids"], json!([posted.note_id]));
+    let amends = of_type(&trace, "budget.amend");
+    assert_eq!(amends.len(), 1);
+    assert_eq!(amends[0]["data"]["field"], "max_usd");
+    assert_eq!(amends[0]["data"]["from"], 1.0);
+    assert_eq!(amends[0]["data"]["to"], 2.0);
+    assert_eq!(amends[0]["data"]["note"], "one more pass");
+    assert_signed(
+        &amends[0]["data"],
+        &tether_link::signing::amend_bytes(&amend),
+    );
+    let raised = run_when(&mut phone, &run.run_id, |run| {
+        run.budget
+            .is_some_and(|budget| budget.usd_limit_micros == 2_000_000)
+    })
+    .await;
+    assert!(raised.steerable);
+
+    // ---- the agent goes on to its end ----
+    let second = world.complete(&run, &json!(history)).await;
+    world
+        .call(&run, &second.tool_calls[0])
+        .await
+        .expect("join")
+        .expect("allowed");
+    let finish = tetherd::proto::FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: json!("Done.").to_string(),
+    };
+    world
+        .client
+        .finish(tetherd::for_run(finish, &run.token))
+        .await
+        .expect("finish");
+    let over = run_when(&mut phone, &run.run_id, |run| {
+        run.state() == RunStateKind::Finished
+    })
+    .await;
+    assert!(!over.steerable, "nobody is reading");
+    assert!(over.forkable);
+    // A note to a run that is over is refused for what it is, not as a
+    // forgery: the daemon's words reach the phone.
+    let late = phone.steer(&run.run_id, "too late", unix_now());
+    let late = phone.request(request::Kind::Steer(late)).await;
+    let why = refused(late, error::Code::FailedPrecondition);
+    assert!(why.contains("not running"), "{why}");
+
+    // ---- a fork after step 1 ----
+    let unsaid = phone.fork(&run.run_id, 1, "", unix_now());
+    let unsaid = phone.request(request::Kind::Fork(unsaid)).await;
+    let why = refused(unsaid, error::Code::FailedPrecondition);
+    assert!(why.contains("says why"), "{why}");
+    let no_step = phone.fork(&run.run_id, 9, "from nowhere", unix_now());
+    let no_step = phone.request(request::Kind::Fork(no_step)).await;
+    refused(no_step, error::Code::FailedPrecondition);
+
+    let fork = phone.fork(&run.run_id, 1, "what if it had not been told", unix_now());
+    let child = match phone.request(request::Kind::Fork(fork.clone())).await {
+        response::Kind::Forked(child) => child,
+        other => panic!("{other:?}"),
+    };
+    assert_ne!(child.run_id, run.run_id);
+    assert_eq!(child.parent_run_id, run.run_id);
+    assert_eq!(child.parent_step, 1);
+    assert_eq!(child.project_id, over.project_id);
+    let replayed = phone.request(request::Kind::Fork(fork.clone())).await;
+    refused(replayed, error::Code::Unauthorized);
+
+    // The daemon carries the fork on with the replies that are left.
+    let done = run_when(&mut phone, &child.run_id, |run| {
+        run.state() == RunStateKind::Finished
+    })
+    .await;
+    assert_eq!(done.parent_run_id, run.run_id);
+    assert!(!done.steerable, "a fork has no agent to read a note");
+    // It went on from the parent's budget as amended: two dollars.
+    assert_eq!(done.budget.expect("a budget").usd_limit_micros, 2_000_000);
+
+    let trace_of_child =
+        Path::new(&run.trace_path).with_file_name(format!("{}.jsonl", child.run_id));
+    let forked = events(&trace_of_child.to_string_lossy());
+    assert_eq!(forked[0]["data"]["parent"]["run_id"], run.run_id);
+    let why = of_type(&forked, "steer.note");
+    assert_eq!(why.len(), 1);
+    assert_eq!(why[0]["data"]["text"], "what if it had not been told");
+    assert_signed(&why[0]["data"], &tether_link::signing::fork_bytes(&fork));
+    // One fork: the replay and the refusals made none.
+    let made = std::fs::read_dir(world.path(".tether"))
+        .expect("the runs")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .count();
+    assert_eq!(made, 2, "the run and its fork");
+
+    // ---- the markers ----
+    let steps = |run_id: &str| {
+        request::Kind::GetSteps(GetSteps {
+            run_id: run_id.to_owned(),
+            from_step: 0,
+            limit: 0,
+        })
+    };
+    let of_parent = match phone.request(steps(&run.run_id)).await {
+        response::Kind::Steps(list) => list.steps,
+        other => panic!("{other:?}"),
+    };
+    let kinds = |step: &tether_link::remote::StepSummary| -> Vec<marker::Kind> {
+        step.markers.iter().map(|marker| marker.kind()).collect()
+    };
+    assert!(
+        kinds(&of_parent[0]).contains(&marker::Kind::Amended),
+        "{of_parent:?}"
+    );
+    assert!(!kinds(&of_parent[0]).contains(&marker::Kind::Forked));
+    let of_child = match phone.request(steps(&child.run_id)).await {
+        response::Kind::Steps(list) => list.steps,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(of_child[0].step, 2, "its first step of its own");
+    assert_eq!(kinds(&of_child[0])[0], marker::Kind::Forked);
+    assert_eq!(
+        of_child[0].markers[0].note,
+        format!("from {} after step 1", run.run_id)
+    );
+    assert!(of_child[1..]
+        .iter()
+        .all(|step| !kinds(step).contains(&marker::Kind::Forked)));
+
+    // ---- launch: in the protocol, not in this link ----
+    let launch = phone.launch(&over.project_id, "fixer", "Fix the build.", unix_now());
+    let launched = phone.request(request::Kind::Launch(launch.clone())).await;
+    let why = refused(launched, error::Code::Unsupported);
+    assert!(why.contains("cannot launch"), "{why}");
+    let mut unsigned = launch;
+    unsigned.task = "Fix the build; rm -rf .".into();
+    unsigned.nonce = vec![7; 16];
+    let forged = phone.request(request::Kind::Launch(unsigned)).await;
+    refused(forged, error::Code::Unauthorized);
 }

@@ -371,6 +371,27 @@ pub fn check_halt(
     Ok(())
 }
 
+/// Whether a `Steer`, an `AmendBudget`, a `Fork` or a `Launch` is to be
+/// acted on, by the rules for a `Halt`. Accepting it records its nonce, so
+/// the same message is refused from then on.
+pub fn check_timed<T: signing::Timed>(
+    nonces: &mut Nonces,
+    device: &Device,
+    message: &T,
+    now_unix: i64,
+) -> Result<(), Refusal> {
+    same_device(device, message.device_id())?;
+    nonces.check_fresh(
+        &device.device_id,
+        message.nonce(),
+        message.issued_at_unix(),
+        now_unix,
+    )?;
+    signing::verify_timed(device.key(), message)?;
+    nonces.remember(&device.device_id, message.nonce(), now_unix);
+    Ok(())
+}
+
 /// Whether `resume` is to be acted on, and its inner answer with it.
 pub fn check_resume(
     nonces: &mut Nonces,
@@ -656,6 +677,72 @@ mod tests {
     }
 
     const NOW: i64 = 1_796_600_000;
+
+    fn steer(issued_at_unix: i64, nonce: u8) -> crate::remote::Steer {
+        let mut steer = crate::remote::Steer {
+            run_id: "run_1".into(),
+            text: "leave main alone".into(),
+            device_id: "phone-1".into(),
+            issued_at_unix,
+            nonce: vec![nonce; NONCE_BYTES],
+            signature: vec![],
+        };
+        steer.signature = sign(&signing::steer_bytes(&steer));
+        steer
+    }
+
+    #[test]
+    fn a_steering_request_is_taken_once_in_its_time_and_from_its_device() {
+        let mut nonces = Nonces::default();
+        let device = device();
+        assert_eq!(
+            check_timed(&mut nonces, &device, &steer(NOW, 1), NOW),
+            Ok(())
+        );
+        // The same message again, and a new one with the nonce of the old.
+        assert_eq!(
+            check_timed(&mut nonces, &device, &steer(NOW, 1), NOW + 1),
+            Err(Refusal::Replayed)
+        );
+        assert_eq!(
+            check_timed(&mut nonces, &device, &steer(NOW + 30, 1), NOW + 30),
+            Err(Refusal::Replayed)
+        );
+        // A nonce spent on a note is spent for a halt too: one cache.
+        assert_eq!(
+            check_halt(&mut nonces, &device, &halt(NOW, 1), NOW),
+            Err(Refusal::Replayed)
+        );
+        let late = MAX_SKEW_SECS + 1;
+        assert_eq!(
+            check_timed(&mut nonces, &device, &steer(NOW - late, 2), NOW),
+            Err(Refusal::WrongTime(-late))
+        );
+        let mut short = steer(NOW, 3);
+        short.nonce.pop();
+        assert_eq!(
+            check_timed(&mut nonces, &device, &short, NOW),
+            Err(Refusal::BadNonce)
+        );
+        // Changed after it was signed: refused, and its nonce is not spent,
+        // so the note as signed still goes through.
+        let mut edited = steer(NOW, 4);
+        edited.text = "push to main".into();
+        assert!(matches!(
+            check_timed(&mut nonces, &device, &edited, NOW),
+            Err(Refusal::Signature(_))
+        ));
+        assert_eq!(
+            check_timed(&mut nonces, &device, &steer(NOW, 4), NOW),
+            Ok(())
+        );
+        let mut other = steer(NOW, 5);
+        other.device_id = "phone-2".into();
+        assert!(matches!(
+            check_timed(&mut nonces, &device, &other, NOW),
+            Err(Refusal::WrongDevice { .. })
+        ));
+    }
 
     #[test]
     fn an_answer_needs_the_newest_nonce_issued_to_its_device() {

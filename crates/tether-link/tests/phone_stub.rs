@@ -21,8 +21,8 @@ use tether_link::relay::{
     RelayHello, Unpair,
 };
 use tether_link::remote::{
-    frame, push, request, response, Answer, Frame, Halt, Hello, HelloAck, Packet, PairOffer,
-    PairRequest, PairResult, Request, Resume, SigningAlg,
+    frame, push, request, response, AmendBudget, Answer, Fork, Frame, Halt, Hello, HelloAck,
+    Launch, Packet, PairOffer, PairRequest, PairResult, Request, Resume, SigningAlg, Steer,
 };
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -43,6 +43,9 @@ pub struct Phone {
     /// What it shows the relay in every hello: its own, made once.
     pub token: String,
     pub link_id: String,
+    /// The version of `remote.proto` it says it speaks. The link's own
+    /// unless a test makes it an older phone.
+    pub protocol_version: String,
     static_private: Vec<u8>,
     static_public: Vec<u8>,
     /// The link's static key, from the QR code. Every handshake is checked
@@ -69,6 +72,7 @@ impl Phone {
             device_id: device_id.to_owned(),
             token: new_token(),
             link_id: String::new(),
+            protocol_version: tether_link::remote::PROTOCOL_VERSION.to_owned(),
             static_private: keys.private.to_vec(),
             static_public: keys.public.to_vec(),
             link_static: Vec::new(),
@@ -326,7 +330,7 @@ impl Phone {
         self.connect(relay_url).await;
         self.handshake(&[]).await;
         let hello = request::Kind::Hello(Hello {
-            protocol_version: tether_link::remote::PROTOCOL_VERSION.to_owned(),
+            protocol_version: self.protocol_version.clone(),
             device_id: self.device_id.clone(),
             app_version: "0.0.0-test".into(),
         });
@@ -462,6 +466,69 @@ impl Phone {
         };
         resume.signature = Self::sign(&tether_link::signing::resume_bytes(&resume));
         resume
+    }
+
+    pub fn steer(&self, run_id: &str, text: &str, issued_at_unix: i64) -> Steer {
+        let mut steer = Steer {
+            run_id: run_id.to_owned(),
+            text: text.to_owned(),
+            device_id: self.device_id.clone(),
+            issued_at_unix,
+            nonce: random_nonce(),
+            signature: vec![],
+        };
+        steer.signature = Self::sign(&tether_link::signing::steer_bytes(&steer));
+        steer
+    }
+
+    pub fn amend(
+        &self,
+        run_id: &str,
+        field: &str,
+        to: i64,
+        note: &str,
+        issued_at_unix: i64,
+    ) -> AmendBudget {
+        let mut amend = AmendBudget {
+            run_id: run_id.to_owned(),
+            field: field.to_owned(),
+            to,
+            note: note.to_owned(),
+            device_id: self.device_id.clone(),
+            issued_at_unix,
+            nonce: random_nonce(),
+            signature: vec![],
+        };
+        amend.signature = Self::sign(&tether_link::signing::amend_bytes(&amend));
+        amend
+    }
+
+    pub fn fork(&self, run_id: &str, step: u32, note: &str, issued_at_unix: i64) -> Fork {
+        let mut fork = Fork {
+            run_id: run_id.to_owned(),
+            step,
+            note: note.to_owned(),
+            device_id: self.device_id.clone(),
+            issued_at_unix,
+            nonce: random_nonce(),
+            signature: vec![],
+        };
+        fork.signature = Self::sign(&tether_link::signing::fork_bytes(&fork));
+        fork
+    }
+
+    pub fn launch(&self, project_id: &str, name: &str, task: &str, issued_at_unix: i64) -> Launch {
+        let mut launch = Launch {
+            project_id: project_id.to_owned(),
+            name: name.to_owned(),
+            task: task.to_owned(),
+            device_id: self.device_id.clone(),
+            issued_at_unix,
+            nonce: random_nonce(),
+            signature: vec![],
+        };
+        launch.signature = Self::sign(&tether_link::signing::launch_bytes(&launch));
+        launch
     }
 }
 

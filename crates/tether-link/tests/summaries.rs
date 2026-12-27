@@ -871,13 +871,20 @@ fn an_amend_is_no_step_and_no_tool_call_and_is_listed_on_the_step_it_lands_in() 
     assert_eq!(summaries.len(), 1);
     let step = &summaries[0];
     // What the step is said to be is what the agent did, as without them:
-    // one tool call, nothing denied, the same kind, title and markers.
+    // one tool call, nothing denied, the same kind and title.
     assert_eq!(step.tool_calls, 1);
     assert_eq!(step.denied, 0);
     assert_eq!(step.kind(), alone.kind());
     assert_eq!(step.title, alone.title);
     assert_eq!(step.detail, alone.detail);
-    assert_eq!(marker_kinds(step), marker_kinds(&alone));
+    // One marker more: the amend that was allowed. The one that was refused
+    // changed nothing and marks nothing, and is no DENIED of the agent's.
+    let mut markers = marker_kinds(&alone);
+    markers.push(marker::Kind::Amended);
+    assert_eq!(marker_kinds(step), markers);
+    let amended = step.markers.last().expect("the marker");
+    assert_eq!(amended.note, "max_usd from 1.0 to 5.0, by link:phone-1");
+    assert!(amended.derived);
     assert!(step.last_seq > alone.last_seq, "the step holds the amends");
 
     // The step's detail has one tool, the agent's, and the amends among its
@@ -1007,7 +1014,14 @@ fn a_forks_steps_start_after_the_one_it_keeps_and_cost_what_the_fork_spent() {
 
     // Its steps are numbered on from its parent's, so they do not count
     // from 1, and its opening is no turn: the first step it has is the
-    // first it did.
+    // first it did. That step says where the run came from, and no other.
+    assert_eq!(
+        marker_kinds(&summaries[0]),
+        [marker::Kind::Forked, marker::Kind::Checkpoint]
+    );
+    assert_eq!(summaries[0].markers[0].note, "from run_parent after step 2");
+    assert!(summaries[0].markers[0].derived);
+    assert_eq!(marker_kinds(&summaries[1]), [marker::Kind::Checkpoint]);
     let steps: Vec<u32> = summaries.iter().map(|s| s.step).collect();
     assert_eq!(steps, [3, 4]);
     let costs: Vec<i64> = summaries.iter().map(|s| s.cost_usd_micros).collect();
@@ -1037,4 +1051,75 @@ fn a_fork_halted_by_its_budget_before_its_first_call_is_one_halt_step_that_cost_
     assert_eq!(summaries[0].kind(), StepKind::Halt);
     assert_eq!(summaries[0].cost_usd_micros, 0);
     assert_eq!(summaries[0].cumulative_usd_micros, 500_000);
+    assert_eq!(marker_kinds(&summaries[0])[0], marker::Kind::Forked);
+}
+
+#[test]
+fn a_run_is_steerable_while_its_own_agent_is_going_and_forkable_once_a_step_is_over() {
+    use tether_link::summarize::{forkable, steerable};
+    let steerable_run = || {
+        let mut trace = Trace { events: Vec::new() };
+        trace.push(
+            0,
+            None,
+            "run.created",
+            json!({"agent": "main", "steerable": true}),
+        );
+        let running = json!({"state": "running", "reason": "start"});
+        trace.push(0, None, "run.state", running);
+        trace
+    };
+
+    // Going, and nothing done yet: a note has a reader, a fork has no step.
+    let mut trace = steerable_run();
+    assert!(steerable(&trace.events));
+    assert!(!forkable(&trace.events));
+    // In its first step: still none that is over.
+    let call = trace.call(1, "exec", json!({"argv": ["true"]}));
+    assert!(!forkable(&trace.events));
+    trace.decide(1, call, json!({"outcome": "allow"}));
+    trace.result(1, call, json!("ok"));
+    trace.tick(1, 0.01);
+    trace.push(1, None, "checkpoint", json!({"step": 1, "snapshot": null}));
+    assert!(forkable(&trace.events));
+    assert!(steerable(&trace.events));
+
+    // Halted: nobody is reading. Resumed: Tether's own loop is, which asks
+    // for no notes, so not then either. Forkable throughout.
+    let halted = json!({"state": "halted", "reason": "kill switch"});
+    trace.push(2, None, "run.state", halted);
+    assert!(!steerable(&trace.events));
+    let resumed = json!({"state": "running", "reason": "resumed"});
+    trace.push(1, None, "run.state", resumed);
+    assert!(!steerable(&trace.events));
+    assert!(forkable(&trace.events));
+
+    // A run that never said it reads notes takes none.
+    let mut plain = Trace::new();
+    plain.allowed_step(1, 0.01);
+    assert!(!steerable(&plain.events));
+    assert!(forkable(&plain.events));
+
+    // An agent that ran its own tools: never forkable, told of them or not.
+    let mut model_only = Trace { events: Vec::new() };
+    let created = json!({"agent": "main", "model_only": true});
+    model_only.push(0, None, "run.created", created);
+    model_only.allowed_step(1, 0.01);
+    assert!(!forkable(&model_only.events));
+    let mut hooked = Trace::new();
+    hooked.allowed_step(1, 0.01);
+    hooked.push(
+        2,
+        None,
+        "tool.call",
+        json!({"id": "x", "name": "Bash", "server": "agent", "arguments": {}, "external": true}),
+    );
+    assert!(!forkable(&hooked.events));
+
+    // A fork is forkable and, carried on by the plain loop, not steerable.
+    let mut fork = fork_opening(0.5);
+    assert!(forkable(&fork.events));
+    fork.allowed_step(3, 0.52);
+    assert!(forkable(&fork.events));
+    assert!(!steerable(&fork.events));
 }
