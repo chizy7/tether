@@ -1,0 +1,102 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_026d3a975b14e9 10
+  s_830eda70c48de9::t_b18f83a82509a8 11
+  s_830eda70c48de9::t_0a087b2baf0e54 12
+CLAUDE.md
+  s_830eda70c48de9::t_0a087b2baf0e54 98
+crates/tether-link/src/daemon.rs
+  s_830eda70c48de9::t_358c3b1fe8e580 18-19,80-96,214-223,230,241,248
+  s_830eda70c48de9::t_a364083385725d 224-229,231-240,242-247
+crates/tether-link/src/lib.rs
+  s_830eda70c48de9::t_1fb444d37c208e 42
+crates/tether-link/src/serve.rs
+  s_830eda70c48de9::t_83767427491915 43,547-552,557-559,1076-1079,1425-1433,1435,1437-1439,1441-1446,1448-1474,1476-1511,1513-1563
+  s_830eda70c48de9::t_ecd7c547095c1c 542-543
+  s_830eda70c48de9::t_a8e1668135e014 1434,1436,1440,1447,1475,1512
+crates/tether-link/src/session.rs
+  s_830eda70c48de9::t_a364083385725d 374-394
+  s_830eda70c48de9::t_9f87b10042d253 681-746
+crates/tether-link/src/signing.rs
+  s_830eda70c48de9::t_a364083385725d 3-5,18,110-206
+crates/tether-link/src/summarize.rs
+  s_830eda70c48de9::t_6d9902811abeaa 48-51,557-618
+  s_830eda70c48de9::t_8fa29ccb2f3426 145,149,709-710,741-742,802-803,834-835
+  s_830eda70c48de9::t_78c876cd00bfb8 245-263,534-539,627-632
+  s_830eda70c48de9::t_ecd7c547095c1c 287-289,291-293,297-307,533,540-542,626,633-635
+  s_830eda70c48de9::t_1933ddddb184d6 450-451,454-463,466-469,527-532,543-546
+  s_830eda70c48de9::t_f1ffd70ce8c863 464-465
+  s_830eda70c48de9::t_069e4765b66335 653-654,685-686,746-747,778-779
+crates/tether-link/tests/end_to_end.rs
+  s_830eda70c48de9::t_de45ac9070e7ed 23-24,292-296,299,1240-1361,1364-1569
+  s_830eda70c48de9::t_d674b5ecfede8d 1152-1239,1570
+  s_830eda70c48de9::t_19b41c61f1019d 1362-1363
+crates/tether-link/tests/phone_stub.rs
+  s_830eda70c48de9::t_de45ac9070e7ed 24-25,46-48,75,333,470-531
+crates/tether-link/tests/session_vectors.rs
+  s_830eda70c48de9::t_db8dc6de2b8933 400-404,406-407
+  s_830eda70c48de9::t_6184518e3277a0 564-608,613-645
+  s_830eda70c48de9::t_de45ac9070e7ed 609-612
+crates/tether-link/tests/summaries.rs
+  s_830eda70c48de9::t_f1ffd70ce8c863 874,880-887,1018-1024,1054-1124
+  s_830eda70c48de9::t_8fa29ccb2f3426 915-988
+  s_830eda70c48de9::t_a2ec85b2742999 989-1017,1025-1028,1031-1053,1125
+  s_830eda70c48de9::t_d674b5ecfede8d 1029-1030
+crates/tether-link/tests/vectors.rs
+  s_830eda70c48de9::t_6184518e3277a0 6,8-9,100-151,159-162,171-173,405-450
+docs/PLAN.md
+  s_830eda70c48de9::t_0a087b2baf0e54 86,112
+  s_830eda70c48de9::t_4cf1aa2b28b4f5 110
+  s_830eda70c48de9::t_b18f83a82509a8 111
+docs/REMOTE.md
+  s_830eda70c48de9::t_1fb444d37c208e 57,71,109-112,129-132,155,161,181,247-248,320,453-528
+  s_830eda70c48de9::t_6e9aae450d8be1 605-614,632-637,672-678,728-743,766-767,1173-1174,1197-1198,1229-1244,1258-1304,1306,1311-1313
+  s_830eda70c48de9::t_3392eb0545b18d 1346
+docs/TRACE_FORMAT.md
+  s_830eda70c48de9::t_3e6a97e1bd1fdd 22-34,90,388-420,424-469
+  s_830eda70c48de9::t_e6901c23d70c33 105-106,116-117,179-180,190-191,258-311,314-333,379-387,472-480
+  s_830eda70c48de9::t_0a087b2baf0e54 247-252,312-313
+  s_830eda70c48de9::t_f947c2e1b60aad 421-423
+proto/remote-session-vectors.json
+  s_830eda70c48de9::t_30968c4ba03801 2-3,228,298-361
+proto/remote-vectors.json
+  s_830eda70c48de9::t_0bc53f46d808e4 2-3,34-65,203-292
+proto/remote.proto
+  s_830eda70c48de9::t_1fb444d37c208e 6,44-47,64-67,90,96,116,182-183,255,388-463
+scripts/remote_session_vectors.py
+  s_830eda70c48de9::t_30968c4ba03801 36-40,447,644-711,758,837-838
+scripts/remote_vectors.py
+  s_830eda70c48de9::t_0bc53f46d808e4 3-4,100-122,272-333,335-340,343,347,366-384,428-430
+  s_830eda70c48de9::t_0c314b9a016ade 334
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "e363b7e2b81783719877cbc78c259d6f11c10408",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:34e2037abe3dec3e2298ff826cae1ce4032f3afdf6389c015d6831b675595a83",
+      "stats": {
+        "total_additions": 1,
+        "total_deletions": 1,
+        "accepted_lines": 1,
+        "overriden_lines": 0,
+        "files": {
+          "scripts/remote_vectors.py": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"e363b7e2b81783719877cbc78c259d6f11c10408","tree":"835a40d2832897f7981621a1bac407304014d14d","files":{"CHANGELOG.md":"54c19c93cff6e078749d8273477be9616ff7a6bb","CLAUDE.md":"8a61660382702b30097bc603c2842fed14dc9924","crates/tether-link/src/daemon.rs":"386f516011c88ae47f0791f8d9977f522f733393","crates/tether-link/src/lib.rs":"f0042582a4bcf227f26a0d241295aecce0a6d9d4","crates/tether-link/src/serve.rs":"5feff38fc1732bd9899256139db196da10727457","crates/tether-link/src/session.rs":"7eb8e63250b75cd0ee3dcc035bf0f91f10a71340","crates/tether-link/src/signing.rs":"f9a1296afd9c3479ec73df0c35248efe5ca270fa","crates/tether-link/src/summarize.rs":"189fa8931123111e83db1670b72c6a5f1ea739c0","crates/tether-link/tests/end_to_end.rs":"12dca8513c37b58c71680f50d2500fca11e2099b","crates/tether-link/tests/phone_stub.rs":"c6d144585eb2706173d2dc8072854c507a06ca2a","crates/tether-link/tests/session_vectors.rs":"59c213ac82e2d7b1b216469f04f89584a21e53ce","crates/tether-link/tests/summaries.rs":"67d8b2902fb32db133984550a7cf3122e422f139","crates/tether-link/tests/vectors.rs":"754583b82a1bc4040e68c2b4568fcf4b0a91a3a8","docs/PLAN.md":"cc4a009ed010b0d74205f68ce016ba803af0e657","docs/REMOTE.md":"0b6ee213c272c40ec6619b60bdf587171eac342b","docs/TRACE_FORMAT.md":"00fb0ced8bc355cfc600e4528f5182ea21cc9efd","proto/remote-session-vectors.json":"0635fc2ccad866fb976b01fa49d6fd1e49134c39","proto/remote-vectors.json":"262c8dfdee414998509a4ce208b20033d2e033fa","proto/remote.proto":"039b1cb7be980d374795d9c8e91627dba0fca45b","scripts/remote_session_vectors.py":"4e81ef47656667dbbe2bf0f8cbdf38aaef4da4ef","scripts/remote_vectors.py":"1777b02be44a1b17b83c951fa10b7b4c7a8bdf9e"},"digest":"948cdc29e600780fab93145283e4407262e779a38ec37ec215003774d0383c4a"}
+}
