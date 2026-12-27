@@ -428,3 +428,112 @@ test("a run not started steerable takes no notes", async () => {
     [],
   );
 });
+
+/** A program for an `[[agent]]` table, using this SDK as a launched program does. */
+const LAUNCHED = `
+const tether = require(${JSON.stringify(path.join(__dirname, "..", "src", "index"))});
+(async () => {
+  const run = await tether.Run.start({ policy: "ignored.toml", provider: "anthropic" });
+  if (run.answerToken !== "") throw new Error("a launched program answers none of its own asks");
+  if ("TETHER_ATTACH" in process.env) throw new Error("the launched run is taken once");
+  await run.complete({ model: "fake-1", messages: [tether.user("Go.")] });
+  const wrote = await run.callTool({
+    id: "w1",
+    name: "write_file",
+    arguments: { path: "task.txt", content: process.env.TETHER_TASK },
+  });
+  if (wrote.isError) throw new Error(JSON.stringify(wrote));
+  await run.finish(process.argv.slice(2));
+  run.close();
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+`;
+
+test("a launched program takes the run it was launched for", async () => {
+  // A run of this process's own first, so there is a daemon to ask.
+  const first = await tether.Run.start(options());
+  await first.finish();
+  first.close();
+
+  const dir = path.join(where, "runs");
+  fs.writeFileSync(path.join(where, "agent.js"), LAUNCHED);
+  fs.writeFileSync(
+    path.join(where, "script.json"),
+    JSON.stringify({ replies: [[{ type: "text", text: "On it." }]] }),
+  );
+  fs.writeFileSync(
+    path.join(where, "tether.toml"),
+    `${policy("deny")}
+[[agent]]
+name = "scribe"
+command = ${JSON.stringify(process.execPath)}
+args = ["agent.js", "--careful", "two words"]
+provider = "fake"
+script = "script.json"
+reports_tools = true
+`,
+  );
+  // A task a shell would act on, if one ever read it: all it could do is
+  // make an empty \`marked\` file.
+  const task = "write this down; $(touch marked) `touch marked`";
+  const proto = path.join(__dirname, "..", "..", "proto", "tether.proto");
+  const definition = protoLoader.loadSync(proto, { keepCase: true, enums: String });
+  const loaded = grpc.loadPackageDefinition(definition) as any;
+  const stub = new loaded.tether.v1.Tether(
+    `unix:${path.join(dir, "tetherd.sock")}`,
+    grpc.credentials.createInsecure(),
+    { "grpc.default_authority": "localhost" },
+  );
+  const metadata = new grpc.Metadata();
+  metadata.set(
+    "x-tether-operator",
+    fs.readFileSync(path.join(dir, "operator.token"), "utf8").trim(),
+  );
+  const result: any = await new Promise((resolve, reject) => {
+    const request = { config_path: path.join(where, "tether.toml"), name: "scribe", task, dir };
+    stub.Launch(request, metadata, (error: unknown, launched: any) => {
+      stub.close();
+      if (error) reject(error);
+      else resolve(launched);
+    });
+  });
+  assert.equal(result.launched, true);
+
+  const tracePath: string = result.run.trace_path;
+  const read = () =>
+    fs
+      .readFileSync(tracePath, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  let events = read();
+  for (let i = 0; i < 400 && events[events.length - 1].type !== "run.finished"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    events = read();
+  }
+  const said = fs.readFileSync(tracePath.replace(/\.jsonl$/, ".log"), "utf8");
+
+  // The launched run has the program's calls: it made no run of its own.
+  const traces = fs.readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
+  assert.equal(traces.length, 2, "this process's run and the launched one");
+  assert.equal(events[0].data.launched_from.agent, "scribe");
+  assert.equal(events[0].data.launched_from.by, "operator");
+  assert.ok(!JSON.stringify(events[0]).includes("write this down"));
+  const calls = events.filter((event) => event.type === "tool.call").map((event) => event.data);
+  assert.deepEqual(
+    calls.map((call) => [call.server, call.name]),
+    [
+      ["tether", "launch"],
+      ["sandbox", "write_file"],
+    ],
+    said,
+  );
+  assert.equal(calls[1].arguments.content, task);
+  const workspace = tracePath.replace(/\.jsonl$/, ".workspace");
+  assert.equal(fs.readFileSync(path.join(workspace, "task.txt"), "utf8"), task);
+  // The program's arguments are the file's, and it finished its own run.
+  assert.deepEqual(events[events.length - 1].data.outcome, ["--careful", "two words"]);
+  assert.ok(!fs.existsSync(path.join(where, "marked")));
+});

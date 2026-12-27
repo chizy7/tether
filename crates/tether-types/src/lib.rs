@@ -15,7 +15,7 @@ pub mod model;
 pub mod policy;
 pub mod tool;
 
-pub use event::{Event, EventType, ForkParent, RunId, RunState, SCHEMA_VERSION};
+pub use event::{Event, EventType, ForkParent, LaunchedFrom, RunId, RunState, SCHEMA_VERSION};
 pub use model::{ModelRequest, ModelResponse, Usage};
 pub use policy::{BudgetSnapshot, Decision, Price};
-pub use tool::{Payload, ToolCall, ToolResult, BUDGET_AMEND, STEER, TETHER_SERVER};
+pub use tool::{Payload, ToolCall, ToolResult, BUDGET_AMEND, LAUNCH, STEER, TETHER_SERVER};

@@ -62,6 +62,23 @@ service Tether {
   // that is still under way: both are FAILED_PRECONDITION, as is a daemon
   // with no key for the run's provider.
   rpc Fork(ForkRequest) returns (RunSummary);
+  // Start a program that an `[[agent]]` table names, as a new run. The
+  // daemon makes the run, puts the launch to the run's policy as the call
+  // `tether.launch`, and only then starts the program: with the command
+  // line the table has, and the task in its environment as TETHER_TASK and
+  // nowhere else. Nothing in the request reaches the command line. A
+  // refusal by policy is an outcome and not an error: the run is in the
+  // trace, finished, with no program started. Takes the operator
+  // credential and nothing else. FAILED_PRECONDITION for a file with no
+  // such agent, a program that cannot be started, and a daemon with no key
+  // for the agent's provider.
+  rpc Launch(LaunchRequest) returns (LaunchResult);
+  // The run a launched program was started for, for the program itself:
+  // what CreateRun would have returned, without the answer token. An SDK
+  // calls this in place of CreateRun when it finds TETHER_ATTACH in its
+  // environment, so the program's calls go to the run that was launched
+  // and not to a second one. Takes the run's token.
+  rpc Attach(RunRef) returns (Run);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -249,6 +266,34 @@ message ForkRequest {
   string device = 5;
   bytes signature = 6;
   string signature_alg = 7;
+}
+
+message LaunchRequest {
+  // The policy file that has the `[[agent]]` table. The table's `cwd`,
+  // `policy` and `script` are read relative to its directory.
+  string config_path = 1;
+  string name = 2;           // of the table
+  // What the program is to do, given to it as TETHER_TASK. It is not
+  // recorded: `run.created.data.launched_from` has its SHA-256. At most
+  // 32768 bytes and with no NUL in it; INVALID_ARGUMENT otherwise.
+  string task = 3;
+  string dir = 4;            // where traces go, as CreateRunRequest.dir
+  // The paired device that signed the launch, its signature and what the
+  // signature was made with, as on SteerRequest. Recorded in
+  // `launched_from` as they are given; the daemon does not check them.
+  string device = 5;
+  bytes signature = 6;
+  string signature_alg = 7;
+}
+
+message LaunchResult {
+  RunSummary run = 1;        // the new run; FINISHED at once when refused
+  bool launched = 2;         // policy allowed it and the program was started
+  uint64 seq = 3;            // of the tool.call that records the launch
+  string rule = 4;           // the rule that decided; empty when none matched
+  // Why not, when not launched. It starts `ask_unsupported` when the rule
+  // said ask: nobody can be asked about a launch, so it is refused.
+  string reason = 5;
 }
 
 message AmendBudgetRequest {

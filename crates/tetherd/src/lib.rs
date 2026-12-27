@@ -262,7 +262,7 @@ pub async fn serve_on(socket: &Path, idle: Duration, http_port: u16) -> anyhow::
     let operator_file = dir.join(OPERATOR_FILE);
     write_private(&operator_file, &operator)
         .with_context(|| format!("writing {}", operator_file.display()))?;
-    let daemon = service::Daemon::new(Some(endpoint), dir, operator);
+    let daemon = service::Daemon::new(Some(endpoint), socket.to_path_buf(), dir, operator);
     let idle_for = daemon.idle_for(idle);
     let http = tokio::spawn({
         let router = endpoint::router(daemon.clone());

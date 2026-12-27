@@ -54,7 +54,7 @@ SDKs and `tether run -- <command>` are daemon runs and are covered.
 The link holds one daemon connection per project directory it is
 configured with. `RunSummary.project_id` is how the phone groups runs.
 
-## remote.proto 0.3.0
+## remote.proto 0.4.0
 
 Phone to link. Frames on one relayed stream, not a gRPC service: the relay
 is a message router and the app wants one connection with request ids and
@@ -68,7 +68,7 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.3.0, also in Hello. Additive changes bump the minor;
+// Protocol version 0.4.0, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
@@ -185,6 +185,13 @@ message Project {
   string id = 1;                 // stable hash of the directory path
   string name = 2;               // directory name
   bool daemon_online = 3;
+  repeated Agent agents = 4;     // what a Launch can start here: the [[agent]] tables of the project's tether.toml, in file order. Empty for a file with none, or one that does not parse
+}
+
+// One [[agent]] table, for a list to pick from. Launch.name is `name`.
+message Agent {
+  string name = 1;
+  string command = 2;            // the table's command line, for showing only: nothing the phone sends changes it
 }
 
 message LinkState {
@@ -517,7 +524,9 @@ message Fork {
 
 // Start a run of an agent the project's tether.toml names. The command
 // line is the file's; `task` reaches the program as TETHER_TASK and is
-// spliced into nothing.
+// spliced into nothing. The answer is the new run's summary, whatever its
+// policy said of the call tether.launch: a run that was refused is
+// FINISHED at once, with a state_reason that starts "launch refused".
 message Launch {
   string project_id = 1;
   string name = 2;               // of the [[agent]] table
@@ -733,6 +742,11 @@ Two more rules that follow from it:
   for one of them says "update tether-link" and takes nothing to have been
   done. It can tell beforehand: `HelloAck.protocol_version` below 0.3 means
   the link has none of the four, and the app hides the controls.
+- 0.4.0 added one field, `Project.agents`. A phone from before it does not
+  have the field and ignores it; it can still send a `Launch` with a name
+  typed by hand. A link from before it sends no `agents`, which a phone
+  reads as a project with nothing to launch: from a link of 0.3.0 that is
+  also true, since that link answers every `Launch` with `UNSUPPORTED`.
 - A phone from before 0.3 meets three new things from a 0.3 link. The
   markers `AMENDED` and `FORKED` are left out, as any unknown marker is.
   `RunSummary.steerable` and `forkable` are fields it does not have and
@@ -764,7 +778,9 @@ Three numbers, and they are not the same number:
   last number goes up by one each time any of them changes, so it matches
   neither file's version and is not meant to. `remote-proto/v0.2.5` is
   `remote.proto` 0.2.1 with `relay.proto` 0.2.1, and `remote-proto/v0.2.6`
-  is `remote.proto` 0.3.0 with the same `relay.proto`.
+  is `remote.proto` 0.3.0 with the same `relay.proto`, and
+  `remote-proto/v0.2.7` is `remote.proto` 0.4.0, still with that
+  `relay.proto`.
 
 `remote.proto` 0.2.1 and `relay.proto` 0.1.1 each added to the wire and
 bumped the third number. That was before this rule was written down, and
@@ -1264,15 +1280,16 @@ to its parent's; a `Launch` names a table in the project's file.
 
 What a phone can do to a run beyond answering it and halting it. Designed
 2026-12-05, built as the v0.8 checklist in [PLAN.md](PLAN.md); decisions 25
-to 28 below settle what the designs left open. `remote.proto` 0.3.0 is the
-phone's side of all of it.
+to 29 below settle what the designs left open. `remote.proto` 0.3.0 is the
+phone's side of all of it, and 0.4.0 adds the list of what a project can
+launch.
 
 | Request | The daemon's RPC | Goes through policy as | Recorded as | Answer |
 | --- | --- | --- | --- | --- |
 | `Steer` | `Steer` | `tether.steer` `{text}` | `steer.note`, then `steer.read` when the agent takes it | `SteerResult` |
 | `AmendBudget` | `AmendBudget` | `tether.budget.amend` `{field, to}` | `budget.amend` | `AmendResult` |
 | `Fork` | `Fork` | the note, as `tether.steer` on the fork | a new run whose `run.created` has `parent`, and a `steer.note` on it | `RunSummary` (`forked`) |
-| `Launch` | none yet | `tether.launch` `{name}` | `run.created.data.launched_from` | `UNSUPPORTED` until the link has launch specs |
+| `Launch` | `Launch` | `tether.launch` `{name}`, by the new run's own policy | a new run whose `run.created` has `launched_from` | `RunSummary` (`launched`) |
 
 Each is signed by the device, checked by the link as a `Halt` is, and
 passed to the daemon with the operator credential, the device's id, the
@@ -1304,13 +1321,28 @@ a person is already doing by hand.
   phone has no policy of its own and always has a note (decision 28).
 - **Decision markers**: derived only, in the link. No `ext.*` writer.
   `AMENDED` and `FORKED` are the two this phase added.
-- **Launch**: `[[agent]]` tables in `tether.toml` (`name`, `command`,
-  `args`, `cwd`, `policy`, `provider`); `Launch(name, task)` on the daemon
-  does what `tether run -- <command>` does, with `task` in `TETHER_TASK`.
+- **Launch**: `[[agent]]` tables in the project's `tether.toml` (`name`,
+  `command`, `args`, `cwd`, `policy`, `provider`, `script`,
+  `reports_tools`, `steerable`; the
+  [policy reference](policy-reference.md#agent) has each).
+  `HelloAck.projects[].agents` lists them, by name and command line, read
+  from the file when the phone says hello. `Launch(project_id, name, task)`
+  has the daemon make a run held to the table's policy, put the launch to
+  that policy, and start the table's program with `task` in `TETHER_TASK`.
   The command line is fixed in the file; nothing from the phone is spliced
-  into it. The message and its signed bytes are in 0.3.0 so that an app is
-  built against one tag. Nothing serves it yet: the link checks the
-  signature and answers `UNSUPPORTED`.
+  into it, and the task is in no argument and no event: `launched_from`
+  has its SHA-256, with the device that signed the launch (decision 9,
+  decision 29). The answer is the new run's summary, and the link follows
+  the run from then on, so a `Tail` of it works at once. A launch its
+  policy refused is a run that is `FINISHED` with a `state_reason` that
+  starts `launch refused`, and nothing was started. A name the file does
+  not have, a file that does not parse and a program that cannot be
+  started are `FAILED_PRECONDITION` with the daemon's words, as is a task
+  over 32768 bytes; a project id
+  this link does not serve is `NOT_FOUND`; a daemon from before 0.8 is
+  `UNSUPPORTED`. The link starts no daemon, so a project with none up
+  answers `DAEMON_OFFLINE`: for launches to work when nothing is
+  running, keep the project's daemon up with `--idle-secs 0`.
 
 ## Decisions
 
@@ -1344,3 +1376,4 @@ a person is already doing by hand.
 | 26 | What a fork is | `tether resume` at a seq the person chooses, under a new run id: the parent's events to that seq by reference (`run.created.data.parent`, with the parent's chain hash at the seq so `verify` can check it), then Tether's plain loop over the model and the sandbox tools, with the workspace rebuilt as `--live-after-divergence` rebuilds it. `pack` of a child includes the parent's prefix. The plain loop is not the agent, so a fork cannot be steered; a `--note` is recorded on the child and shown, not delivered. Re-running the agent's program against the recording, which would change this, is a later design | 2026-12-21 |
 | 27 | Order and the first cut | `budget.amend`, steer, fork, the proto, launch, docs. Launch is the first cut if the phase runs long; the demo does not use it | 2026-12-21 |
 | 28 | What a phone's `Fork`, `AmendBudget` and `Launch` carry | `Fork` has no policy field: the daemon's RPC takes a policy file's text, and a phone that could send one would be a phone that edits policy, which the link has no request for; a fork under other limits is `tether fork --policy` at the terminal, or a `Fork` and then an `AmendBudget` on it. `Fork.note` is required from a phone, because the note is the one event of a fork that records who made it and a fork with no device on it would break "the trace says which device". `AmendBudget.to` is an `int64`, millionths of a dollar for `max_usd`, so that what is signed is never a float. The four are answered by outcome: policy saying no is a result (`SteerResult.posted`, `AmendResult.amended` false, with the rule and the reason), a run that cannot take the request is the new `FAILED_PRECONDITION` with the daemon's words, and only a failed check of who is asking is `UNAUTHORIZED`. `Launch` before the link serves it is `UNSUPPORTED`, the code that already means "this link cannot do that", and not a code added to be taken away | 2026-12-26 |
+| 29 | How a launch is built | The daemon makes the run and the program does not: the launch has to be put to the run's policy before anything is started, `run.created` has to say what the run was launched from, and the phone has to be told which run it started, so `Launch` is `tether run --endpoint` with the table's flags and not plain `tether run -- <command>`. The program is given the run it was launched for; a program written with an SDK takes it with the `Attach` RPC, which the SDKs call when they find `TETHER_ATTACH`, and makes no second run. With no rule `tether.launch` is allowed, like every call on `tether`: it comes from the operator credential, and writing the `[[agent]]` table is the opt-in. A rule that says `ask` refuses it. A refused launch is a finished run that says so, and the answer to the phone is that run's summary either way (`launched`), so 0.3.0's arm is kept and no result message is added. The table has three keys beyond the six first written down: `script` for the `fake` provider, `reports_tools` and `steerable`, which are what `tether run` takes as flags or an SDK program says for itself. `launched_from` records who launched it, with the device and its signature, beside the table's name and the task's hash. The program is given no provider key the daemon holds. The link starts no daemon: a project whose daemon is down answers `DAEMON_OFFLINE`. `Project.agents` is a field added to the wire, so the file is 0.4.0 by the rule in [Versions and tags](#versions-and-tags) | 2026-12-27 |

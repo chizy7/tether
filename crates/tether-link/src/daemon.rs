@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
     AmendBudgetRequest, AmendBudgetResult, AskAnswer, Event, EventsRequest, ForkRequest,
-    ListRunsRequest, ResumeRequest, RunRef, RunSummary, SteerRequest, SteerResult,
+    LaunchRequest, LaunchResult, ListRunsRequest, ResumeRequest, RunRef, RunSummary, SteerRequest,
+    SteerResult,
 };
 use tonic::transport::Channel;
 use tonic::{Code, Status, Streaming};
@@ -54,6 +55,36 @@ impl Project {
 
     pub fn socket(&self) -> PathBuf {
         self.dir.join(tetherd::DEFAULT_SOCKET)
+    }
+
+    /// The project's policy file, which is where its `[[agent]]` tables
+    /// are: `tether.toml` in the directory.
+    pub fn config(&self) -> PathBuf {
+        self.dir.join("tether.toml")
+    }
+
+    /// What a launch can start here, in file order. None for a project
+    /// with no file, or one that does not parse: a launch from it is then
+    /// refused by the daemon, which says what is wrong with it.
+    pub fn agents(&self) -> Vec<remote::Agent> {
+        let Ok(text) = std::fs::read_to_string(self.config()) else {
+            return Vec::new();
+        };
+        let Ok(config) = tether_policy::PolicyConfig::from_toml(&text) else {
+            return Vec::new();
+        };
+        config
+            .agents
+            .iter()
+            .map(|agent| {
+                let mut line = vec![agent.command.as_str()];
+                line.extend(agent.args.iter().map(String::as_str));
+                remote::Agent {
+                    name: agent.name.clone(),
+                    command: line.join(" "),
+                }
+            })
+            .collect()
     }
 
     fn operator_file(&self) -> PathBuf {
@@ -238,6 +269,24 @@ impl Daemon {
         let result = client
             .amend_budget(tetherd::as_operator(request, token))
             .await;
+        Ok(self.note_steering(result)?.into_inner())
+    }
+
+    /// Launches an agent of the project's file; the result has the new
+    /// run's summary, whether its policy allowed the launch or not.
+    pub async fn launch(&mut self, request: LaunchRequest) -> Result<LaunchResult, Failure> {
+        let (client, token) = self.connected().await?;
+        let result = client.launch(tetherd::as_operator(request, token)).await;
+        if let Err(status) = &result {
+            if status.code() == Code::Unimplemented {
+                return Err(Failure {
+                    code: remote::error::Code::Unsupported,
+                    message: "this project's daemon is from before launch specs. Stop it, and \
+                              the next `tether run` or `tether launch` starts one that has them"
+                        .to_owned(),
+                });
+            }
+        }
         Ok(self.note_steering(result)?.into_inner())
     }
 

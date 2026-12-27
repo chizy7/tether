@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tether_core::resume::{self, Prepared, ResumeError, ResumeWith};
 use tether_core::tools;
 use tether_core::{
@@ -22,10 +23,10 @@ use tether_models::fake::FakeAdapter;
 use tether_models::{
     Block, Completion, CompletionRequest, Forward, Message, ModelAdapter, ModelError, ToolDef,
 };
-use tether_policy::{KillSwitch, RulePolicy};
+use tether_policy::{AgentSpec, KillSwitch, PolicyConfig, RulePolicy};
 use tether_sandbox::process::ProcessSandbox;
 use tether_sandbox::{Sandbox, SandboxSpec};
-use tether_types::{EventType, Payload, Price, RunId, RunState, Usage};
+use tether_types::{EventType, LaunchedFrom, Payload, Price, RunId, RunState, Usage};
 use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -324,6 +325,8 @@ struct Inner {
     /// The daemon's own directory, where its socket is. `ListRuns` reads
     /// the traces in it.
     dir: PathBuf,
+    /// The socket it serves, for telling the programs it launches.
+    socket: PathBuf,
     /// The operator credential, as written to `operator.token`.
     operator: String,
     activity: Activity,
@@ -352,6 +355,37 @@ pub(crate) fn new_token() -> Result<String, Status> {
         .map_err(|e| Status::internal(format!("no randomness for the run's token: {e}")))?;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(format!("tether-{hex}"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Where a provider's SDK looks for its key. A launched program gets the
+/// run's token under the one its provider reads, and the others not at all.
+const PROVIDER_KEYS: [&str; 3] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+];
+
+/// The most a task may be, in bytes. It travels in the program's
+/// environment, where one string has a limit of its own.
+const MAX_TASK: usize = 32 * 1024;
+
+/// How long a launched program may go on after its run has halted.
+const LINGER: Duration = Duration::from_secs(5);
+
+/// What a launch has worked out from the file, before it makes the run.
+struct Launching {
+    /// Where the program runs.
+    cwd: PathBuf,
+    /// The policy file the run is held to.
+    policy: PathBuf,
+    /// Where the trace goes.
+    dir: PathBuf,
+    trace: PathBuf,
+    task: String,
 }
 
 #[derive(Clone)]
@@ -428,7 +462,7 @@ fn run_error(e: RunError) -> Status {
         }
         RunError::NoSuchCall(_) => Status::not_found(e.to_string()),
         RunError::Tools(_) => Status::unavailable(e.to_string()),
-        RunError::Trace(_) => Status::internal(e.to_string()),
+        RunError::Trace(_) | RunError::NotLaunched => Status::internal(e.to_string()),
     }
 }
 
@@ -476,14 +510,21 @@ impl Inner {
 
 impl Daemon {
     /// A daemon with no runs. `endpoint` is where its HTTP endpoint
-    /// listens, for telling the runs it creates. `dir` is the daemon's own
-    /// directory, and `operator` the credential written there.
-    pub(crate) fn new(endpoint: Option<String>, dir: PathBuf, operator: String) -> Self {
+    /// listens, for telling the runs it creates. `socket` is the socket it
+    /// serves, `dir` its own directory, and `operator` the credential
+    /// written there.
+    pub(crate) fn new(
+        endpoint: Option<String>,
+        socket: PathBuf,
+        dir: PathBuf,
+        operator: String,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 runs: Mutex::default(),
                 tokens: Mutex::default(),
                 endpoint,
+                socket,
                 dir,
                 operator,
                 activity: Activity {
@@ -734,15 +775,103 @@ impl Daemon {
             ))),
         }
     }
-}
-
-#[tonic::async_trait]
-impl Tether for Daemon {
-    async fn create_run(
+    /// Start the program of a launched run, and see the run to its end.
+    ///
+    /// The command line is the table's and nothing else: `command`, then
+    /// each of `args` as one argument, with no shell between. The task goes
+    /// in the environment. The program is given the run the way
+    /// `tether run --endpoint` gives it, with the run's token where its
+    /// provider's SDK looks for the key, and none of the keys this daemon
+    /// holds.
+    fn start_program(
         &self,
-        request: Request<proto::CreateRunRequest>,
-    ) -> Result<Response<proto::Run>, Status> {
-        let req = request.into_inner();
+        spec: &AgentSpec,
+        at: &Launching,
+        made: &proto::Run,
+        entry: &Arc<Entry>,
+    ) -> std::io::Result<()> {
+        let log = std::fs::File::create(at.trace.with_extension("log"))?;
+        let mut program = tokio::process::Command::new(&spec.command);
+        program
+            .args(&spec.args)
+            .current_dir(&at.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .env("TETHER_TASK", &at.task)
+            .env("TETHER_SOCKET", &self.inner.socket)
+            .env("TETHER_DIR", &at.dir)
+            .env("TETHER_POLICY", &at.policy)
+            .env("TETHER_ENDPOINT", &made.endpoint)
+            .env("TETHER_RUN", &made.run_id)
+            .env("TETHER_RUN_TOKEN", &made.token)
+            .env("TETHER_TRACE", &made.trace_path)
+            // An SDK that finds this takes the run with `Attach` and makes
+            // none of its own.
+            .env("TETHER_ATTACH", &made.run_id);
+        // A program started from a phone is given no provider key at all.
+        for key in PROVIDER_KEYS {
+            program.env_remove(key);
+        }
+        if matches!(spec.provider.as_str(), "anthropic" | "fake") {
+            program
+                .env("ANTHROPIC_BASE_URL", &made.endpoint)
+                .env("ANTHROPIC_API_KEY", &made.token);
+        }
+        if matches!(spec.provider.as_str(), "openai_compat" | "fake") {
+            program
+                .env("OPENAI_BASE_URL", format!("{}/v1", made.endpoint))
+                .env("OPENAI_API_KEY", &made.token);
+        }
+        let mut child = program.spawn()?;
+
+        let (daemon, entry) = (self.clone(), entry.clone());
+        tokio::spawn(async move {
+            let exited = loop {
+                tokio::select! {
+                    status = child.wait() => break status.ok(),
+                    () = tokio::time::sleep(Duration::from_millis(200)) => {}
+                }
+                if !entry.in_progress.load(Ordering::SeqCst) {
+                    // The run is over and the program is not. One that
+                    // finished its own run is left to wind down. One whose
+                    // run halted under it can do nothing more that is
+                    // recorded or allowed, so it is not left running.
+                    if entry.run.lock().await.is_some() {
+                        let grace = tokio::time::timeout(LINGER, child.wait()).await;
+                        if grace.is_err() {
+                            let _ = child.kill().await;
+                        }
+                    } else {
+                        let _ = child.wait().await;
+                    }
+                    break None;
+                }
+            };
+            // The program is done, however it went, and so is the run. One
+            // that halted on the way, or that the program finished itself
+            // through the SDK, is left as it is.
+            let mut held = entry.run.lock().await;
+            if held.as_ref().map(Run::state) != Some(RunState::Running) {
+                return;
+            }
+            let Some(run) = held.take() else { return };
+            let code = exited.and_then(|status| status.code());
+            if let Err(e) = run.finish(serde_json::json!({ "exit_code": code })).await {
+                tracing::warn!("finishing the launched run {}: {e}", entry.run_id);
+            }
+            daemon.ended(&entry);
+        });
+        Ok(())
+    }
+
+    /// Make a run and hold it: what `CreateRun` does, and the first half of
+    /// a `Launch`, which says what the run was launched from.
+    async fn make_run(
+        &self,
+        req: proto::CreateRunRequest,
+        launched_from: Option<LaunchedFrom>,
+    ) -> Result<(proto::Run, Arc<Entry>), Status> {
         // Starting a run is activity from its first moment. Connecting an
         // MCP server can take longer than the idle time, and the daemon must
         // not decide it is idle and leave while a run is being made.
@@ -821,6 +950,7 @@ impl Tether for Daemon {
             },
             model_only: req.model_only,
             steerable: req.steerable,
+            launched_from,
             ..RunConfig::new(RunId(run_id.clone()), &trace)
         };
         let run = Run::start(config, deps).await.map_err(run_error)?;
@@ -856,15 +986,27 @@ impl Tether for Daemon {
         // The run now holds the activity this call began.
         starting.1 = false;
         lock(&self.inner.runs).insert(run_id.clone(), entry.clone());
-        lock(&self.inner.tokens).insert(token.clone(), entry);
-        Ok(Response::new(proto::Run {
+        lock(&self.inner.tokens).insert(token.clone(), entry.clone());
+        let made = proto::Run {
             run_id,
             trace_path: trace.to_string_lossy().into_owned(),
             tools,
             endpoint: self.inner.endpoint.clone().unwrap_or_default(),
             token,
             answer_token,
-        }))
+        };
+        Ok((made, entry))
+    }
+}
+
+#[tonic::async_trait]
+impl Tether for Daemon {
+    async fn create_run(
+        &self,
+        request: Request<proto::CreateRunRequest>,
+    ) -> Result<Response<proto::Run>, Status> {
+        let (made, _) = self.make_run(request.into_inner(), None).await?;
+        Ok(Response::new(made))
     }
 
     async fn complete(
@@ -1249,6 +1391,184 @@ impl Tether for Daemon {
             seq: posted.seq,
             rule: posted.rule.unwrap_or_default(),
             reason: posted.reason,
+        }))
+    }
+
+    async fn launch(
+        &self,
+        request: Request<proto::LaunchRequest>,
+    ) -> Result<Response<proto::LaunchResult>, Status> {
+        // A launch starts a program on this machine with what this daemon
+        // holds: for the operator, and for nobody a run has told its token.
+        self.operator_only(&request, "Launch", "launch an agent")?;
+        let req = request.into_inner();
+        // Before any run is made: a task the program could not be given.
+        if req.task.len() > MAX_TASK {
+            return Err(Status::invalid_argument(format!(
+                "the task is {} bytes and the most is {MAX_TASK}: it is given to the program in its environment",
+                req.task.len()
+            )));
+        }
+        if req.task.contains('\0') {
+            return Err(Status::invalid_argument(
+                "the task has a NUL byte in it, which no environment variable can hold",
+            ));
+        }
+        let file = PathBuf::from(&req.config_path);
+        let text = std::fs::read_to_string(&file).map_err(|e| invalid("config_path", e))?;
+        let config = PolicyConfig::from_toml(&text).map_err(|e| invalid("config", e))?;
+        let Some(spec) = config.agents.iter().find(|agent| agent.name == req.name) else {
+            let names: Vec<&str> = config.agents.iter().map(|a| a.name.as_str()).collect();
+            return Err(Status::failed_precondition(if names.is_empty() {
+                format!(
+                    "{} has no [[agent]] table, so there is nothing to launch. Add one with a `name` and a `command`",
+                    file.display()
+                )
+            } else {
+                format!(
+                    "{} has no [[agent]] named {:?}. It has: {}",
+                    file.display(),
+                    req.name,
+                    names.join(", ")
+                )
+            }));
+        };
+        // What the table names is beside the file, not beside the daemon.
+        let base = file
+            .canonicalize()
+            .map_err(|e| invalid("config_path", e))?
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let beside = |path: &Option<String>| path.as_ref().map(|path| base.join(path));
+        let text_of = |path: &Path| path.to_string_lossy().into_owned();
+        let dir = if req.dir.is_empty() {
+            self.inner.dir.clone()
+        } else {
+            PathBuf::from(&req.dir)
+        };
+        let mut at = Launching {
+            cwd: beside(&spec.cwd).unwrap_or_else(|| base.clone()),
+            policy: beside(&spec.policy)
+                .unwrap_or_else(|| base.join(file.file_name().unwrap_or_default())),
+            dir: std::path::absolute(&dir).map_err(|e| invalid("dir", e))?,
+            trace: PathBuf::new(),
+            task: req.task,
+        };
+        if !at.cwd.is_dir() {
+            return Err(Status::failed_precondition(format!(
+                "[[agent]] {}: its `cwd`, {}, is not a directory",
+                spec.name,
+                at.cwd.display()
+            )));
+        }
+        let by = if req.device.is_empty() {
+            "operator".to_owned()
+        } else {
+            format!("link:{}", req.device)
+        };
+        let some = |text: String| Some(text).filter(|text| !text.is_empty());
+        let device = some(req.device);
+        let from = LaunchedFrom {
+            agent: spec.name.clone(),
+            task_sha256: hex(&Sha256::digest(at.task.as_bytes())),
+            by,
+            // A signature is a device's, or it is nobody's.
+            signature: some(hex(&req.signature)).filter(|_| device.is_some()),
+            signature_alg: some(req.signature_alg).filter(|_| device.is_some()),
+            device,
+        };
+        let create = proto::CreateRunRequest {
+            policy_path: text_of(&at.policy),
+            provider: spec.provider.clone(),
+            script_path: beside(&spec.script)
+                .as_deref()
+                .map(text_of)
+                .unwrap_or_default(),
+            dir: text_of(&at.dir),
+            model_only: !spec.reports_tools,
+            steerable: spec.steerable,
+            ..Default::default()
+        };
+        let (made, entry) = self.make_run(create, Some(from)).await?;
+        at.trace = PathBuf::from(&made.trace_path);
+
+        // The policy is asked before anything is started. A no is the
+        // run's whole story: made, refused, finished.
+        let mut guard = entry.run.lock().await;
+        let run = guard
+            .as_mut()
+            .ok_or_else(|| Status::internal("the run was taken as it was made"))?;
+        let launched = match run.launch().await {
+            Ok(launched) => launched,
+            Err(e) => return Err(self.failed(&entry, run, e)),
+        };
+        let started = if launched.allowed {
+            self.start_program(spec, &at, &made, &entry)
+        } else {
+            Ok(())
+        };
+        if !launched.allowed || started.is_err() {
+            let outcome = match &started {
+                Err(e) => serde_json::json!({ "error": format!("starting {}: {e}", spec.command) }),
+                Ok(()) => serde_json::json!({ "launched": false }),
+            };
+            if let Some(run) = guard.take() {
+                let finished = run.finish(outcome).await;
+                self.ended(&entry);
+                finished.map_err(run_error)?;
+            }
+        }
+        drop(guard);
+        if let Err(e) = started {
+            return Err(Status::failed_precondition(format!(
+                "[[agent]] {}: its `command`, {:?}, could not be started in {}: {e}. The run {} records that",
+                spec.name,
+                spec.command,
+                at.cwd.display(),
+                made.run_id
+            )));
+        }
+        let mut summary = summary::of_trace(&at.trace)
+            .ok_or_else(|| Status::internal(format!("reading {}", at.trace.display())))?;
+        summary.live = launched.allowed;
+        Ok(Response::new(proto::LaunchResult {
+            run: Some(summary),
+            launched: launched.allowed,
+            seq: launched.seq,
+            rule: launched.rule.unwrap_or_default(),
+            reason: launched.reason,
+        }))
+    }
+
+    async fn attach(
+        &self,
+        request: Request<proto::RunRef>,
+    ) -> Result<Response<proto::Run>, Status> {
+        let entry = self.authorized(&request, &request.get_ref().run_id)?;
+        let _call = entry.touch();
+        let guard = entry.run.lock().await;
+        let run = guard
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("the run has finished"))?;
+        let tools = run
+            .tools()
+            .iter()
+            .map(|tool| proto::ToolSpec {
+                name: tool.name.clone(),
+                server: tool.server.clone(),
+                description: tool.description.clone(),
+                input_schema_json: tool.input_schema.to_string(),
+            })
+            .collect();
+        Ok(Response::new(proto::Run {
+            run_id: entry.run_id.clone(),
+            trace_path: entry.trace.to_string_lossy().into_owned(),
+            tools,
+            endpoint: self.inner.endpoint.clone().unwrap_or_default(),
+            token: entry.token.clone(),
+            // The program is not the one to answer its own asks.
+            answer_token: String::new(),
         }))
     }
 

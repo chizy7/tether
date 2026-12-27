@@ -857,3 +857,209 @@ async fn a_replay_under_a_policy_that_refuses_notes_hands_the_agent_none() {
     assert_eq!(about(&first.a), Some(("allow", note.clone())));
     assert_eq!(about(&first.b), Some(("deny", note)));
 }
+
+// ---------- launches ----------
+
+const NO_LAUNCHES: &str = r#"
+[[rule]]
+name = "no-launches"
+match = { tool = "tether.launch" }
+action = "deny"
+reason = "not from here"
+
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+
+fn launched_from(by: &str) -> tether_types::LaunchedFrom {
+    tether_types::LaunchedFrom {
+        agent: "fixer".into(),
+        task_sha256: "ab".repeat(32),
+        by: by.into(),
+        device: by.strip_prefix("link:").map(str::to_owned),
+        signature: None,
+        signature_alg: None,
+    }
+}
+
+/// Record a launched run under `policy`: the launch is put to it, and the
+/// agent runs only if it is allowed, as whoever launches a program does.
+async fn record_launched(dir: &Path, policy: &str) -> (PathBuf, tether_core::Launched) {
+    let trace = dir.join("recorded.jsonl");
+    let deps = RunDeps {
+        model: Arc::new(model()),
+        tools: Arc::new(Counter::default()),
+        policy: Arc::new(tether_policy::RulePolicy::from_toml(policy).expect("policy")),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: Arc::new(Ticking(AtomicU64::new(1_700_000_000_000))),
+        replay: None,
+    };
+    let config = RunConfig {
+        launched_from: Some(launched_from("link:phone-1")),
+        ..RunConfig::new(RunId("recorded".into()), &trace)
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    let launched = run.launch().await.expect("launch");
+    let outcome = if launched.allowed {
+        json!(agent(&mut run, "Be brief.").await.expect("agent"))
+    } else {
+        json!({"launched": false})
+    };
+    run.finish(outcome).await.expect("finish");
+    (trace, launched)
+}
+
+/// The recording again, from the recording alone. Nobody launches
+/// anything: the launch in the recording is the run loop's to bring back.
+async fn replay_launched(recorded: &Path, out: &Path, policy: &str, run_the_agent: bool) {
+    let recording = Recording::load(recorded).expect("load");
+    assert_eq!(
+        recording.launched_from(),
+        Some(launched_from("link:phone-1"))
+    );
+    let parts = recording
+        .parts(Live {
+            model: None,
+            tools: None,
+            answerer: None,
+        })
+        .expect("parts");
+    let deps = RunDeps {
+        model: parts.model.clone(),
+        tools: parts.tools.clone(),
+        // The policy the recording was held to, so `run.created` has it.
+        policy: Arc::new(tether_policy::RulePolicy::from_toml(policy).expect("policy")),
+        sandbox: None,
+        answerer: parts.answerer.clone(),
+        kill: parts.kill.clone(),
+        clock: Arc::new(SystemClock),
+        replay: Some(parts.timeline.clone()),
+    };
+    let config = RunConfig {
+        launched_from: recording.launched_from(),
+        ..RunConfig::new(RunId("replayed".into()), out)
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    let outcome = if run_the_agent {
+        json!(agent(&mut run, "Be brief.").await.expect("agent"))
+    } else {
+        json!({"launched": false})
+    };
+    run.finish(outcome).await.expect("finish");
+    assert_eq!(parts.state.why(), None);
+}
+
+fn same_but_for_run_and_hash(before: &[Event], after: &[Event]) {
+    assert_eq!(before.len(), after.len());
+    for (old, new) in before.iter().zip(after) {
+        let same = Event {
+            run: old.run.clone(),
+            hash: old.hash.clone(),
+            ..new.clone()
+        };
+        assert_eq!(*old, same);
+    }
+}
+
+#[tokio::test]
+async fn a_launched_run_says_what_it_was_launched_from_and_replays_to_the_same_trace() {
+    let dir = dir("replay_launched");
+    let (recorded, launched) = record_launched(&dir, ALLOW_ALL).await;
+    assert!(launched.allowed);
+    assert_eq!(launched.rule.as_deref(), Some("all"));
+
+    let before = read(&recorded);
+    let created = serde_json::to_value(&before[0]).expect("json");
+    assert_eq!(
+        created["data"]["launched_from"],
+        json!({"agent": "fixer", "task_sha256": "ab".repeat(32), "by": "link:phone-1",
+               "device": "phone-1"})
+    );
+    // The launch is the run's first call, and it is not one of the agent's:
+    // it counts toward no step and no budget.
+    let call = serde_json::to_value(&before[launched.seq as usize]).expect("json");
+    assert_eq!(call["type"], "tool.call");
+    assert_eq!(
+        call["data"],
+        json!({"id": call["data"]["id"], "name": "launch", "server": "tether",
+               "arguments": {"name": "fixer"}, "external": false})
+    );
+    assert_eq!(call["step"], 0);
+    let result = serde_json::to_value(&before[launched.seq as usize + 2]).expect("json");
+    assert_eq!(result["type"], "tool.result");
+    assert_eq!(result["data"]["content"], "fixer launched by link:phone-1");
+
+    let out = dir.join("replayed.jsonl");
+    replay_launched(&recorded, &out, ALLOW_ALL, true).await;
+    same_but_for_run_and_hash(&before, &read(&out));
+}
+
+#[tokio::test]
+async fn a_refused_launch_ends_the_run_saying_so_and_replays_to_the_same_trace() {
+    let dir = dir("replay_launch_refused");
+    let (recorded, launched) = record_launched(&dir, NO_LAUNCHES).await;
+    assert!(!launched.allowed);
+    assert_eq!(launched.rule.as_deref(), Some("no-launches"));
+    assert_eq!(launched.reason, "not from here");
+
+    let before = read(&recorded);
+    let types: Vec<String> = before
+        .iter()
+        .map(|e| {
+            serde_json::to_value(e).expect("json")["type"]
+                .as_str()
+                .expect("type")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        types,
+        [
+            "run.created",
+            "run.state",
+            "tool.call",
+            "policy.decision",
+            "tool.result",
+            "run.state",
+            "run.finished"
+        ]
+    );
+    let ended = serde_json::to_value(&before[5]).expect("json");
+    assert_eq!(ended["data"]["state"], "finished");
+    assert_eq!(ended["data"]["reason"], "launch refused: not from here");
+    let result = serde_json::to_value(&before[4]).expect("json");
+    assert_eq!(
+        result["data"]["content"],
+        "denied by rule no-launches: launch by link:phone-1"
+    );
+
+    let out = dir.join("replayed.jsonl");
+    replay_launched(&recorded, &out, NO_LAUNCHES, false).await;
+    same_but_for_run_and_hash(&before, &read(&out));
+}
+
+#[tokio::test]
+async fn a_run_that_was_not_launched_has_no_launch_to_put_to_its_policy() {
+    let dir = dir("launch_not_launched");
+    let trace = dir.join("run.jsonl");
+    let deps = RunDeps {
+        model: Arc::new(model()),
+        tools: Arc::new(Counter::default()),
+        policy: Arc::new(AllowAll),
+        sandbox: None,
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: Arc::new(Ticking(AtomicU64::new(1_700_000_000_000))),
+        replay: None,
+    };
+    let mut run = Run::start(RunConfig::new(RunId("run".into()), &trace), deps)
+        .await
+        .expect("start");
+    assert!(matches!(run.launch().await, Err(RunError::NotLaunched)));
+    run.finish(json!("done")).await.expect("finish");
+    let created = serde_json::to_value(&read(&trace)[0]).expect("json");
+    assert!(created["data"].get("launched_from").is_none());
+}

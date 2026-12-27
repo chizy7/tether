@@ -3,7 +3,7 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.3.0, also in Hello. Additive changes bump the minor;
+// Protocol version 0.4.0, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
@@ -120,6 +120,13 @@ message Project {
   string id = 1;                 // stable hash of the directory path
   string name = 2;               // directory name
   bool daemon_online = 3;
+  repeated Agent agents = 4;     // what a Launch can start here: the [[agent]] tables of the project's tether.toml, in file order. Empty for a file with none, or one that does not parse
+}
+
+// One [[agent]] table, for a list to pick from. Launch.name is `name`.
+message Agent {
+  string name = 1;
+  string command = 2;            // the table's command line, for showing only: nothing the phone sends changes it
 }
 
 message LinkState {
@@ -452,7 +459,9 @@ message Fork {
 
 // Start a run of an agent the project's tether.toml names. The command
 // line is the file's; `task` reaches the program as TETHER_TASK and is
-// spliced into nothing.
+// spliced into nothing. The answer is the new run's summary, whatever its
+// policy said of the call tether.launch: a run that was refused is
+// FINISHED at once, with a state_reason that starts "launch refused".
 message Launch {
   string project_id = 1;
   string name = 2;               // of the [[agent]] table

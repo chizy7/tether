@@ -287,6 +287,14 @@ class Run:
     ``TETHER_POLICY``, ``TETHER_DIR`` and ``TETHER_SOCKET``, which
     ``tether run -- <command>`` sets.
 
+    A program that was launched (``tether launch``, or a paired phone) has
+    its run already: the daemon made it before starting the program, and
+    names it in ``TETHER_ATTACH``. The first ``Run`` such a program creates
+    is that run, with the policy, provider and ``steerable`` of the
+    ``[[agent]]`` table it was launched from, whatever is passed here. Its
+    ``answer_token`` is empty: a launched program does not answer its own
+    asks. What it was asked to do is in ``TETHER_TASK``.
+
     The daemon gives a run two secrets when it is created, and this object
     holds both. One goes with every call it makes. The other is
     ``answer_token``: the only thing that can answer one of the run's asks.
@@ -319,25 +327,39 @@ class Run:
             return str(Path(path).resolve()) if path else ""
 
         run_dir = Path(dir or os.environ.get("TETHER_DIR") or DEFAULT_DIR).resolve()
+        # A launched program's run is in the daemon that launched it.
+        launched = os.environ.get("TETHER_ATTACH")
+        token = os.environ.get("TETHER_RUN_TOKEN")
+        attach = bool(launched and token and os.environ.get("TETHER_SOCKET"))
         socket_path = Path(
-            socket or os.environ.get("TETHER_SOCKET") or run_dir / "tetherd.sock"
+            (os.environ["TETHER_SOCKET"] if attach else socket)
+            or os.environ.get("TETHER_SOCKET")
+            or run_dir / "tetherd.sock"
         ).resolve()
-        self._channel = _connect(socket_path)
+        self._channel = _connect(socket_path, start=not attach)
         self._stub = pb_grpc.TetherStub(self._channel)
         self._over = False
         try:
-            created = self._stub.CreateRun(
-                pb.CreateRunRequest(
-                    agent=agent,
-                    policy_path=absolute(policy or os.environ.get("TETHER_POLICY")),
-                    workspace=absolute(workspace),
-                    provider=provider,
-                    script_path=absolute(script),
-                    dir=str(run_dir),
-                    betas=list(betas),
-                    steerable=steerable,
+            if attach:
+                created = self._stub.Attach(
+                    pb.RunRef(run_id=launched), metadata=((_RUN_TOKEN, token),)
                 )
-            )
+                # One run was launched, so one Run is it. Another made by
+                # this program, or by one it starts, is a run of its own.
+                del os.environ["TETHER_ATTACH"]
+            else:
+                created = self._stub.CreateRun(
+                    pb.CreateRunRequest(
+                        agent=agent,
+                        policy_path=absolute(policy or os.environ.get("TETHER_POLICY")),
+                        workspace=absolute(workspace),
+                        provider=provider,
+                        script_path=absolute(script),
+                        dir=str(run_dir),
+                        betas=list(betas),
+                        steerable=steerable,
+                    )
+                )
         except grpc.RpcError as error:
             self._channel.close()
             _raise(error)

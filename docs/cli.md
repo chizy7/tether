@@ -20,6 +20,8 @@ Commands:
   policy   Work with a policy file
   budget   Change the budget of a run that is going
   steer    Post a note to the agent of a run that is going
+  agents   List the agents a policy file can launch: its `[[agent]]` tables
+  launch   Start the program an `[[agent]]` table names, as a new run
   inspect  Print a trace in readable form. Takes the path of a `<run>.jsonl`
   resume   Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
   fork     Start a new run from the end of a step of another, to try the rest of it another way: under another policy, or just again
@@ -293,6 +295,58 @@ Arguments:
 Options:
       --dir <DIR>
           Where the run's daemon is: the `--dir` the run was started with
+          
+          [default: .tether]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `tether agents`
+
+```text
+List the agents a policy file can launch: its `[[agent]]` tables.
+
+Each line has the agent's name and the command line a launch of it runs, which is the file's and never anything a launch sends. Exits 0, or 1 if the file has no `[[agent]]` table.
+
+Usage: tether agents [OPTIONS]
+
+Options:
+      --config <CONFIG>
+          The policy file to read
+          
+          [default: tether.toml]
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `tether launch`
+
+```text
+Start the program an `[[agent]]` table names, as a new run.
+
+It does what `tether run --endpoint --policy <policy> -- <command> <args>` does, with the table's command line and nothing added to it. The task is given to the program in its environment, as `TETHER_TASK`, and is not recorded: the run's `run.created` has its SHA-256. The launch goes through the run's policy first, as the call `tether.launch` with the agent's name; a refusal is in the trace and starts nothing. This returns once the program is started. The daemon keeps the run, and what the program prints goes to `<run>.log` beside the trace. Exits 0 if it was launched, 1 if policy refused it and 2 if it could not be launched at all.
+
+Usage: tether launch [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          The `name` of the `[[agent]]` table
+
+Options:
+      --task <TASK>
+          What the program is to do. It finds this in `TETHER_TASK`
+          
+          [default: ""]
+
+      --config <CONFIG>
+          The policy file that has the table
+          
+          [default: tether.toml]
+
+      --dir <DIR>
+          Where traces go and where the daemon is
           
           [default: .tether]
 

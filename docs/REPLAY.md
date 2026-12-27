@@ -112,6 +112,7 @@ in the trace, recorded on the way in. There are six sources:
 | Tools | `tool.result` | Given back, matched on tool name and arguments. The tool does not run |
 | A human answering an ask | `policy.answer` | Given back, in order |
 | The operator changing a budget | The `tool.call` on the server `tether`, and its `budget.amend` | Made again at the same place by the run itself, and put to policy again |
+| The operator launching the run | `run.created.data.launched_from`, and the `tool.call` on the server `tether` named `launch` | The call is made again at the same place by the run itself and put to policy again. No program is started, and the task is in neither the recording nor the replay |
 | The operator posting a note | The `tool.call` on the server `tether` and its `steer.note`; what the agent was handed, as `steer.read` | The posting is made again at the same place by the run itself, with the recorded id, and put to policy again. The reading is the agent's, so whoever replays asks for the notes where a `steer.read` is recorded |
 | The clock | Timestamps and durations on the events | Restored (see decision 4) |
 

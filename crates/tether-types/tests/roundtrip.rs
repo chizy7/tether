@@ -301,3 +301,50 @@ fn a_fork_names_its_parent_inside_run_created() {
     assert_eq!(serde_json::to_value(&parent).expect("json"), data["parent"]);
     assert_eq!(serde_json::to_string(&event).expect("serialize"), line);
 }
+
+#[test]
+fn a_launched_run_says_what_it_was_launched_from_inside_run_created() {
+    // No new event type and nothing new in the envelope: `launched_from` is
+    // a field of `run.created`'s data, which a build that does not know it
+    // reads past. It has the task's hash and never the task.
+    let line = r#"{"v":0,"run":"run_3","seq":0,"ts":"1970-01-01T00:00:00Z","step":0,"agent":"main","hash":"blake3:00","type":"run.created","data":{"agent":"main","launched_from":{"agent":"fixer","by":"link:phone-1","device":"phone-1","signature":"3045","signature_alg":"ecdsa_p256_sha256","task_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}"#;
+    let event: Event = serde_json::from_str(line).expect("deserialize");
+    let EventType::RunCreated(data) = &event.body else {
+        panic!("not a run.created: {event:?}");
+    };
+
+    let from: LaunchedFrom =
+        serde_json::from_value(data["launched_from"].clone()).expect("launched_from");
+
+    assert_eq!(
+        from,
+        LaunchedFrom {
+            agent: "fixer".into(),
+            task_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            by: "link:phone-1".into(),
+            device: Some("phone-1".into()),
+            signature: Some("3045".into()),
+            signature_alg: Some("ecdsa_p256_sha256".into()),
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&from).expect("json"),
+        data["launched_from"]
+    );
+    assert_eq!(serde_json::to_string(&event).expect("serialize"), line);
+
+    // Launched at the terminal: no device, so nothing about one is written.
+    let operator = LaunchedFrom {
+        by: "operator".into(),
+        device: None,
+        signature: None,
+        signature_alg: None,
+        ..from
+    };
+    assert_eq!(
+        serde_json::to_string(&operator).expect("json"),
+        r#"{"agent":"fixer","task_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","by":"operator"}"#
+    );
+    // The call a launch is put to policy as.
+    assert_eq!((TETHER_SERVER, LAUNCH), ("tether", "launch"));
+}

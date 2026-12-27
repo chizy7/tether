@@ -17,6 +17,10 @@ pub const BUDGET_AMEND: &str = "budget.amend";
 /// it as `tether.steer`.
 pub const STEER: &str = "steer";
 
+/// The name of a launch on [`TETHER_SERVER`]. A rule sees it as
+/// `tether.launch`.
+pub const LAUNCH: &str = "launch";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolCall {
     /// Provider-assigned id, echoed back in the result.

@@ -3181,3 +3181,210 @@ fn events_of_run(path: &str) -> String {
         serde_json::from_str(first.lines().next().expect("a line")).expect("event");
     event["run"].as_str().expect("run").to_owned()
 }
+
+// ---------- launch specs ----------
+
+/// A program for an `[[agent]]` table: it asks the model once, then reports
+/// writing its task to `task.txt` through the tool hook, and writes it.
+#[cfg(unix)]
+const LAUNCHED_AGENT: &str = r#"
+import json, os, sys, urllib.request
+
+def post(url, body, headers):
+    request = urllib.request.Request(url, json.dumps(body).encode(), {"content-type": "application/json", **headers})
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+task = os.environ["TETHER_TASK"]
+with open("argv.json", "w") as out:
+    json.dump(sys.argv[1:], out)
+post(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages",
+     {"model": "claude-test", "max_tokens": 64, "messages": [{"role": "user", "content": "Go."}]},
+     {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
+hook = lambda path, body: post(os.environ["TETHER_ENDPOINT"] + path, body, {"x-tether-run": os.environ["TETHER_RUN_TOKEN"]})
+verdict = hook("/v1/tool_calls", {"id": "w1", "name": "write_file", "arguments": {"path": "task.txt", "content": task}})
+assert verdict == {"decision": "allow"}, verdict
+with open("task.txt", "w") as out:
+    out.write(task)
+hook("/v1/tool_results", {"id": "w1", "content": "written"})
+"#;
+
+#[cfg(unix)]
+#[test]
+fn agents_lists_the_tables_and_launch_starts_one_with_its_task_in_the_environment() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let at = |name: &str| dir.path().join(name);
+    fs::write(at("agent.py"), LAUNCHED_AGENT).expect("write agent");
+    fs::write(
+        at("script.json"),
+        r#"{"replies": [[{"type": "text", "text": "On it."}]]}"#,
+    )
+    .expect("write script");
+    fs::write(
+        at("tether.toml"),
+        r#"[[rule]]
+name = "no-sweeper"
+match = { tool = "tether.launch" }
+action = "deny"
+reason = "the sweeper stays off"
+
+[[rule]]
+name = "writes"
+match = { tool = "agent.write_file" }
+action = "allow"
+
+[[agent]]
+name = "scribe"
+command = "python3"
+args = ["agent.py", "--careful", "two words"]
+policy = "scribe.toml"
+provider = "fake"
+script = "script.json"
+reports_tools = true
+
+[[agent]]
+name = "sweeper"
+command = "sh"
+args = ["-c", "touch swept"]
+provider = "fake"
+script = "script.json"
+"#,
+    )
+    .expect("write config");
+    fs::write(
+        at("scribe.toml"),
+        "[[rule]]\nname = \"writes\"\nmatch = { tool = \"agent.write_file\" }\naction = \"allow\"\n",
+    )
+    .expect("write policy");
+    let config = at("tether.toml");
+    let config = config.to_str().expect("utf-8 path");
+    let runs = at("runs");
+    let runs = runs.to_str().expect("utf-8 path");
+
+    let listed = tether(&["agents", "--config", config]);
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let lines: Vec<&str> = listed.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "scribe   python3 agent.py --careful 'two words'  (provider fake, policy scribe.toml)",
+            "sweeper  sh -c 'touch swept'  (provider fake, model calls only)",
+        ]
+    );
+    fs::write(at("none.toml"), "[budget]\nmax_tool_calls = 3\n").expect("write");
+    let none = tether(&[
+        "agents",
+        "--config",
+        at("none.toml").to_str().expect("path"),
+    ]);
+    assert_eq!(none.status.code(), Some(1), "{none:?}");
+
+    // A task with everything a shell would act on. All one could do with
+    // it is make empty `marked-*` files, which is how this would know.
+    let task = "note `touch marked-tick`; $(touch marked-sub) && touch marked-and > marked-out";
+    let launch = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_tether"))
+            .args([
+                "launch", name, "--task", task, "--config", config, "--dir", runs,
+            ])
+            .env("TETHER_IDLE_SECS", "1")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_AUTH_TOKEN")
+            .output()
+            .expect("run tether")
+    };
+    let out = launch("scribe");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        said.contains(": scribe launched (seq 2, no rule). Recording to "),
+        "{said}"
+    );
+    let trace = said
+        .lines()
+        .next()
+        .and_then(|line| line.split("Recording to ").nth(1))
+        .expect("the trace's path")
+        .to_owned();
+
+    // `tether launch` returns once the program is started; the daemon sees
+    // the run to its end.
+    let done = |trace: &str| {
+        for _ in 0..400 {
+            let text = fs::read_to_string(trace).unwrap_or_default();
+            if text
+                .lines()
+                .last()
+                .is_some_and(|l| l.contains(r#""type":"run.finished""#))
+            {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let log = fs::read_to_string(trace.replace(".jsonl", ".log")).unwrap_or_default();
+        panic!("{trace} never finished; the program said: {log}");
+    };
+    done(&trace);
+    let events = events_of(&trace);
+    let created = &events[0]["data"];
+    assert_eq!(created["launched_from"]["agent"], "scribe");
+    assert_eq!(created["launched_from"]["by"], "operator");
+    assert!(!events[0].to_string().contains("marked-"), "{}", events[0]);
+    let write = events
+        .iter()
+        .find(|e| e["type"] == "tool.call" && e["data"]["name"] == "write_file")
+        .expect("the write");
+    assert_eq!(write["data"]["arguments"]["content"], task);
+    assert_eq!(
+        events.last().expect("events")["data"]["outcome"]["exit_code"],
+        0
+    );
+
+    // The program ran beside the file, with the file's arguments and the
+    // task untouched by any shell.
+    let argv = fs::read_to_string(at("argv.json")).expect("argv.json");
+    assert_eq!(argv, r#"["--careful", "two words"]"#);
+    assert_eq!(fs::read_to_string(at("task.txt")).expect("task.txt"), task);
+    let made: Vec<String> = fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("marked-"))
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+
+    let shown = tether(&["inspect", &trace]);
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    assert!(
+        shown.contains(", launched from agent scribe by operator, task sha256 "),
+        "{shown}"
+    );
+    assert!(shown.contains("tether.launch"), "{shown}");
+
+    // A launched run replays like any other, launch and all.
+    let replayed = trace.replace(".jsonl", ".replay.jsonl");
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["replay", &trace])
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .output()
+        .expect("run tether");
+    assert_faithful(&trace, &replayed, &out);
+
+    // The sweeper's own policy is the file, which refuses every launch.
+    let out = launch("sweeper");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        said.contains(
+            "the launch of sweeper was refused: the sweeper stays off (seq 2, rule no-sweeper)"
+        ),
+        "{said}"
+    );
+    assert!(!at("swept").exists());
+
+    let out = launch("nobody");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("It has: scribe, sweeper"), "{said}");
+}
