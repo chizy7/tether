@@ -331,7 +331,7 @@ def build():
             {
                 "project_id": "5f2c9d0a1b3e4f67",
                 "name": "fixer",
-                "task": "Fix the build; don't touch \"main\".\nThen stop.",
+                "task": 'Fix the build; don\'t touch "main".\nThen stop.',
                 "device_id": device,
                 "issued_at_unix": 1798243380,
                 "nonce": bytes(range(0xB0, 0xC0)).hex(),
