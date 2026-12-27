@@ -1,3 +1,8 @@
+<p class="tether-logo">
+  <img class="on-light" src="media/logo-light.svg#gh-light-mode-only" alt="">
+  <img class="on-dark" src="media/logo-dark.svg#gh-dark-mode-only" alt="">
+</p>
+
 # Tether
 
 **Run agents you don't trust on infrastructure you do.**

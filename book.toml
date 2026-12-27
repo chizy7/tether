@@ -13,5 +13,7 @@ create-missing = false
 git-repository-url = "https://github.com/chizy7/tether"
 edit-url-template = "https://github.com/chizy7/tether/edit/master/{path}"
 site-url = "/tether/"
+theme = "docs/theme"
+additional-css = ["docs/theme/tether.css"]
 default-theme = "light"
 preferred-dark-theme = "navy"

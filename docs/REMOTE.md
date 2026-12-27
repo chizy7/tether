@@ -717,7 +717,7 @@ form; actions fail closed; the record stays complete.
 | `Reversible` | Treated as `REVERSIBLE_UNKNOWN`: the strongest confirmation the app has | Conservative by construction |
 | `ToolCallView.decision` (a string) | Shown as its text | |
 | `Error.Code` | The generic error, with `message` shown verbatim | The message is written for a person |
-| `SealedPush.kind` (notification extension) | A generic notification: "activity on <agent>" if `agent` is readable, else "activity on a run"; never silently dropped | A push that is dropped is an ask nobody saw |
+| `SealedPush.kind` (notification extension) | A generic notification: "activity on \<agent>" if `agent` is readable, else "activity on a run"; never silently dropped | A push that is dropped is an ask nobody saw |
 | `PushKind` at the relay | Delivered at the default interruption level | The relay only routes |
 | `Request.kind` at the link | `UNSUPPORTED` | The link is older than the phone; the phone shows "update tether-link" |
 | `Push.kind` at the phone | Ignored and logged once | |
