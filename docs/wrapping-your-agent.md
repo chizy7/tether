@@ -136,7 +136,10 @@ written to the trace. Each note has `text`, `by` (`operator`, or
 the call `tether.steer`, so a policy can refuse notes; see
 [the `tether` server](policy-reference.md#the-tether-server). What the
 trace records is in
-[TRACE_FORMAT.md](TRACE_FORMAT.md#steering-notes).
+[TRACE_FORMAT.md](TRACE_FORMAT.md#steering-notes). Notes are one of the
+things a person can do to a run while it works;
+[Steering a run](steering.md) has the others: raising a budget, forking a
+run from a step, and launching a program by name.
 
 `steerable` is a promise that the loop reads. A run created without it
 refuses notes, so nobody writes to an agent that is not listening. That is

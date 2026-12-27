@@ -10,6 +10,8 @@ prompt or policy would have changed.
 - New here: [Getting started](getting-started.md), five minutes to a trace.
 - Have an agent: [Wrapping your agent](wrapping-your-agent.md), one
   environment variable or two call sites.
+- A run is going the wrong way: [Steering a run](steering.md), a note, a
+  raised budget, a fork from any step.
 - Writing rules: [Policy reference](policy-reference.md).
 - Every command: [Command reference](cli.md).
 

@@ -1,0 +1,17 @@
+# The policy a fork of the run is tried under: the same rules, and half of
+# the dollar the run's budget was raised to.
+
+[budget]
+max_usd = 0.50
+max_tool_calls = 20
+ask_timeout_secs = 5
+
+[[rule]]
+name = "files"
+match = { tool = ["sandbox.write_file", "sandbox.read_file", "sandbox.list_dir"] }
+action = "allow"
+
+[[rule]]
+name = "read-only-commands"
+match = { tool = "sandbox.exec", argv0 = ["cat", "ls", "head", "wc"] }
+action = "allow"

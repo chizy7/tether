@@ -3,7 +3,9 @@
 A run that stops to ask a person does not have to wait for that person to
 be at the laptop. `tether-link` is a small program that runs beside the
 daemon and lets a paired phone watch runs, answer the asks a policy raised,
-halt a run, and resume a halted one.
+halt a run, and resume a halted one. From 0.8 it also serves the requests
+that [steer a run](steering.md): a note, a budget amend, a fork and a
+launch.
 
 > **Where this stands.** `tether-link` and both protocols are in this
 > repository and tested end to end against a small relay and a stand-in
@@ -115,6 +117,14 @@ resume carries your answer to that ask.
 If the phone is not connected when an ask is raised or a run halts, it
 gets a notification instead.
 
+**Steer.** From 0.8 the link also takes four signed requests: a note for
+the run's agent, a change to one budget limit, a fork of a run from the end
+of a step, and a launch of a program the project's `tether.toml` names.
+Each goes through the run's policy and is recorded with the device that
+signed it. [Steering a run](steering.md) says what each does and what a
+phone is not given; the link's side is tested against a stand-in phone, and
+the app's screens for it are not built yet.
+
 ## What the trace records
 
 An answer from a phone is signed on the phone, with a key that was made
@@ -133,10 +143,15 @@ device, can be checked later from the trace and the device's public key in
 
 ## What a phone cannot do
 
-- It cannot change a policy. There is no message for it.
-- It cannot run a command. Nothing a phone sends becomes a command line: an
-  answer is a yes or a no about a call the policy already asked about, and
-  a halt and a resume name a run.
+- It cannot change a policy. There is no message for it. It can change one
+  budget limit of a run that is going, if the policy does not refuse
+  `tether.budget.amend`, and the trace records that it did.
+- It cannot run a command it chose. Nothing a phone sends becomes a command
+  line: an answer is a yes or a no about a call the policy already asked
+  about, a halt and a resume name a run, and a launch names a table of the
+  project's `tether.toml`, whose command line is the file's. The task a
+  launch carries reaches the program in its environment and is put into no
+  argument.
 - It cannot answer for a call the policy did not ask about, or allow what a
   rule denied.
 - An answer cannot be used twice. Each ask is sent with a one-time value
