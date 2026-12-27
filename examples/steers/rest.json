@@ -1,0 +1,11 @@
+{
+  "task": "Write the release notes: collect the changes, draft them, check them.",
+  "usd_per_call": 0.10,
+  "replies": [
+    [{"type": "tool_use", "id": "call_4", "name": "write_file",
+      "arguments": {"path": "notes.md", "content": "# 0.8\n\n- fork a run from any step\n- steer it with a note\n- amend its budget\n- launch it by name\n"}}],
+    [{"type": "tool_use", "id": "call_5", "name": "exec",
+      "arguments": {"argv": ["cat", "notes.md"]}}],
+    [{"type": "text", "text": "Release notes are in notes.md, four lines, checked."}]
+  ]
+}

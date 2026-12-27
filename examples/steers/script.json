@@ -1,0 +1,16 @@
+{
+  "usd_per_call": 0.10,
+  "replies": [
+    [{"type": "tool_use", "id": "call_1", "name": "write_file",
+      "arguments": {"path": "changes.txt", "content": "fork\nsteer\nbudget amend\nlaunch specs\n"}}],
+    [{"type": "tool_use", "id": "call_2", "name": "write_file",
+      "arguments": {"path": "notes.md", "content": "# 0.8\n\n- fork\n- steer\n- budget amend\n- launch specs\n"}}],
+    [{"type": "tool_use", "id": "call_3", "name": "exec",
+      "arguments": {"argv": ["wc", "-l", "notes.md"]}}],
+    [{"type": "tool_use", "id": "call_4", "name": "write_file",
+      "arguments": {"path": "notes.md", "content": "# 0.8\n\n- fork a run from any step\n- steer it with a note\n- amend its budget\n- launch it by name\n"}}],
+    [{"type": "tool_use", "id": "call_5", "name": "exec",
+      "arguments": {"argv": ["cat", "notes.md"]}}],
+    [{"type": "text", "text": "Release notes are in notes.md, four lines, checked."}]
+  ]
+}

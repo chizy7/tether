@@ -1,0 +1,18 @@
+# Policy for the steers example. The scripted model costs ten cents a
+# reply and the run needs six, so this budget stops it at the fourth unless
+# somebody raises it while it works.
+
+[budget]
+max_usd = 0.35
+max_tool_calls = 20
+ask_timeout_secs = 5
+
+[[rule]]
+name = "files"
+match = { tool = ["sandbox.write_file", "sandbox.read_file", "sandbox.list_dir"] }
+action = "allow"
+
+[[rule]]
+name = "read-only-commands"
+match = { tool = "sandbox.exec", argv0 = ["cat", "ls", "head", "wc"] }
+action = "allow"

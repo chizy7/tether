@@ -294,6 +294,14 @@ server. The replay then answers from the recording and starts no server.
 
 ![tether tools lists the sandbox tools and an MCP filesystem server's; a real model's write through the server is denied by a rule; the replay does not diverge](docs/media/mcp.gif)
 
+The [steers example](examples/steers): a note posted to a running agent,
+which reads it at its next step; its budget raised before the step that
+would have halted it; then the same run forked from step 3 under half the
+budget, and `tether diff` of the two. Typed at a terminal, with a scripted
+model. [Steering a run](docs/steering.md) has the rest.
+
+![Above, a scripted agent works through six steps. Below, tether steer posts a note the agent reads, tether budget amend raises max_usd before the run would have halted, tether inspect shows both in the trace, and tether fork starts the run again from step 3 under half the budget](docs/media/steers.gif)
+
 The [refuses example](examples/refuses): an agent tries `rm -rf .`, the
 `no-rm` rule denies it, and `tether inspect` shows the call, the decision and
 the failed result the agent got back.
