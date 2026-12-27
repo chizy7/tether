@@ -1,0 +1,21 @@
+/* The symbol on the landing page, in the variant that suits the theme the
+   reader picked. mdBook puts the theme's name on the root element. */
+.tether-logo {
+    text-align: center;
+    margin: 1.5em 0;
+}
+.tether-logo img {
+    width: 96px;
+    height: auto;
+}
+.tether-logo .on-dark,
+.coal .tether-logo .on-light,
+.navy .tether-logo .on-light,
+.ayu .tether-logo .on-light {
+    display: none;
+}
+.coal .tether-logo .on-dark,
+.navy .tether-logo .on-dark,
+.ayu .tether-logo .on-dark {
+    display: inline;
+}
