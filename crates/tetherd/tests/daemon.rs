@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use tetherd::proto::amend_budget_result::Outcome;
 use tetherd::proto::tether_client::TetherClient;
 use tetherd::proto::{
-    AmendBudgetRequest, AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ListRunsRequest,
-    ModelRequest, ResumeRequest, Run, RunRef, RunState, RunSummary, SteerRequest, ToolCall,
-    ToolCallRequest, ToolResult,
+    AmendBudgetRequest, AskAnswer, CreateRunRequest, EventsRequest, FinishRequest, ForkRequest,
+    ListRunsRequest, ModelRequest, ResumeRequest, Run, RunRef, RunState, RunSummary, SteerRequest,
+    ToolCall, ToolCallRequest, ToolResult,
 };
 
 use tokio::task::JoinHandle;
@@ -2154,5 +2154,213 @@ async fn a_halted_run_and_one_the_daemon_carries_on_take_no_notes() {
     assert!(events
         .iter()
         .all(|event| event["type"] != "steer.note" && event["data"]["server"] != "tether"));
+    served.daemon.abort();
+}
+
+// ---------- forks ----------
+
+/// What the agent is told, and then what the fork is: the last reply is
+/// one the run itself never asks for.
+const FORK_SCRIPT: &str = r#"{
+  "replies": [
+    [{"type": "tool_use", "id": "call_1", "name": "write_file",
+      "arguments": {"path": "notes.txt", "content": "from the sdk\n"}}],
+    [{"type": "tool_use", "id": "call_2", "name": "exec",
+      "arguments": {"argv": ["rm", "notes.txt"]}}],
+    [{"type": "text", "text": "Done."}],
+    [{"type": "text", "text": "Went another way."}]
+  ]
+}"#;
+
+#[tokio::test]
+async fn fork_is_the_operators_and_the_daemon_carries_the_fork_on_to_its_end() {
+    let (served, mut client) = serve(Duration::from_secs(30)).await;
+    std::fs::write(served.path("script.json"), FORK_SCRIPT).expect("write script");
+    std::fs::write(
+        served.path("tether.toml"),
+        "[[rule]]\nname = \"anything\"\naction = \"allow\"\n",
+    )
+    .expect("write policy");
+    let operator = std::fs::read_to_string(operator_file(&served).await).expect("the token");
+
+    // The parent, driven by its agent to the end: three steps.
+    let run = client
+        .create_run(create(&served))
+        .await
+        .expect("create")
+        .into_inner();
+    served.keys.hold(&run);
+    let mut history = vec![user("Tidy up.")];
+    for id in ["call_1", "call_2"] {
+        let reply = client
+            .complete(ask(&run, json!(history)))
+            .await
+            .expect("complete")
+            .into_inner();
+        history.push(serde_json::from_str(&reply.message_json).expect("message"));
+        client
+            .call_tool(call(&run, &reply.tool_calls[0]))
+            .await
+            .expect("call");
+        history.push(json!({"role": "tool", "content": [
+            {"type": "tool_result", "id": id, "content": {"ok": true}}
+        ]}));
+    }
+    client
+        .complete(ask(&run, json!(history)))
+        .await
+        .expect("complete");
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: json!("Done.").to_string(),
+    };
+    client.finish(finish).await.expect("finish");
+    let before = std::fs::read(&run.trace_path).expect("read parent");
+
+    let fork = |step: u64| ForkRequest {
+        run_id: run.run_id.clone(),
+        step,
+        note: "try it without the delete".into(),
+        device: "test-device".into(),
+        signature: vec![0xab, 0xcd],
+        signature_alg: "ed25519".into(),
+        ..ForkRequest::default()
+    };
+    // Forking is the operator's: a run's own tokens do not do it, and
+    // neither does nobody.
+    let refused = client.fork(fork(1)).await.expect_err("a run's token");
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    let mut bare = tetherd::connect(&served.socket).await.expect("connect");
+    let nobody = bare.fork(fork(1)).await.expect_err("no credential");
+    assert_eq!(nobody.code(), Code::Unauthenticated);
+    // A step the run does not have, and a run there is not.
+    let no_step = bare
+        .fork(tetherd::as_operator(fork(9), &operator))
+        .await
+        .expect_err("no step 9");
+    assert_eq!(no_step.code(), Code::FailedPrecondition);
+    assert!(no_step.message().contains("no step 9"), "{no_step}");
+    let elsewhere = ForkRequest {
+        run_id: "../elsewhere".into(),
+        step: 1,
+        ..ForkRequest::default()
+    };
+    let missing = bare
+        .fork(tetherd::as_operator(elsewhere, &operator))
+        .await
+        .expect_err("no run");
+    assert_eq!(missing.code(), Code::NotFound);
+    assert_eq!(
+        types(&run.trace_path).len(),
+        before.iter().filter(|b| **b == b'\n').count()
+    );
+
+    // After step 1: the fork keeps the write and is asked what comes next.
+    let child = bare
+        .fork(tetherd::as_operator(fork(1), &operator))
+        .await
+        .expect("fork")
+        .into_inner();
+    assert_ne!(child.run_id, run.run_id);
+    assert_eq!(child.parent_run_id, run.run_id);
+    assert_eq!(child.parent_step, 1);
+    assert!(child.live);
+    assert_eq!(
+        Path::new(&child.trace_path).parent(),
+        Path::new(&run.trace_path).parent(),
+        "beside its parent"
+    );
+
+    // The daemon carries it on with its plain loop, to the end.
+    let listed_child = |runs: Vec<RunSummary>| {
+        runs.into_iter()
+            .find(|summary| summary.run_id == child.run_id)
+            .expect("the fork is listed")
+    };
+    let mut summary = child.clone();
+    for _ in 0..200 {
+        let list = bare
+            .list_runs(tetherd::as_operator(ListRunsRequest {}, &operator))
+            .await
+            .expect("list")
+            .into_inner();
+        summary = listed_child(list.runs);
+        if !summary.live {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(summary.state(), RunState::Finished);
+    assert_eq!(
+        (summary.parent_run_id.as_str(), summary.parent_step),
+        (run.run_id.as_str(), 1)
+    );
+    // And the parent is listed as no fork, and is as it was.
+    let parent = listed(&mut client, &run).await;
+    assert_eq!((parent.parent_run_id.as_str(), parent.parent_step), ("", 0));
+    assert_eq!(std::fs::read(&run.trace_path).expect("read parent"), before);
+
+    let events = events_in(&child.trace_path);
+    assert_eq!(events[0]["type"], "run.created");
+    assert_eq!(events[0]["data"]["parent"]["run_id"], run.run_id);
+    assert_eq!(events[0]["data"]["parent"]["step"], 1);
+    assert_eq!(events[1]["data"]["reason"], "forked");
+    // Why it was made, and by which device, is on the note.
+    let note = events
+        .iter()
+        .find(|event| event["type"] == "steer.note")
+        .expect("the note");
+    assert_eq!(note["data"]["text"], "try it without the delete");
+    assert_eq!(note["data"]["by"], "link:test-device");
+    assert_eq!(note["data"]["device"], "test-device");
+    assert_eq!(note["data"]["signature"], "abcd");
+    assert_eq!(note["data"]["signature_alg"], "ed25519");
+    // The model was asked once, live, and its answer is the fork's outcome.
+    let asked: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "model.request")
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["step"], 2);
+    assert_eq!(
+        events.last().expect("last")["data"]["outcome"],
+        "Went another way."
+    );
+    assert!(tether_trace::verify(&child.trace_path).is_ok());
+
+    // Nobody reads a fork's notes: it cannot be steered.
+    let steered = bare
+        .steer(tetherd::as_operator(
+            SteerRequest {
+                run_id: child.run_id.clone(),
+                text: "nobody would read this".into(),
+                ..SteerRequest::default()
+            },
+            &operator,
+        ))
+        .await
+        .expect_err("no agent");
+    assert_eq!(steered.code(), Code::FailedPrecondition);
+
+    // A run whose agent runs its own tools is not forked.
+    let model_only = client
+        .create_run(CreateRunRequest {
+            model_only: true,
+            ..create(&served)
+        })
+        .await
+        .expect("create")
+        .into_inner();
+    let own_tools = ForkRequest {
+        run_id: model_only.run_id.clone(),
+        step: 1,
+        ..ForkRequest::default()
+    };
+    let refused = bare
+        .fork(tetherd::as_operator(own_tools, &operator))
+        .await
+        .expect_err("model-only");
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(refused.message().contains("model-only"), "{refused}");
     served.daemon.abort();
 }

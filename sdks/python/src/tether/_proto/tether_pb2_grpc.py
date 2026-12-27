@@ -97,6 +97,11 @@ class TetherStub:
                 request_serializer=tether__pb2.RunRef.SerializeToString,
                 response_deserializer=tether__pb2.SteerNotes.FromString,
                 _registered_method=True)
+        self.Fork = channel.unary_unary(
+                '/tether.v1.Tether/Fork',
+                request_serializer=tether__pb2.ForkRequest.SerializeToString,
+                response_deserializer=tether__pb2.RunSummary.FromString,
+                _registered_method=True)
 
 
 class TetherServicer:
@@ -210,6 +215,22 @@ class TetherServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Fork(self, request, context):
+        """Start a new run from the end of a step of another, as `tether fork`
+        does: under a new run id, in a trace of its own beside the parent's,
+        keeping the parent's events up to there by reference, in a fresh
+        workspace. The parent is only read. Returns once the fork is running,
+        with its summary. No agent drives a fork, so the daemon carries it on
+        itself as a plain tool loop, with the provider key it holds, to its end
+        or its halt. Takes the operator credential and nothing else. A run
+        whose agent ran its own tools cannot be forked, and neither can a step
+        that is still under way: both are FAILED_PRECONDITION, as is a daemon
+        with no key for the run's provider.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_TetherServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -272,6 +293,11 @@ def add_TetherServicer_to_server(servicer, server):
                     servicer.TakeSteers,
                     request_deserializer=tether__pb2.RunRef.FromString,
                     response_serializer=tether__pb2.SteerNotes.SerializeToString,
+            ),
+            'Fork': grpc.unary_unary_rpc_method_handler(
+                    servicer.Fork,
+                    request_deserializer=tether__pb2.ForkRequest.FromString,
+                    response_serializer=tether__pb2.RunSummary.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -601,6 +627,33 @@ class Tether:
             '/tether.v1.Tether/TakeSteers',
             tether__pb2.RunRef.SerializeToString,
             tether__pb2.SteerNotes.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Fork(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/Fork',
+            tether__pb2.ForkRequest.SerializeToString,
+            tether__pb2.RunSummary.FromString,
             options,
             channel_credentials,
             insecure,

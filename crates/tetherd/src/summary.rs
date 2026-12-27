@@ -105,6 +105,8 @@ pub(crate) fn of_trace(path: &Path) -> Option<proto::RunSummary> {
         steps,
         budget: spent,
         live: false,
+        parent_run_id: text(&made["parent"]["run_id"]),
+        parent_step: made["parent"]["step"].as_u64().unwrap_or(0),
     })
 }
 

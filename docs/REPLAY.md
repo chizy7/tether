@@ -335,6 +335,84 @@ its next request before a slow tool is done, leaves a `tool.result` that
 comes after later events. It still belongs to the step of its call, and
 replay puts it back in the same place.
 
+## Fork
+
+Replay asks what the same run does under a change. A fork asks what the run
+would have done from one point on, and lets it really do it.
+
+```
+$ tether fork .tether/run_1798264496655.jsonl --at 1 --policy allow-rm.toml \
+    --note "what if the rm had been allowed"
+forked run_1798264496655 after step 1 as run_1798264513284
+trace: .tether/run_1798264513284.jsonl
+workspace: .tether/run_1798264513284.workspace
+note steer-1798264513293-1 recorded
+finished: Cleared out.
+```
+
+`--at 1` keeps the parent's first step and goes live at the second. The fork
+is a new run with a trace of its own beside the parent's, and the parent is
+only read. It is `--live-after-divergence` with the divergence put where you
+choose: the steps it keeps are not run again against the model, the
+workspace is rebuilt in a fresh directory by running again the tool calls
+those steps made, and a call to an `external` tool gets its recorded result
+back. From there the real model answers and real tools run.
+
+**It keeps the parent by reference.** The fork's trace holds only what the
+fork did. Its first event names the parent, the last event it keeps and the
+parent's hash there, so the trace is still the only state (decision 1): the
+run is the parent up to that event and then the fork, and `tether verify`
+on the fork checks both. Change one byte of the kept part of the parent and
+the fork no longer verifies. `tether pack` puts the kept part in the tar, so
+a fork that leaves its directory still stands alone.
+
+```
+$ tether verify .tether/run_1798264513284.jsonl
+ok: 32 events and 11 kept of the runs it was forked from, 10 blobs (1389 bytes), head blake3:46c4a1d7...
+```
+
+**It goes on from the parent's budget.** The fork starts with what the
+parent had used by the end of the step: tokens, dollars, tool calls and
+seconds. With no `--policy` it is held to the parent's policy as it stood
+there, amends included. With one, the limits are that file's, and a limit
+below what was already used halts the fork before its first call. That is a
+cheap way to ask what a tighter budget would have stopped.
+
+**Diff reads the pair as two whole runs.** The kept steps are the same
+events, so they compare as equal and the first difference is the fork's.
+
+```
+$ tether diff --decisions .tether/run_1798264496655.jsonl .tether/run_1798264513284.jsonl
+a: run_1798264496655 (35 events)
+b: run_1798264513284 (32 events, forked from run_1798264496655 after step 1)
+the two runs were held to different policies
+
+1 decision differs, 6 the same, 1 in one run only
+
+step 2  exec {"argv":["rm","-rf","."]}
+  a (seq 16): deny, rule no-rm: deleting files is off limits in this run
+  b (seq 13): allow, rule anything
+```
+
+What a fork is not:
+
+- **It is not the agent.** The live half is the plain loop that carries a
+  resumed run on: the model, the recorded tool list, and nothing of the
+  agent's own program. An agent that does more between calls than pass
+  results back will not be seen doing it. For the same reason a run whose
+  agent ran its own tools cannot be forked at all, and a `--note` is
+  recorded as the reason for the fork but is read to no model.
+- **It is not exact.** Everything after the fork point is live. Fork the
+  same run twice at the same step and the two forks can differ.
+- **It forks at the end of a step, not inside one.** To change what happens
+  in step 3, fork at 2. A step the run is still in cannot be forked at.
+- **A fork cannot be replayed yet.** `tether replay` refuses a fork's trace.
+  `inspect`, `verify`, `diff`, `pack`, `resume` and a fork of the fork all
+  work. The viewer shows a fork's own events, not the ones it keeps.
+
+The `parent` field and the events a fork opens with are in
+[TRACE_FORMAT.md](TRACE_FORMAT.md) under "Forks".
+
 ## What it does not do
 
 - **It replays the run, not the world.** A tool result is given back as it

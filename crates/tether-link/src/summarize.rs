@@ -238,6 +238,21 @@ impl<'a> Step<'a> {
         })
     }
 
+    /// The tick a fork begins with, if the run begins in this step and is
+    /// a fork: the one that answers its `run.created`.
+    fn opening_tick(&self) -> Option<&'a BudgetSnapshot> {
+        let created = self
+            .events
+            .iter()
+            .find(|event| matches!(event.body, EventType::RunCreated(_)))?;
+        self.events.iter().find_map(|event| match &event.body {
+            EventType::BudgetTick { budget, .. } if event.parent == Some(created.seq) => {
+                Some(budget)
+            }
+            _ => None,
+        })
+    }
+
     fn last_tick(&self) -> Option<&'a BudgetSnapshot> {
         self.events
             .iter()
@@ -265,8 +280,9 @@ impl<'a> Step<'a> {
     }
 }
 
-/// The run's steps in order, as it finally went.
-fn steps(events: &[Event]) -> Vec<Step<'_>> {
+/// The run's events by step, in order, as it finally went. Not every one
+/// is a turn: see [`Step::is_a_turn`].
+fn by_step(events: &[Event]) -> Vec<Step<'_>> {
     let mut by_number: BTreeMap<u64, Vec<&Event>> = BTreeMap::new();
     for event in tether_trace::effective(events) {
         by_number.entry(event.step).or_default().push(event);
@@ -274,6 +290,13 @@ fn steps(events: &[Event]) -> Vec<Step<'_>> {
     by_number
         .into_iter()
         .map(|(number, events)| Step { number, events })
+        .collect()
+}
+
+/// The run's steps in order, as it finally went.
+fn steps(events: &[Event]) -> Vec<Step<'_>> {
+    by_step(events)
+        .into_iter()
         .filter(Step::is_a_turn)
         .collect()
 }
@@ -482,7 +505,16 @@ fn derive_all(
     let mut before = BudgetSnapshot::default();
     let mut costs: Vec<i64> = Vec::new();
     let mut out = Vec::new();
-    for step in steps(events) {
+    for step in by_step(events) {
+        // A fork opens with a tick: what its parent had spent by the step
+        // it keeps up to. That is where its own steps count from, so none
+        // of them is charged with the parent's.
+        if let Some(tick) = step.opening_tick() {
+            before = *tick;
+        }
+        if !step.is_a_turn() {
+            continue;
+        }
         let derived = derive(&step, &before, &costs, blobs, diverged);
         if let Some(tick) = step.last_tick() {
             before = *tick;

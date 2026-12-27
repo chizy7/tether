@@ -19,8 +19,19 @@ Compatibility at the end for what the freeze promises.
 
 A plain ustar/GNU tar, uncompressed, regular files only, trace first and
 blobs in hash order, with zeroed times and owners so that packing is
-deterministic. A pack holds exactly one trace. `inspect`, `verify`, `diff`
-and `replay` accept either form; `resume` needs the unpacked form.
+deterministic. A pack holds exactly one run. `inspect`, `verify`, `diff`
+and `replay` accept either form; `resume` and `fork` need the unpacked form.
+
+The pack of a [fork](#forks) holds what the fork refers to as well, so that
+it stands alone. After the fork's own entries come, for each run it was
+forked from, the nearest first:
+
+```
+<parent>.jsonl                          its lines up to the seq referred to
+<parent>.blobs/blake3/<ab>/<full hex>   only the blobs those lines refer to
+```
+
+The first `.jsonl` in a pack is the trace that was packed.
 
 ## Envelope
 
@@ -76,7 +87,7 @@ history is never copied.
 
 | `type` | `data` |
 | --- | --- |
-| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
+| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `parent` (from 0.8: `{run_id, step, seq, hash}` on a [fork](#forks), naming the run it was forked from, the last step and event of that run it keeps, and that run's chain hash at that event; absent on every other run), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
 | `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
@@ -366,6 +377,88 @@ any policy: a note that was allowed stays posted. The resumed run holds
 every `steer.note` no `steer.read` names. Tether's own loop, which carries
 a resumed run on, asks for none, so they stay unread unless something
 drives the run through `tether-core` and takes them.
+
+## Forks
+
+A fork is a run that starts where another run was at the end of a step. It
+has a run id and a trace of its own, numbered from `seq` 0 with its own hash
+chain, and that trace holds only what the fork did. What came before is the
+parent's, and the fork has it by reference, not by copy: its `run.created`
+has a `parent` field.
+
+```json
+"parent": {
+  "run_id": "run_1798264496655",
+  "step": 1,
+  "seq": 10,
+  "hash": "blake3:f3dd4048ea53d4ab4d852cd782926214dd3952b2b514c73f982b87f0249c4d5c"
+}
+```
+
+- `run_id`: the run it was forked from. That run's trace is looked for
+  beside the fork's, as `<run_id>.jsonl`, so a trace that is forked is named
+  for its run and its run id is a plain file name.
+- `step`: the last step of the parent the fork keeps. The fork's first step
+  of its own is `step + 1`.
+- `seq`: the last event of the parent the fork keeps, which is the last
+  event of that step as the run finally went, a `run.created`, `run.state`
+  or `run.finished` aside. Everything in the parent after it is no part of
+  the fork.
+- `hash`: the `hash` of the parent's event at `seq`.
+
+The field is additive and inside `data`; a fork adds no event type. A reader
+from before 0.8 ignores it, and reads a fork as a run that begins at a step
+other than 0 with no history.
+
+**The whole run** is the parent's lines 0 to `seq`, read as any trace is
+(abandoned stretches of a [resumed](#resumed-runs) parent included),
+followed by the fork's own. Where a
+reader needs one sequence, as replay, resume and diff do, it numbers the
+joined events densely from 0 and shifts each `parent` and `subject` of the
+fork's events by the number kept. Blobs are looked for in the fork's store
+and then in each ancestor's. A parent may itself be a fork, and the
+references are followed until a run that is none. A fork made at a step the
+parent only keeps names the run that holds the event, not the parent.
+
+**Verifying.** Because `hash` is inside the fork's first event, the fork's
+own chain covers it. `tether verify` on a fork verifies the fork's chain,
+then opens the parent, verifies its chain up to `seq`, and checks that the
+hash there is the one the fork names, and so on up. It fails if a parent is
+missing, is shorter than `seq`, or has another hash there. Bytes of the
+parent after `seq` are not the fork's and are not checked.
+
+**How a fork opens.** Its first four events all have the `step` of the
+parent's it keeps:
+
+| seq | type | |
+| --- | --- | --- |
+| 0 | `run.created` | as for any run, with `parent`; `policy` is the policy the fork is held to, whole, whether it was given or is the parent's |
+| 1 | `run.state` | `running`, with the reason `forked` |
+| 2 | `budget.tick` | what the parent had used by `seq`, against the fork's limits; its envelope `parent` is 0, the `run.created`, and it has no `price` |
+| 3 | `checkpoint` | of that step, so a resume of the fork never goes back past its start |
+
+The tick is where the fork's counters start: tokens, dollars, tool calls and
+wall seconds go on from the parent's, so a fork is one run's worth of budget
+and not a fresh one. Something that works out what each step cost takes the
+difference from that tick, not from zero. Under a limit below what the
+parent had used the fork halts before its first call, with a `run.state` of
+`halted` straight after the checkpoint.
+
+A fork made with no policy of its own is held to the parent's as it was in
+force at `seq`: the policy of the last resume marker that has one, or
+`run.created`'s, with every [budget amend](#budget-amends) made under it up
+to `seq`. Those limits are in the opening tick; the amends themselves stay
+in the parent. A fork given a policy takes all four limits from it, and no
+amend of the parent's applies.
+
+A reason given for the fork is recorded after the checkpoint as a
+[steering note](#steering-notes), by the same four events as any note,
+still in the kept step. Nothing takes it: a fork is carried on by Tether's
+own loop, as a resumed run is, so its `run.created` has no `steerable`.
+
+A fork that halts is resumed like any run, appending to its own trace. A run
+with `model_only`, or one whose agent ran tools of its own, cannot be
+forked, since nothing could carry it on.
 
 ## Size limits
 

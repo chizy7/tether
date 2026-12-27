@@ -22,8 +22,9 @@ Commands:
   steer    Post a note to the agent of a run that is going
   inspect  Print a trace in readable form. Takes the path of a `<run>.jsonl`
   resume   Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
+  fork     Start a new run from the end of a step of another, to try the rest of it another way: under another policy, or just again
   verify   Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
-  pack     Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`
+  pack     Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`. The tar of a fork also holds the events it keeps of its parent, so it stands alone
   unpack   Unpack a packed trace and verify what comes out
   help     Print this message or the help of the given subcommand(s)
 
@@ -330,24 +331,63 @@ Options:
   -h, --help                    Print help
 ```
 
+## `tether fork`
+
+```text
+Start a new run from the end of a step of another, to try the rest of it another way: under another policy, or just again.
+
+The fork gets a new run id and a trace of its own beside the parent's, which is left as it is. It keeps the parent's steps 1 to `--at` by reference and holds no copy of them: its `run.created` names the parent, the last event it keeps and the parent's hash there, and `tether verify` on the fork checks the parent against that. `tether pack` puts what it refers to in the tar. From the next step on it runs live, as `tether resume` does: the real model, real tools in a fresh workspace `<fork>.workspace` rebuilt by running again the calls the parent made before, and a plain tool loop in place of the agent's program, which is not run again. Calls the parent made to an external server are not made again.
+
+The fork starts with what the parent had used of its budgets by the end of the step, so a `--policy` with a limit below that halts it before its first call. `tether diff <run> <fork>` shows where the two part. A run whose agent ran its own tools cannot be forked. Exits 0 if the fork finished, 1 if it halted and 2 if it could not be made.
+
+Usage: tether fork [OPTIONS] --at <AT> <RUN>
+
+Arguments:
+  <RUN>
+          Path of the `<run>.jsonl` to fork
+
+Options:
+      --at <AT>
+          The last step the fork keeps. It goes live at the step after
+
+      --policy <POLICY>
+          Hold the fork to this policy in place of its parent's. The MCP servers it names must be the ones the parent had. All four budget limits are then this policy's; without `--policy` the parent's limits hold, with any `tether budget amend` made up to the step
+
+      --note <NOTE>
+          Why the fork was made, recorded on it as a `steer.note`. It goes through the fork's policy as any note does. Nothing reads it to the model: a fork is carried on by a plain loop, and a note is put in no model request
+
+      --script <SCRIPT>
+          A script to stand in for the live model, as in `tether run`. Its replies are the ones still to come
+
+      --trust-recorded-servers
+          Start the MCP servers the parent's recorded policy names. Needed to fork a run that used any, and only right for a trace you made: a stdio server is a command to run
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ## `tether verify`
 
 ```text
-Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
+Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`.
+
+For a fork, the parent's trace beside it is checked too, up to the event the fork names, and it fails if the parent is missing or is not the one the fork was made from.
 
 Usage: tether verify <RUN>
 
 Arguments:
-  <RUN>  
+  <RUN>
+          
 
 Options:
-  -h, --help  Print help
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ## `tether pack`
 
 ```text
-Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`
+Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`. The tar of a fork also holds the events it keeps of its parent, so it stands alone
 
 Usage: tether pack [OPTIONS] <RUN>
 

@@ -395,6 +395,15 @@ fn resume_error(e: ResumeError) -> Status {
     }
 }
 
+/// A run this daemon did not hold can only be carried on with a provider
+/// key of the daemon's own, and it has none.
+fn no_key(e: tether_models::ModelError) -> Status {
+    Status::failed_precondition(format!(
+        "this daemon has no key for the run's provider, and it would be the one making the \
+         model calls from here on: {e}. Start the daemon with the key in its environment"
+    ))
+}
+
 fn invalid(what: &str, e: impl std::fmt::Display) -> Status {
     Status::invalid_argument(format!("{what}: {e}"))
 }
@@ -625,8 +634,7 @@ impl Daemon {
         };
         let provider = match requests().next().map(|request| request.provider.as_str()) {
             Some("anthropic") => {
-                let mut adapter = AnthropicAdapter::from_env()
-                    .map_err(|e| Status::failed_precondition(e.to_string()))?;
+                let mut adapter = AnthropicAdapter::from_env().map_err(no_key)?;
                 // Headers are not in a trace. This request field needs one.
                 if requests().any(|request| request.params.get("fallbacks").is_some()) {
                     adapter = adapter.beta("server-side-fallback-2026-07-01");
@@ -635,13 +643,12 @@ impl Daemon {
             }
             #[cfg(feature = "openai_compat")]
             Some("openai_compat") => Provider::OpenAi(
-                tether_models::openai_compat::OpenAiCompatAdapter::from_env()
-                    .map_err(|e| Status::failed_precondition(e.to_string()))?,
+                tether_models::openai_compat::OpenAiCompatAdapter::from_env().map_err(no_key)?,
             ),
             Some(other) => {
                 return Err(Status::failed_precondition(format!(
                     "this daemon did not hold the run and has no adapter for its provider \
-                     {other:?}; resume it with `tether resume`"
+                     {other:?}; use `tether resume` or `tether fork` on its trace"
                 )))
             }
             None => {
@@ -1203,7 +1210,10 @@ impl Tether for Daemon {
         }
         if !entry.steerable {
             return Err(Status::failed_precondition(format!(
-                "{} cannot be steered: no agent of it reads notes. A run is steerable when                  its agent creates it so and asks for its notes through the SDK; a program                  that only uses the model endpoint does not, and neither does a run the                  daemon is carrying on after a resume",
+                "{} cannot be steered: no agent of it reads notes. A run is steerable when its \
+                 agent creates it so and asks for its notes through the SDK; a program that \
+                 only uses the model endpoint does not, and neither does a run the daemon is \
+                 carrying on after a resume",
                 req.run_id
             )));
         }
@@ -1242,6 +1252,126 @@ impl Tether for Daemon {
         }))
     }
 
+    async fn fork(
+        &self,
+        request: Request<proto::ForkRequest>,
+    ) -> Result<Response<proto::RunSummary>, Status> {
+        // A fork is carried on here, with the provider key this daemon
+        // holds: for the operator, not for whoever can name a run.
+        self.operator_only(&request, "Fork", "fork it")?;
+        let req = request.into_inner();
+        let run_id = req.run_id;
+        let held = lock(&self.inner.runs).get(&run_id).cloned();
+        let parent_trace = match &held {
+            Some(entry) => entry.trace.clone(),
+            None => self.trace_of(&run_id)?,
+        };
+        let text = |text: String| Some(text).filter(|text| !text.is_empty());
+        let note = match text(req.note) {
+            Some(note) => {
+                let device = text(req.device);
+                let by = match &device {
+                    Some(device) => format!("{LINK}{device}"),
+                    None => ANSWERED_BY.to_owned(),
+                };
+                let signature: String = req.signature.iter().map(|b| format!("{b:02x}")).collect();
+                let detail = AnswerDetail {
+                    // A signature is a device's, or it is nobody's.
+                    signature: text(signature).filter(|_| device.is_some()),
+                    signature_alg: text(req.signature_alg).filter(|_| device.is_some()),
+                    device,
+                    note: None,
+                };
+                Some(tether_core::Note::new(note, by, detail).map_err(Status::invalid_argument)?)
+            }
+            None => None,
+        };
+        let policy = text(req.policy);
+
+        // Until the fork is in progress, this call is what keeps the
+        // daemon from deciding it is idle.
+        self.inner.activity.begin();
+        let mut starting = Starting(&self.inner.activity, true);
+        // The parent is read and never written, so it may be a run that is
+        // still going: a fork of a step that is over does not wait for it.
+        let recording = tether_core::Recording::load(&parent_trace).map_err(|e| {
+            Status::failed_precondition(format!("reading {}: {e}", parent_trace.display()))
+        })?;
+        let prepared =
+            tether_core::fork::Prepared::new(&recording, req.step, policy).map_err(resume_error)?;
+        // Servers named by a policy the operator gave with this call, or by
+        // the file the creator of a run held here gave, are theirs to
+        // start. A trace the daemon only found is not trusted to start
+        // programs, as with `tether fork`.
+        if held.is_none() && !prepared.policy_changed() && !prepared.servers().is_empty() {
+            return Err(Status::failed_precondition(format!(
+                "{run_id} used MCP servers and this daemon did not hold it; fork it with \
+                 `tether fork --trust-recorded-servers` if the trace is yours"
+            )));
+        }
+        let upstream = match &held {
+            Some(entry) => entry.upstream.clone(),
+            None => Self::recorded_model(&recording)?,
+        };
+        drop(recording);
+
+        let clock = Arc::new(SystemClock);
+        let child = RunId(format!(
+            "run_{}_{}",
+            clock.now_ms(),
+            self.inner.next_run.fetch_add(1, Ordering::SeqCst)
+        ));
+        let trace = tether_core::fork::child_trace(&parent_trace, &child);
+        let asks = Arc::new(Asks::default());
+        let kill = KillSwitch::new();
+        let with = ResumeWith {
+            model: upstream.clone(),
+            answerer: asks.clone(),
+            kill: kill.clone(),
+            clock,
+        };
+        let mut forked = prepared
+            .start(&trace, child.clone(), with)
+            .await
+            .map_err(resume_error)?;
+        if let Some(note) = note {
+            // Recorded before the fork's first call, allowed or refused.
+            tether_core::fork::note(&mut forked.run, note)
+                .await
+                .map_err(run_error)?;
+        }
+
+        let token = new_token()?;
+        let entry = Arc::new(Entry {
+            run_id: child.0.clone(),
+            token: token.clone(),
+            answer_token: new_token()?,
+            amends: forked.run.amends(),
+            steers: forked.run.steers(),
+            // The daemon carries this run on, and its loop reads no notes.
+            steerable: false,
+            run: tokio::sync::Mutex::new(Some(forked.run)),
+            upstream,
+            model_only: false,
+            trace: trace.clone(),
+            kill,
+            asks,
+            in_progress: AtomicBool::new(true),
+            last_call: Mutex::new(Instant::now()),
+            // The daemon makes this run's calls, and is not abandoning it.
+            idle_timeout: None,
+        });
+        // The run now holds the activity this call began.
+        starting.1 = false;
+        lock(&self.inner.runs).insert(child.0, entry.clone());
+        lock(&self.inner.tokens).insert(token, entry.clone());
+        let mut summary = summary::of_trace(&trace)
+            .ok_or_else(|| Status::internal(format!("reading {}", trace.display())))?;
+        summary.live = true;
+        tokio::spawn(self.clone().carry_on(entry, forked.next));
+        Ok(Response::new(summary))
+    }
+
     async fn take_steers(
         &self,
         request: Request<proto::RunRef>,
@@ -1249,7 +1379,7 @@ impl Tether for Daemon {
         let entry = self.authorized(&request, &request.get_ref().run_id)?;
         if !entry.steerable {
             return Err(Status::failed_precondition(format!(
-                "{} was not created steerable, so it has no notes to take. Create the run                  with `steerable` set",
+                "{} was not created steerable, so it has no notes to take. Create the run with `steerable` set",
                 entry.run_id
             )));
         }
@@ -1390,11 +1520,15 @@ impl Tether for Daemon {
         }
         let carried = match answer {
             Some((subject, given)) => {
+                // The answer names the ask by its seq in the trace. A fork
+                // is read with what it keeps of its parent first, and its
+                // own events are numbered after those.
+                let numbered = subject + recording.carried();
                 let asked = |subject_of: fn(&EventType) -> Option<u64>| {
                     recording
                         .events()
                         .iter()
-                        .any(|event| subject_of(&event.body) == Some(subject))
+                        .any(|event| subject_of(&event.body) == Some(numbered))
                 };
                 let open = asked(|body| match body {
                     EventType::PolicyAsk { subject, .. } => Some(*subject),
