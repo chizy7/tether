@@ -1,0 +1,106 @@
+book.toml
+  s_830eda70c48de9::t_b46f905c4b361d 16-17
+docs/README.md
+  s_830eda70c48de9::t_b46f905c4b361d 1,4-5
+  s_830eda70c48de9::t_cff22d250f62e0 2-3
+docs/REMOTE.md
+  s_830eda70c48de9::t_cff22d250f62e0 720
+docs/media/logo-dark.svg
+  s_830eda70c48de9::t_b46f905c4b361d 1-16
+docs/media/logo-light.svg
+  s_830eda70c48de9::t_b46f905c4b361d 1-16
+docs/theme/favicon.svg
+  s_830eda70c48de9::t_b46f905c4b361d 1-13
+docs/theme/tether.css
+  s_830eda70c48de9::t_b46f905c4b361d 1-4,6-21
+  s_830eda70c48de9::t_e08c313964ecf0 5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "2ea6db21d0165ce84116e8657d1aeafd5123e54c",
+  "branch": "docs-logo",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:1623d99a598c3d8284732ecb348054766a972d3ce0fd311f31bf4300a9615091",
+      "total_additions": 97,
+      "total_deletions": 4,
+      "accepted_lines": 74,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:1623d99a598c3d8284732ecb348054766a972d3ce0fd311f31bf4300a9615091",
+      "stats": {
+        "total_additions": 97,
+        "total_deletions": 4,
+        "accepted_lines": 74,
+        "overriden_lines": 0,
+        "files": {
+          "book.toml": {
+            "total_additions": 2,
+            "total_deletions": 0,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "docs/README.md": {
+            "total_additions": 7,
+            "total_deletions": 2,
+            "accepted_lines": 5,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/media/logo-dark.svg": {
+            "total_additions": 16,
+            "total_deletions": 0,
+            "accepted_lines": 16,
+            "overriden_lines": 0
+          },
+          "docs/media/logo-light.svg": {
+            "total_additions": 16,
+            "total_deletions": 0,
+            "accepted_lines": 16,
+            "overriden_lines": 0
+          },
+          "docs/theme/favicon.png": {
+            "total_additions": 20,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/theme/favicon.svg": {
+            "total_additions": 13,
+            "total_deletions": 0,
+            "accepted_lines": 13,
+            "overriden_lines": 0
+          },
+          "docs/theme/tether.css": {
+            "total_additions": 22,
+            "total_deletions": 1,
+            "accepted_lines": 21,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"2ea6db21d0165ce84116e8657d1aeafd5123e54c","tree":"6725081d0f315f799e10c2ee90fbb01f801aad6a","files":{"book.toml":"751dea73ccb3e507602d6c260ff1ff9bde4da5ce","docs/README.md":"45a9678eda74a5b0073304013903d4b0c8d870ef","docs/REMOTE.md":"c9b277021f8d140cc5a1ef979559e162e5c290c2","docs/media/logo-dark.svg":"fd957b5e613a4193fca9f62688c673c8cc4e0c3b","docs/media/logo-light.svg":"e66cd2ffa4e9ce69851e566018b36ad2c4d7f3ff","docs/theme/favicon.svg":"bf8f020cd55b3e181df5aa79fe9a88d68e5e900c","docs/theme/tether.css":"4a5d058bb121561e03b2a44aeb4011b10906423f"},"digest":"66259760c9ffe7820d629f4db92361280f4600a501a908ca8478488e9c62c030"}
+}
