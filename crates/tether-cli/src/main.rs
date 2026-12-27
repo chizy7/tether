@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use tether_trace::{verify, TraceReader};
 use tether_types::{Decision, Event, EventType, Payload};
 
+mod agents;
 mod budget;
 mod diff;
 mod eval;
@@ -342,6 +343,42 @@ enum Cmd {
         #[arg(long, default_value = ".tether")]
         dir: PathBuf,
     },
+    /// List the agents a policy file can launch: its `[[agent]]` tables.
+    ///
+    /// Each line has the agent's name and the command line a launch of it
+    /// runs, which is the file's and never anything a launch sends.
+    /// Exits 0, or 1 if the file has no `[[agent]]` table.
+    Agents {
+        /// The policy file to read.
+        #[arg(long, default_value = "tether.toml")]
+        config: PathBuf,
+    },
+    /// Start the program an `[[agent]]` table names, as a new run.
+    ///
+    /// It does what `tether run --endpoint --policy <policy> -- <command>
+    /// <args>` does, with the table's command line and nothing added to it.
+    /// The task is given to the program in its environment, as
+    /// `TETHER_TASK`, and is not recorded: the run's `run.created` has its
+    /// SHA-256. The launch goes through the run's policy first, as the call
+    /// `tether.launch` with the agent's name; a refusal is in the trace and
+    /// starts nothing. This returns once the program is started. The daemon
+    /// keeps the run, and what the program prints goes to `<run>.log` beside
+    /// the trace.
+    /// Exits 0 if it was launched, 1 if policy refused it and 2 if it could
+    /// not be launched at all.
+    Launch {
+        /// The `name` of the `[[agent]]` table.
+        name: String,
+        /// What the program is to do. It finds this in `TETHER_TASK`.
+        #[arg(long, default_value = "")]
+        task: String,
+        /// The policy file that has the table.
+        #[arg(long, default_value = "tether.toml")]
+        config: PathBuf,
+        /// Where traces go and where the daemon is.
+        #[arg(long, default_value = ".tether")]
+        dir: PathBuf,
+    },
     /// Print a trace in readable form. Takes the path of a `<run>.jsonl`.
     Inspect { run: String },
     /// Continue a halted or crashed run from its last checkpoint, appending
@@ -625,6 +662,27 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Cmd::Agents { config } => match agents::list(&config) {
+            Ok(true) => Ok(()),
+            Ok(false) => std::process::exit(1),
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                std::process::exit(2)
+            }
+        },
+        Cmd::Launch {
+            name,
+            task,
+            config,
+            dir,
+        } => match agents::launch(&config, &name, task, &dir).await {
+            Ok(true) => Ok(()),
+            Ok(false) => std::process::exit(1),
+            Err(e) => {
+                eprintln!("Error: {e:#}");
+                std::process::exit(2)
+            }
+        },
         Cmd::Steer { run, text, dir } => match steer::steer(&dir, &run, text).await {
             Ok(true) => Ok(()),
             Ok(false) => std::process::exit(1),
@@ -762,6 +820,17 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
                     ", forked from {} after step {} (its seq {}, {})",
                     parent.run_id, parent.step, parent.seq, parent.hash
                 ));
+            }
+            let from =
+                serde_json::from_value::<tether_types::LaunchedFrom>(data["launched_from"].clone());
+            if let Ok(from) = from {
+                line.push_str(&format!(
+                    ", launched from agent {} by {}, task sha256 {}",
+                    from.agent, from.by, from.task_sha256
+                ));
+                if let (Some(alg), Some(signature)) = (&from.signature_alg, &from.signature) {
+                    line.push_str(&format!(", signed {alg} {signature}"));
+                }
             }
             ("run.created", line)
         }

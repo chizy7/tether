@@ -1329,7 +1329,7 @@ async fn a_phone_steers_amends_and_forks_and_the_trace_says_which_device() {
     phone.disconnect().await;
     let (_serve, _) = world.serve().await;
     let hello = phone.open_session(&world.relay.url).await;
-    assert_eq!(hello.protocol_version, "0.3.0");
+    assert_eq!(hello.protocol_version, "0.4.0");
 
     // An agent that reads its notes, one step in.
     let request = CreateRunRequest {
@@ -1556,15 +1556,181 @@ async fn a_phone_steers_amends_and_forks_and_the_trace_says_which_device() {
     assert!(of_child[1..]
         .iter()
         .all(|step| !kinds(step).contains(&marker::Kind::Forked)));
+}
 
-    // ---- launch: in the protocol, not in this link ----
-    let launch = phone.launch(&over.project_id, "fixer", "Fix the build.", unix_now());
+/// A program for an `[[agent]]` table. It waits to be told to go, asks the
+/// model once, then reports writing its task to `task.txt` through the
+/// tool hook, and writes it.
+const LAUNCHED_AGENT: &str = r#"
+import json, os, time, urllib.request
+
+def post(url, body, headers):
+    request = urllib.request.Request(url, json.dumps(body).encode(), {"content-type": "application/json", **headers})
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+while not os.path.exists("go"):
+    time.sleep(0.02)
+task = os.environ["TETHER_TASK"]
+post(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages",
+     {"model": "claude-test", "max_tokens": 64, "messages": [{"role": "user", "content": "Go."}]},
+     {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"})
+hook = lambda path, body: post(os.environ["TETHER_ENDPOINT"] + path, body, {"x-tether-run": os.environ["TETHER_RUN_TOKEN"]})
+verdict = hook("/v1/tool_calls", {"id": "w1", "name": "write_file", "arguments": {"path": "task.txt", "content": task}})
+assert verdict == {"decision": "allow"}, verdict
+with open("task.txt", "w") as out:
+    out.write(task)
+hook("/v1/tool_results", {"id": "w1", "content": "written"})
+"#;
+
+const LAUNCH_POLICY: &str = r#"
+[[rule]]
+name = "writes"
+match = { tool = "agent.write_file" }
+action = "allow"
+
+[[agent]]
+name = "fixer"
+command = "python3"
+args = ["agent.py", "--careful"]
+provider = "fake"
+script = "reply.json"
+reports_tools = true
+
+[[agent]]
+name = "sweeper"
+command = "sh"
+args = ["-c", "touch swept"]
+policy = "no-launches.toml"
+provider = "fake"
+script = "reply.json"
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_launches_an_agent_of_the_projects_file_and_tails_its_run() {
+    let world = World::start(LAUNCH_POLICY).await;
+    let write = |name: &str, text: &str| {
+        std::fs::write(world.project.path().join(name), text).expect("write");
+    };
+    write("agent.py", LAUNCHED_AGENT);
+    write(
+        "reply.json",
+        r#"{"replies": [[{"type": "text", "text": "On it."}]]}"#,
+    );
+    write(
+        "no-launches.toml",
+        "[[rule]]\nname = \"no-launches\"\nmatch = { tool = \"tether.launch\" }\naction = \"deny\"\nreason = \"the sweeper stays off\"\n",
+    );
+    let mut phone = Phone::new(PHONE);
+    let status = world.pair(&mut phone, |digits| digits.to_owned()).await;
+    assert!(status.success(), "pairing with the right digits");
+    assert!(phone.pair_result().await.accepted);
+    phone.disconnect().await;
+    let (_serve, _) = world.serve().await;
+
+    // ---- the list: what the project's file can launch ----
+    let hello = phone.open_session(&world.relay.url).await;
+    let project = hello.projects[0].clone();
+    let listed: Vec<(&str, &str)> = project
+        .agents
+        .iter()
+        .map(|agent| (agent.name.as_str(), agent.command.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("fixer", "python3 agent.py --careful"),
+            ("sweeper", "sh -c touch swept")
+        ]
+    );
+
+    // ---- the launch: signed, with a task a shell would act on ----
+    // All a shell could do with it is make an empty `marked-*` file.
+    let task = "Fix `touch marked-tick` the build; $(touch marked-sub) > marked-out";
+    let launch = phone.launch(&project.id, "fixer", task, unix_now());
     let launched = phone.request(request::Kind::Launch(launch.clone())).await;
-    let why = refused(launched, error::Code::Unsupported);
-    assert!(why.contains("cannot launch"), "{why}");
-    let mut unsigned = launch;
-    unsigned.task = "Fix the build; rm -rf .".into();
-    unsigned.nonce = vec![7; 16];
-    let forged = phone.request(request::Kind::Launch(unsigned)).await;
+    let response::Kind::Launched(run) = launched else {
+        panic!("{launched:?}");
+    };
+    assert_eq!(run.project_id, project.id);
+    assert_eq!(run.state(), RunStateKind::Running);
+    let run_id = run.run_id.clone();
+
+    // ---- the tail: the phone follows the run it started ----
+    let tail = phone
+        .request(request::Kind::Tail(Tail {
+            run_id: run_id.clone(),
+            from_seq: 0,
+            max_steps: 0,
+        }))
+        .await;
+    let response::Kind::TailAck(tail) = tail else {
+        panic!("{tail:?}");
+    };
+    assert!(tail.steps.is_empty(), "the program has not been told to go");
+    write("go", "");
+    let step = phone
+        .push_where(|push| match push {
+            push::Kind::Step(step) if step.run_id == run_id && step.tool_calls == 1 => {
+                Some(step.clone())
+            }
+            _ => None,
+        })
+        .await;
+    assert_eq!(step.step, 1);
+    let over = run_when(&mut phone, &run_id, |run| {
+        run.state() == RunStateKind::Finished
+    })
+    .await;
+    assert_eq!(over.state_reason, "agent done");
+
+    // ---- the trace: who launched it, and not what with ----
+    let trace = world.path(&format!(".tether/{run_id}.jsonl"));
+    let events = events(&trace);
+    let from = &events[0]["data"]["launched_from"];
+    assert_eq!(from["agent"], "fixer");
+    assert_eq!(from["by"], format!("link:{PHONE}"));
+    assert_eq!(from["task_sha256"].as_str().map(str::len), Some(64));
+    assert_signed(from, &tether_link::signing::launch_bytes(&launch));
+    assert!(
+        !events[0].to_string().contains("the build"),
+        "{}",
+        events[0]
+    );
+    let calls = of_type(&events, "tool.call");
+    assert_eq!(calls[0]["data"]["server"], "tether");
+    assert_eq!(calls[0]["data"]["arguments"], json!({"name": "fixer"}));
+    assert_eq!(calls[1]["data"]["arguments"]["content"], task);
+    // The program got the task whole, beside the file, and no shell read it.
+    let written = std::fs::read_to_string(world.project.path().join("task.txt")).expect("task.txt");
+    assert_eq!(written, task);
+    let marked = std::fs::read_dir(world.project.path())
+        .expect("read dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .any(|name| name.starts_with("marked-"));
+    assert!(!marked);
+
+    // ---- a launch its policy refuses: a run that says so, nothing run ----
+    let launch = phone.launch(&project.id, "sweeper", task, unix_now());
+    let refused_run = phone.request(request::Kind::Launch(launch)).await;
+    let response::Kind::Launched(run) = refused_run else {
+        panic!("{refused_run:?}");
+    };
+    assert_eq!(run.state(), RunStateKind::Finished);
+    assert_eq!(run.state_reason, "launch refused: the sweeper stays off");
+    assert!(!world.project.path().join("swept").exists());
+
+    // ---- what is not there to launch, and what is not this phone's ----
+    let launch = phone.launch(&project.id, "nobody", task, unix_now());
+    let missing = phone.request(request::Kind::Launch(launch)).await;
+    let why = refused(missing, error::Code::FailedPrecondition);
+    assert!(why.contains("It has: fixer, sweeper"), "{why}");
+    let launch = phone.launch("0000000000000000", "fixer", task, unix_now());
+    let elsewhere = phone.request(request::Kind::Launch(launch)).await;
+    refused(elsewhere, error::Code::NotFound);
+    // A task changed on the way is not the one the device signed.
+    let mut forged = phone.launch(&project.id, "fixer", task, unix_now());
+    forged.task = "Fix the build, and touch marked-forged".into();
+    let forged = phone.request(request::Kind::Launch(forged)).await;
     refused(forged, error::Code::Unauthorized);
 }

@@ -392,26 +392,9 @@ fn check_socket_path(socket: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Run `command` as the agent, with the daemon up for it to talk to.
-/// Returns the command's exit status.
-///
-/// The daemon is this same binary, started in the background if nothing
-/// answers on `<dir>/tetherd.sock`. It outlives this command and exits by
-/// itself once it has been idle. Its output goes to `<dir>/tetherd.log`.
-///
-/// With `endpoint`, a run is created here and the command is given the
-/// daemon's HTTP endpoint as its provider's base URL and the run's token as
-/// its API key. The run is finished when the command exits, with the
-/// command's exit code as its outcome.
-pub async fn run_command(
-    command: &[String],
-    policy: Option<&Path>,
-    dir: &Path,
-    endpoint: Option<Endpoint>,
-) -> anyhow::Result<i32> {
-    let Some((program, args)) = command.split_first() else {
-        anyhow::bail!("give a script with --script, or the agent's command after --");
-    };
+/// Have a daemon serving `<dir>/tetherd.sock`, starting one if nothing
+/// answers there. Returns the directory, made and resolved, and the socket.
+pub(crate) async fn daemon_up(dir: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
     let resolved_dir = resolve_dir_path(dir)?;
     check_socket_path(&resolved_dir.join("tetherd.sock"))?;
     // For this user alone, if it is not there yet: it holds the socket and
@@ -460,6 +443,30 @@ pub async fn run_command(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+    Ok((dir, socket))
+}
+
+/// Run `command` as the agent, with the daemon up for it to talk to.
+/// Returns the command's exit status.
+///
+/// The daemon is this same binary, started in the background if nothing
+/// answers on `<dir>/tetherd.sock`. It outlives this command and exits by
+/// itself once it has been idle. Its output goes to `<dir>/tetherd.log`.
+///
+/// With `endpoint`, a run is created here and the command is given the
+/// daemon's HTTP endpoint as its provider's base URL and the run's token as
+/// its API key. The run is finished when the command exits, with the
+/// command's exit code as its outcome.
+pub async fn run_command(
+    command: &[String],
+    policy: Option<&Path>,
+    dir: &Path,
+    endpoint: Option<Endpoint>,
+) -> anyhow::Result<i32> {
+    let Some((program, args)) = command.split_first() else {
+        anyhow::bail!("give a script with --script, or the agent's command after --");
+    };
+    let (dir, socket) = daemon_up(dir).await?;
 
     let policy = match policy {
         Some(policy) => Some(

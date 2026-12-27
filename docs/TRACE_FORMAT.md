@@ -87,7 +87,7 @@ history is never copied.
 
 | `type` | `data` |
 | --- | --- |
-| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `parent` (from 0.8: `{run_id, step, seq, hash}` on a [fork](#forks), naming the run it was forked from, the last step and event of that run it keeps, and that run's chain hash at that event; absent on every other run), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
+| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `parent` (from 0.8: `{run_id, step, seq, hash}` on a [fork](#forks), naming the run it was forked from, the last step and event of that run it keeps, and that run's chain hash at that event; absent on every other run), `launched_from` (from 0.8: `{agent, task_sha256, by}` on a [launched run](#launched-runs), with `device`, `signature` and `signature_alg` when a paired device launched it; absent on every other run), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
 | `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
@@ -463,6 +463,74 @@ own loop, as a resumed run is, so its `run.created` has no `steerable`.
 A fork that halts is resumed like any run, appending to its own trace. A run
 with `model_only`, or one whose agent ran tools of its own, cannot be
 forked, since nothing could carry it on.
+
+## Launched runs
+
+A run can be started by a launch: `tether launch <name>`, or a paired
+phone, naming an `[[agent]]` table of a policy file. The daemon makes the
+run and only then starts the table's program. No event type is added.
+`run.created.data.launched_from` says what the run was launched from:
+
+| Field | Meaning |
+| --- | --- |
+| `agent` | The `name` of the `[[agent]]` table |
+| `task_sha256` | SHA-256 of the UTF-8 bytes of the task the program was given, in lowercase hex. Of nothing, when no task was given |
+| `by` | Who launched it: `operator`, or `link:<device>` |
+| `device` | Only on a launch from a paired device: the device's id |
+| `signature` | Only with `device`: the device's signature over the launch, in lowercase hex |
+| `signature_alg` | Only with `device`: `ecdsa_p256_sha256` or `ed25519` |
+
+**The task is not in the trace.** It is given to the program in its
+environment, as `TETHER_TASK`, and Tether writes it nowhere: not in
+`run.created`, not on the call below, not in a result. The hash is there so
+that someone who has the task can show it is the one this run was given.
+What the program then does with its task is the program's to record, by
+its own calls: a task it sends to the model is in that `model.request`.
+
+The launch is put to the run's policy as a call, like an [amend](#budget-amends),
+before the program is started. It is the run's first three events after
+`run.created` and the `run.state` that follows it, all at step 0:
+
+1. `tool.call` with `server: "tether"`, `name: "launch"` and
+   `arguments: {"name": <agent>}`. The `id` is `launch-<ms>`.
+2. `policy.decision`, as for any call: `allow` or `deny`, the rule's name,
+   and `subject` the `seq` of the `tool.call`.
+3. `tool.result`: on an allow, `<agent> launched by <by>`; on a deny,
+   `is_error: true` and `denied by rule <name>: launch by <by>`.
+
+Events 2 and 3 have the `tool.call` as their `parent`. There is no
+`budget.tick`: nothing was spent. As with every call on `tether`, it is not
+one of the agent's, counts toward no limit and opens no step.
+
+On an allow the program is started and the trace goes on as the run does.
+On a deny nothing is started and the run ends there:
+
+| `seq` | Event | |
+| --- | --- | --- |
+| 0 | `run.created` | with `launched_from` |
+| 1 | `run.state` | `running`, reason `start` |
+| 2 to 4 | `tool.call`, `policy.decision`, `tool.result` | the launch, refused |
+| 5 | `run.state` | `finished`, reason `launch refused: <the decision's reason>` |
+| 6 | `run.finished` | `outcome` is `{"launched": false}` |
+
+A refused launch is `finished` and not `halted`: there is nothing to resume.
+A rule that says `ask` refuses a launch, with a `reason` that starts
+`ask_unsupported`, as it does an amend.
+
+A launched run that ran is finished by its program through an SDK, or by
+the daemon when the program exits, with the outcome `{"exit_code": n}`
+(`null` for a program a signal ended). If the table's `command` could not
+be started at all, the run is finished with the outcome `{"error": ...}`.
+
+`signature` is recorded as it was given, and the daemon does not check it.
+The link does, before it passes a launch on: it is the device's signature
+over `SignedBytes("launch", ...)` of `remote.proto`, which covers the
+project, the table's name and the task.
+
+A replay makes the launch call again at the same place, by the run itself,
+and puts it to policy again; it starts no program. A reader from before 0.8
+reads past `launched_from` and reads the `tool.call` on the server `tether`
+as one more tool call.
 
 ## Size limits
 

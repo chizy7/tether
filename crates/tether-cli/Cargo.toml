@@ -30,6 +30,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 tempfile = "3"
 clap = { workspace = true }
 tokio = { workspace = true }
+# For the status code of a refused daemon call.
+tonic = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

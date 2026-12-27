@@ -256,6 +256,7 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
         checkpoint_every: recording.checkpoint_every(),
         model_only: recording.model_only(),
         steerable: recording.steerable(),
+        launched_from: recording.launched_from(),
         ..RunConfig::new(RunId(format!("{original}-replay")), &out)
     };
     let deps = RunDeps {

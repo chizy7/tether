@@ -102,6 +102,16 @@ class TetherStub:
                 request_serializer=tether__pb2.ForkRequest.SerializeToString,
                 response_deserializer=tether__pb2.RunSummary.FromString,
                 _registered_method=True)
+        self.Launch = channel.unary_unary(
+                '/tether.v1.Tether/Launch',
+                request_serializer=tether__pb2.LaunchRequest.SerializeToString,
+                response_deserializer=tether__pb2.LaunchResult.FromString,
+                _registered_method=True)
+        self.Attach = channel.unary_unary(
+                '/tether.v1.Tether/Attach',
+                request_serializer=tether__pb2.RunRef.SerializeToString,
+                response_deserializer=tether__pb2.Run.FromString,
+                _registered_method=True)
 
 
 class TetherServicer:
@@ -231,6 +241,33 @@ class TetherServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Launch(self, request, context):
+        """Start a program that an `[[agent]]` table names, as a new run. The
+        daemon makes the run, puts the launch to the run's policy as the call
+        `tether.launch`, and only then starts the program: with the command
+        line the table has, and the task in its environment as TETHER_TASK and
+        nowhere else. Nothing in the request reaches the command line. A
+        refusal by policy is an outcome and not an error: the run is in the
+        trace, finished, with no program started. Takes the operator
+        credential and nothing else. FAILED_PRECONDITION for a file with no
+        such agent, a program that cannot be started, and a daemon with no key
+        for the agent's provider.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def Attach(self, request, context):
+        """The run a launched program was started for, for the program itself:
+        what CreateRun would have returned, without the answer token. An SDK
+        calls this in place of CreateRun when it finds TETHER_ATTACH in its
+        environment, so the program's calls go to the run that was launched
+        and not to a second one. Takes the run's token.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_TetherServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -298,6 +335,16 @@ def add_TetherServicer_to_server(servicer, server):
                     servicer.Fork,
                     request_deserializer=tether__pb2.ForkRequest.FromString,
                     response_serializer=tether__pb2.RunSummary.SerializeToString,
+            ),
+            'Launch': grpc.unary_unary_rpc_method_handler(
+                    servicer.Launch,
+                    request_deserializer=tether__pb2.LaunchRequest.FromString,
+                    response_serializer=tether__pb2.LaunchResult.SerializeToString,
+            ),
+            'Attach': grpc.unary_unary_rpc_method_handler(
+                    servicer.Attach,
+                    request_deserializer=tether__pb2.RunRef.FromString,
+                    response_serializer=tether__pb2.Run.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -654,6 +701,60 @@ class Tether:
             '/tether.v1.Tether/Fork',
             tether__pb2.ForkRequest.SerializeToString,
             tether__pb2.RunSummary.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Launch(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/Launch',
+            tether__pb2.LaunchRequest.SerializeToString,
+            tether__pb2.LaunchResult.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Attach(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/Attach',
+            tether__pb2.RunRef.SerializeToString,
+            tether__pb2.Run.FromString,
             options,
             channel_credentials,
             insecure,

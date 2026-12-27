@@ -19,8 +19,9 @@ use tether_policy::{budget, KillSwitch, OnTimeout, Policy, RunCtx, Verdict};
 use tether_sandbox::{Handle, Sandbox, SandboxError};
 use tether_trace::{NewEvent, TraceError, TraceWriter};
 use tether_types::{
-    BudgetSnapshot, Decision, Event, EventType, ModelRequest, ModelResponse, Payload, Price, RunId,
-    RunState, ToolCall, ToolResult, BUDGET_AMEND, SCHEMA_VERSION, STEER, TETHER_SERVER,
+    BudgetSnapshot, Decision, Event, EventType, LaunchedFrom, ModelRequest, ModelResponse, Payload,
+    Price, RunId, RunState, ToolCall, ToolResult, BUDGET_AMEND, LAUNCH, SCHEMA_VERSION, STEER,
+    TETHER_SERVER,
 };
 use time::OffsetDateTime;
 
@@ -47,6 +48,9 @@ pub enum RunError {
     /// A result was reported for a tool call that is not waiting for one.
     #[error("no tool call {0:?} is waiting for a result")]
     NoSuchCall(String),
+    /// [`Run::launch`] on a run whose config has no `launched_from`.
+    #[error("this run was not launched, so there is no launch to put to its policy")]
+    NotLaunched,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +70,11 @@ pub struct RunConfig {
     /// [`Run::take_steers`]. Written to `run.created` as `steerable: true`;
     /// left out of it otherwise.
     pub steerable: bool,
+    /// What the run was launched from, if it was launched: the `[[agent]]`
+    /// table and who asked. Written to `run.created` as `launched_from`;
+    /// left out of it otherwise. [`Run::launch`] then puts the launch to
+    /// the run's policy.
+    pub launched_from: Option<LaunchedFrom>,
 }
 
 impl RunConfig {
@@ -78,8 +87,21 @@ impl RunConfig {
             checkpoint_every: 1,
             model_only: false,
             steerable: false,
+            launched_from: None,
         }
     }
+}
+
+/// How putting a launch to the run's policy came out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launched {
+    /// `seq` of the `tool.call` that records it.
+    pub seq: u64,
+    pub allowed: bool,
+    /// The rule that decided; `None` when none matched.
+    pub rule: Option<String>,
+    /// Why not, when it was refused.
+    pub reason: String,
 }
 
 /// Where [`Run::resume`] picks a run up: the step of the checkpoint it goes
@@ -174,6 +196,7 @@ fn failed(call: &ToolCall, why: String) -> ToolResult {
 enum Asked {
     Amend(Amend),
     Note(Note),
+    Launch,
 }
 
 /// How an ask came out, when the run goes on.
@@ -221,6 +244,11 @@ pub struct Run {
     steered: u64,
     /// Notes recorded and not yet read by the agent, oldest first.
     notes: Vec<Steer>,
+    /// What the run was launched from, if it was launched.
+    launched_from: Option<LaunchedFrom>,
+    /// Why its policy refused the launch, if it did. The run then ends
+    /// with this as its reason and not as an agent that was done.
+    launch_refused: Option<String>,
 }
 
 impl Run {
@@ -251,6 +279,8 @@ impl Run {
             steers: Held(Steers::default()),
             steered: 0,
             notes: Vec::new(),
+            launched_from: config.launched_from,
+            launch_refused: None,
         };
         let created = run.created(config.model_only, config.steerable);
         run.emit(None, EventType::RunCreated(created)).await?;
@@ -310,6 +340,8 @@ impl Run {
             steers: Held(Steers::default()),
             steered: from.steered,
             notes: from.notes,
+            launched_from: None,
+            launch_refused: None,
         };
         let marker = EventType::RunStateChanged {
             state: RunState::Running,
@@ -377,6 +409,8 @@ impl Run {
             steers: Held(Steers::default()),
             steered: from.steered,
             notes: from.notes,
+            launched_from: None,
+            launch_refused: None,
         };
         let mut created = run.created(config.model_only, config.steerable);
         created["parent"] = json!(parent);
@@ -744,6 +778,10 @@ impl Run {
     }
 
     /// The agent is done. Records `run.finished` and flushes the trace.
+    ///
+    /// A run whose launch its policy refused is finished the same way, by
+    /// whoever was to start the program and did not: its `run.state` says
+    /// `launch refused` with the reason, since no agent was ever done.
     pub async fn finish(mut self, outcome: serde_json::Value) -> Result<(), RunError> {
         self.ensure_running()?;
         // What is still waiting is applied and recorded: whoever asked is
@@ -752,7 +790,11 @@ impl Run {
         self.ensure_running()?;
         self.amends.0.close();
         self.steers.0.close();
-        self.transition(RunState::Finished, "agent done").await?;
+        let reason = match &self.launch_refused {
+            Some(why) => format!("launch refused: {why}"),
+            None => "agent done".to_owned(),
+        };
+        self.transition(RunState::Finished, &reason).await?;
         self.tick_wall();
         let finished = json!({
             "outcome": outcome,
@@ -799,6 +841,9 @@ impl Run {
         }
         if steerable {
             created["steerable"] = json!(true);
+        }
+        if let Some(from) = &self.launched_from {
+            created["launched_from"] = json!(from);
         }
         created
     }
@@ -961,6 +1006,9 @@ impl Run {
                     Asked::Note(note) => {
                         self.post_note(note, id).await?;
                     }
+                    Asked::Launch => {
+                        self.launch_as(id).await?;
+                    }
                 }
                 if self.cursor <= at {
                     // The recording was left behind while doing it.
@@ -1076,9 +1124,80 @@ impl Run {
                 by,
                 detail,
             }),
+            // Who launched it is in `run.created`, which the replay has.
+            LAUNCH if self.launched_from.is_some() => Asked::Launch,
             _ => return None,
         };
         Some((at, call.id.clone(), asked))
+    }
+
+    /// Put the launch this run was made by to its policy, before the
+    /// program is started: `run.created` says the run was launched, and
+    /// this is where the policy says whether it may be. The caller starts
+    /// the program only if the answer is yes, and finishes the run if it
+    /// is no, so a refused launch is a trace that says so and nothing else.
+    ///
+    /// Trace: `tool.call` on the `tether` server with the agent's name as
+    /// its argument, `policy.decision`, `tool.result`. The task is in none
+    /// of them. As with an amend, a rule that says `ask` refuses it.
+    pub async fn launch(&mut self) -> Result<Launched, RunError> {
+        self.ensure_running()?;
+        let id = format!("launch-{}", self.deps.clock.now_ms());
+        self.launch_as(id).await
+    }
+
+    async fn launch_as(&mut self, id: String) -> Result<Launched, RunError> {
+        let Some(from) = self.launched_from.clone() else {
+            return Err(RunError::NotLaunched);
+        };
+        let call = ToolCall {
+            id: id.clone(),
+            name: LAUNCH.to_owned(),
+            server: TETHER_SERVER.to_owned(),
+            arguments: json!({ "name": from.agent }),
+            external: false,
+        };
+        let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
+
+        let (verdict, asking) = self.deps.policy.decide(&call, &self.ctx()).for_operator();
+        self.record_decision(asked.seq, verdict.clone()).await?;
+
+        let (result, reason) = match verdict.decision {
+            Decision::Deny { reason } => {
+                let by = match (&verdict.rule, asking) {
+                    (Some(rule), true) => format!("denied by rule {rule} (ask_unsupported)"),
+                    (Some(rule), false) => format!("denied by rule {rule}"),
+                    (None, _) => "denied by policy".to_owned(),
+                };
+                (
+                    failed(&call, format!("{by}: launch by {}", from.by)),
+                    reason,
+                )
+            }
+            // Never an ask by here.
+            Decision::Allow | Decision::Ask { .. } => {
+                let said = format!("{} launched by {}", from.agent, from.by);
+                let result = ToolResult {
+                    id,
+                    content: Payload::Inline(said.into()),
+                    is_error: false,
+                    duration_ms: 0,
+                };
+                (result, String::new())
+            }
+        };
+        let allowed = !result.is_error;
+        if !allowed {
+            self.launch_refused = Some(reason.clone());
+        }
+        self.emit(Some(asked.seq), EventType::ToolResult(result))
+            .await?;
+        Ok(Launched {
+            seq: asked.seq,
+            allowed,
+            rule: verdict.rule,
+            reason,
+        })
     }
 
     /// Record one note and, if policy allows it, keep it for the agent.

@@ -120,6 +120,53 @@ pub struct McpServerConfig {
     pub timeout_secs: u64,
 }
 
+/// One `[[agent]]` table: a program the daemon may be asked to launch,
+/// by name. It is `tether run --endpoint` with its flags written down. The
+/// command line is all here; a launch gives the program a task in its
+/// environment and puts nothing into its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentSpec {
+    /// What a launch asks for it by, and what a rule on `tether.launch`
+    /// can read in the call's `name` argument.
+    pub name: String,
+    /// The program. Looked up on `PATH` unless it has a `/` in it.
+    pub command: String,
+    /// Its arguments, each given to the program as it is written.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Where it runs. Relative to the directory of this file, which is
+    /// also the default.
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// The policy file the run is held to. Relative to the directory of
+    /// this file. Default: this file.
+    #[serde(default)]
+    pub policy: Option<String>,
+    /// The provider the program's model requests go on to: `anthropic`,
+    /// `openai_compat`, or `fake` with a `script`.
+    #[serde(default = "default_provider")]
+    pub provider: String,
+    /// With `provider = "fake"`: a script whose replies stand in for the
+    /// provider. Relative to the directory of this file.
+    #[serde(default)]
+    pub script: Option<String>,
+    /// The program puts its tool calls through Tether, with the SDK or the
+    /// tool hook. Without this the run is model-only.
+    #[serde(default)]
+    pub reports_tools: bool,
+    /// The program reads the notes posted to its run.
+    #[serde(default)]
+    pub steerable: bool,
+}
+
+fn default_provider() -> String {
+    "anthropic".to_owned()
+}
+
+/// The providers a launched program's requests can go on to.
+pub const AGENT_PROVIDERS: [&str; 3] = ["anthropic", "openai_compat", "fake"];
+
 fn default_timeout() -> u64 {
     60
 }
@@ -149,6 +196,10 @@ pub struct PolicyConfig {
     pub rules: Vec<Rule>,
     /// External MCP servers to connect at run start, in file order.
     pub mcp_servers: Vec<McpServerConfig>,
+    /// The programs a launch can start, in file order. They decide nothing
+    /// about a run that is going: a policy is the same policy with or
+    /// without them.
+    pub agents: Vec<AgentSpec>,
 }
 
 #[derive(Deserialize)]
@@ -188,6 +239,8 @@ struct RawConfig {
     rules: Vec<RawRule>,
     #[serde(default, rename = "mcp_server")]
     mcp_servers: Vec<McpServerConfig>,
+    #[serde(default, rename = "agent")]
+    agents: Vec<AgentSpec>,
 }
 
 fn invalid(rule: &str, reason: impl Into<String>) -> PolicyError {
@@ -326,10 +379,69 @@ impl PolicyConfig {
                 return Err(at("`timeout_secs` must be at least 1".into()));
             }
         }
+        for (index, agent) in raw.agents.iter().enumerate() {
+            let at = |reason: String| PolicyError::InvalidAgent {
+                agent: if agent.name.is_empty() {
+                    format!("#{}", index + 1)
+                } else {
+                    agent.name.clone()
+                },
+                reason,
+            };
+            if agent.name.is_empty() {
+                return Err(at("`name` is empty".into()));
+            }
+            // A name is typed on a phone and matched by a rule's glob.
+            if agent.name.len() > 64
+                || !agent
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return Err(at(
+                    "`name` is at most 64 letters, digits, `_` and `-`".into()
+                ));
+            }
+            if raw.agents[..index].iter().any(|a| a.name == agent.name) {
+                return Err(at("another agent has the same name".into()));
+            }
+            if agent.command.is_empty() {
+                return Err(at("`command` is empty".into()));
+            }
+            if !AGENT_PROVIDERS.contains(&agent.provider.as_str()) {
+                return Err(at(format!(
+                    "`provider` is {:?}; it is one of {}",
+                    agent.provider,
+                    AGENT_PROVIDERS.join(", ")
+                )));
+            }
+            match (agent.provider.as_str(), &agent.script) {
+                ("fake", None) => {
+                    return Err(at("`provider = \"fake\"` needs a `script`".into()));
+                }
+                ("fake", Some(_)) | (_, None) => {}
+                (_, Some(_)) => {
+                    return Err(at("`script` is for `provider = \"fake\"`".into()));
+                }
+            }
+            let empty = |value: &Option<String>| value.as_deref() == Some("");
+            for (key, value) in [
+                ("cwd", &agent.cwd),
+                ("policy", &agent.policy),
+                ("script", &agent.script),
+            ] {
+                if empty(value) {
+                    return Err(at(format!(
+                        "`{key}` is empty; leave it out for the default"
+                    )));
+                }
+            }
+        }
         Ok(Self {
             budget: raw.budget,
             rules,
             mcp_servers: raw.mcp_servers,
+            agents: raw.agents,
         })
     }
 }

@@ -347,6 +347,14 @@ async function connect(socket: string): Promise<Stub> {
  * Options left out fall back to `TETHER_POLICY`, `TETHER_DIR` and
  * `TETHER_SOCKET`, which `tether run -- <command>` sets.
  *
+ * A program that was launched (`tether launch`, or a paired phone) has its
+ * run already: the daemon made it before starting the program, and names
+ * it in `TETHER_ATTACH`. The first run such a program starts is that run,
+ * with the policy, provider and `steerable` of the `[[agent]]` table it was
+ * launched from, whatever the options say. Its `answerToken` is empty: a
+ * launched program does not answer its own asks. What it was asked to do
+ * is in `TETHER_TASK`.
+ *
  * The daemon gives a run two secrets when it is created, and this object
  * holds both. One goes with every call it makes. The other is
  * `answerToken`: the only thing that can answer one of the run's asks.
@@ -387,6 +395,32 @@ export class Run {
     // The daemon may have another working directory: send absolute paths.
     const absolute = (given: string | undefined) => (given ? path.resolve(given) : "");
     const dir = path.resolve(options.dir || process.env.TETHER_DIR || DEFAULT_DIR);
+    // A launched program's run is in the daemon that launched it.
+    const launched = process.env.TETHER_ATTACH;
+    const token = process.env.TETHER_RUN_TOKEN;
+    if (launched && token && process.env.TETHER_SOCKET) {
+      // Never a daemon started now: the run is not in one.
+      const socket = path.resolve(process.env.TETHER_SOCKET);
+      const stub = open(socket);
+      try {
+        if (!(await ready(stub, 1000))) {
+          throw new TetherError(grpc.status.UNAVAILABLE, `no daemon is serving ${socket}`);
+        }
+        const attached = await unary<WireRun>(
+          stub,
+          "Attach",
+          { run_id: launched },
+          carrying(RUN_TOKEN, token),
+        );
+        // One run was launched, so one Run is it. Another started by this
+        // program, or by one it starts, is a run of its own.
+        delete process.env.TETHER_ATTACH;
+        return new Run(stub, attached);
+      } catch (error) {
+        stub.close();
+        throw toError(error);
+      }
+    }
     const socket = path.resolve(
       options.socket || process.env.TETHER_SOCKET || path.join(dir, "tetherd.sock"),
     );

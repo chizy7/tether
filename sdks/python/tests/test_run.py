@@ -375,3 +375,89 @@ def test_a_run_not_created_steerable_takes_no_notes(where):
     events = trace(run)
     assert "steerable" not in events[0]["data"]
     assert not [e for e in events if e["data"].get("server") == "tether"]
+
+
+LAUNCHED = """
+import os, sys
+import tether
+
+with tether.Run(policy="ignored.toml", provider="anthropic") as run:
+    assert run.answer_token == "", "a launched program answers none of its own asks"
+    assert "TETHER_ATTACH" not in os.environ
+    run.complete(model="fake-1", messages=[tether.user("Go.")])
+    written = {"path": "task.txt", "content": os.environ["TETHER_TASK"]}
+    wrote = run.call_tool(tether.ToolCall("w1", "write_file", written))
+    assert not wrote.is_error, wrote
+    run.finish(sys.argv[1:])
+"""
+
+
+def test_a_launched_program_takes_the_run_it_was_launched_for(where, monkeypatch):
+    """`Run()` in a program the daemon launched is the launched run, and
+    not a second one: the SDK finds it in `TETHER_ATTACH`."""
+    import time
+
+    from tether import _run
+
+    # The program runs beside its file and inherits the daemon's
+    # environment: it finds this SDK by an absolute path.
+    monkeypatch.setenv("PYTHONPATH", str(Path(tether.__file__).resolve().parents[1]))
+
+    (where / "agent.py").write_text(LAUNCHED)
+    (where / "script.json").write_text(
+        json.dumps({"replies": [[{"type": "text", "text": "On it."}]]})
+    )
+    (where / "tether.toml").write_text(
+        (POLICY % "deny")
+        + '\n[[agent]]\nname = "scribe"\n'
+        + f"command = {json.dumps(sys.executable)}\n"
+        + 'args = ["agent.py", "--careful", "two words"]\n'
+        + 'provider = "fake"\nscript = "script.json"\nreports_tools = true\n'
+    )
+    # A task a shell would act on, if one ever read it: all it could do is
+    # make an empty `marked` file.
+    task = "write this down; $(touch marked) `touch marked`"
+    socket = where / "runs" / "tetherd.sock"
+    channel = _run._connect(socket)
+    try:
+        token = (where / "runs" / "operator.token").read_text().strip()
+        result = _run.pb_grpc.TetherStub(channel).Launch(
+            _run.pb.LaunchRequest(
+                config_path=str(where / "tether.toml"),
+                name="scribe",
+                task=task,
+                dir=str(where / "runs"),
+            ),
+            metadata=(("x-tether-operator", token),),
+        )
+    finally:
+        channel.close()
+    assert result.launched, result
+
+    path = Path(result.run.trace_path)
+    for _ in range(400):
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        if events[-1]["type"] == "run.finished":
+            break
+        time.sleep(0.025)
+    else:
+        pytest.fail(f"never finished: {path.with_suffix('.log').read_text()}")
+    said = path.with_suffix(".log").read_text()
+
+    # One run, the launched one, with the program's calls in it.
+    assert [p.name for p in (where / "runs").glob("*.jsonl")] == [path.name]
+    created = events[0]["data"]
+    assert created["launched_from"]["agent"] == "scribe"
+    assert created["launched_from"]["by"] == "operator"
+    assert "write this down" not in json.dumps(events[0])
+    assert created["model"]["provider"] == "fake"
+    calls = [e["data"] for e in events if e["type"] == "tool.call"]
+    assert [(c["server"], c["name"]) for c in calls] == [
+        ("tether", "launch"),
+        ("sandbox", "write_file"),
+    ], said
+    assert calls[1]["arguments"]["content"] == task
+    assert (path.with_suffix(".workspace") / "task.txt").read_text() == task
+    # The program's arguments are the file's, and it finished its own run.
+    assert events[-1]["data"]["outcome"] == ["--careful", "two words"]
+    assert not (where / "marked").exists()

@@ -31,6 +31,30 @@ pub struct ForkParent {
     pub hash: String,
 }
 
+/// What a launched run was started from, in its `run.created` as
+/// `data.launched_from`: the `[[agent]]` table it names, and who asked.
+/// The task the program was given is not recorded, only its hash: the
+/// program may hold it private, and what it does with it is in the trace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchedFrom {
+    /// The `name` of the `[[agent]]` table.
+    pub agent: String,
+    /// SHA-256 of the task's UTF-8 bytes, in lowercase hex. Of nothing,
+    /// when no task was given.
+    pub task_sha256: String,
+    /// Who launched it: `operator`, or `link:<device>`.
+    pub by: String,
+    /// On a launch a paired device signed: the device's id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The device's signature over the launch, in lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// What `signature` was made with: `ecdsa_p256_sha256` or `ed25519`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_alg: Option<String>,
+}
+
 /// The states a run can be in. Every transition is a `run.state` event.
 ///
 /// See the state machine in `docs/ARCHITECTURE.md`.

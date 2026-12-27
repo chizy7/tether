@@ -179,6 +179,10 @@ fn from_daemon(failure: Failure) -> response::Kind {
     })
 }
 
+fn text_of(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
 fn parsed(ts: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(ts, &Rfc3339).ok()
 }
@@ -1076,7 +1080,7 @@ impl Engine {
             request::Kind::Steer(steer) => self.steer(device, steer).await,
             request::Kind::AmendBudget(amend) => self.amend_budget(device, amend).await,
             request::Kind::Fork(fork) => self.fork(device, fork).await,
-            request::Kind::Launch(launch) => self.launch(device, &launch),
+            request::Kind::Launch(launch) => self.launch(device, launch).await,
         }
     }
 
@@ -1113,6 +1117,9 @@ impl Engine {
                     id: state.project.id.clone(),
                     name: state.project.name.clone(),
                     daemon_online: state.online,
+                    // Read now: the file is the person's to edit, and the
+                    // list is what it has when the phone asks.
+                    agents: state.project.agents(),
                 })
                 .collect(),
             server_time_unix: now_unix(),
@@ -1551,16 +1558,54 @@ impl Engine {
         }
     }
 
-    /// `Launch` is in the protocol so that a phone is built against one
-    /// version of it. This link has no launch specs to start anything from.
-    fn launch(&mut self, device: &Device, launch: &remote::Launch) -> response::Kind {
-        if let Err(refusal) = session::check_timed(&mut self.nonces, device, launch, now_unix()) {
+    /// Start an agent of a project's file as a new run, and follow it.
+    ///
+    /// All the phone names is the project, the table and the task. The
+    /// file is the project's own `tether.toml` and the traces go where the
+    /// project's runs go; neither is the phone's to say.
+    async fn launch(&mut self, device: &Device, launch: remote::Launch) -> response::Kind {
+        if let Err(refusal) = session::check_timed(&mut self.nonces, device, &launch, now_unix()) {
             return Self::refused(device, "launch", &refusal);
         }
-        failure(
-            error::Code::Unsupported,
-            "this tether-link cannot launch an agent yet",
-        )
+        let Some(project) = self
+            .projects
+            .iter()
+            .position(|state| state.project.id == launch.project_id)
+        else {
+            return failure(error::Code::NotFound, "no such project");
+        };
+        let request = proto::LaunchRequest {
+            config_path: text_of(&self.projects[project].project.config()),
+            name: launch.name,
+            task: launch.task,
+            // Beside the daemon, where this link looks for the project's runs.
+            dir: String::new(),
+            device: device.device_id.clone(),
+            signature: launch.signature,
+            signature_alg: device.signing_alg.clone(),
+        };
+        match self.projects[project].daemon.launch(request).await {
+            Ok(proto::LaunchResult {
+                run: Some(summary), ..
+            }) => {
+                let run_id = summary.run_id.clone();
+                self.runs.insert(
+                    run_id.clone(),
+                    Run {
+                        project,
+                        news_from: 0,
+                        summary,
+                        events: Vec::new(),
+                        following: false,
+                    },
+                );
+                self.follow(&run_id);
+                self.tell_watchers(&run_id);
+                response::Kind::Launched(self.run_summary(&self.runs[&run_id]))
+            }
+            Ok(_) => failure(error::Code::Unknown, "the daemon launched no run"),
+            Err(failure_) => from_daemon(failure_),
+        }
     }
 }
 

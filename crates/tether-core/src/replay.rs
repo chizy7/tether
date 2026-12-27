@@ -422,6 +422,11 @@ impl Recording {
             .count() as u64
     }
 
+    /// What the run was launched from, if it was launched.
+    pub fn launched_from(&self) -> Option<tether_types::LaunchedFrom> {
+        serde_json::from_value(self.created()["launched_from"].clone()).ok()
+    }
+
     /// Whether the run was created by an agent that reads its notes.
     pub fn steerable(&self) -> bool {
         self.created()["steerable"].as_bool().unwrap_or(false)

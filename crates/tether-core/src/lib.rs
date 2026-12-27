@@ -49,5 +49,7 @@ pub use replay::{
     ForkPoint, Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext, ResumePlan,
     Timeline,
 };
-pub use run::{AgentCall, ResumeFrom, Run, RunConfig, RunDeps, RunError, SandboxRef, AGENT_SERVER};
+pub use run::{
+    AgentCall, Launched, ResumeFrom, Run, RunConfig, RunDeps, RunError, SandboxRef, AGENT_SERVER,
+};
 pub use steer::{Note, Posted, Steer, Steers, MAX_NOTE_BYTES};

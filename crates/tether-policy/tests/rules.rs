@@ -724,3 +724,79 @@ command = "true"
     assert_eq!(server, "tether");
     assert!(reason.contains("tether.budget.amend"), "{reason}");
 }
+
+#[test]
+fn agent_tables_parse_with_their_defaults_and_say_what_is_wrong_with_them() {
+    let config = PolicyConfig::from_toml(
+        r#"
+[[rule]]
+name = "no-fixer-from-phones"
+match = { tool = "tether.launch" }
+action = "deny"
+
+[[agent]]
+name = "fixer"
+command = "python3"
+args = ["agent.py", "--careful", "a b; c"]
+
+[[agent]]
+name = "scripted_one"
+command = "./run.sh"
+cwd = "agents"
+policy = "strict.toml"
+provider = "fake"
+script = "replies.json"
+reports_tools = true
+steerable = true
+"#,
+    )
+    .expect("parses");
+    assert_eq!(config.agents.len(), 2);
+    let fixer = &config.agents[0];
+    assert_eq!(fixer.name, "fixer");
+    assert_eq!(fixer.command, "python3");
+    // Arguments are kept as written: one argument each, never split.
+    assert_eq!(fixer.args, ["agent.py", "--careful", "a b; c"]);
+    assert_eq!(fixer.provider, "anthropic");
+    assert_eq!(
+        (&fixer.cwd, &fixer.policy, &fixer.script),
+        (&None, &None, &None)
+    );
+    assert!(!fixer.reports_tools && !fixer.steerable);
+    let scripted = &config.agents[1];
+    assert_eq!(scripted.cwd.as_deref(), Some("agents"));
+    assert_eq!(scripted.policy.as_deref(), Some("strict.toml"));
+    assert_eq!(scripted.script.as_deref(), Some("replies.json"));
+    assert!(scripted.reports_tools && scripted.steerable);
+    // The tables are no part of how a call is decided.
+    assert_eq!(config.rules.len(), 1);
+
+    let wrong = |table: &str| {
+        PolicyConfig::from_toml(&format!("[[agent]]\n{table}\n"))
+            .expect_err("refused")
+            .to_string()
+    };
+    assert!(wrong("command = \"x\"").contains("missing field `name`"));
+    assert!(wrong("name = \"a\"").contains("missing field `command`"));
+    assert!(wrong("name = \"\"\ncommand = \"x\"").contains("[[agent]] #1: `name` is empty"));
+    assert!(wrong("name = \"a b\"\ncommand = \"x\"").contains("letters, digits"));
+    assert!(wrong("name = \"a\"\ncommand = \"\"").contains("[[agent]] a: `command` is empty"));
+    // A key the file does not have is an error, as everywhere in it: a
+    // misspelt `args` must not launch the program with none.
+    assert!(wrong("name = \"a\"\ncommand = \"x\"\nargv = [\"y\"]").contains("unknown field `argv`"));
+    assert!(wrong("name = \"a\"\ncommand = \"x\"\nenv = [\"K\"]").contains("unknown field `env`"));
+    // One string is one program, not a command line to be split.
+    assert!(wrong("name = \"a\"\ncommand = \"x\"\nargs = \"y z\"").contains("invalid type"));
+    assert!(
+        wrong("name = \"a\"\ncommand = \"x\"\nprovider = \"gemini\"").contains("one of anthropic")
+    );
+    assert!(
+        wrong("name = \"a\"\ncommand = \"x\"\nprovider = \"fake\"").contains("needs a `script`")
+    );
+    assert!(
+        wrong("name = \"a\"\ncommand = \"x\"\nscript = \"s.json\"").contains("is for `provider")
+    );
+    assert!(wrong("name = \"a\"\ncommand = \"x\"\ncwd = \"\"").contains("`cwd` is empty"));
+    let twice = "name = \"a\"\ncommand = \"x\"\n\n[[agent]]\nname = \"a\"\ncommand = \"y\"";
+    assert!(wrong(twice).contains("another agent has the same name"));
+}

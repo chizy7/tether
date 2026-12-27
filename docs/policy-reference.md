@@ -1,7 +1,7 @@
 # Policy reference
 
-`tether.toml` is one file with three kinds of table: `[budget]`, `[[rule]]`
-and `[[mcp_server]]`. All are optional. A file with no rules asks a person
+`tether.toml` is one file with four kinds of table: `[budget]`, `[[rule]]`,
+`[[mcp_server]]` and `[[agent]]`. All are optional. A file with no rules asks a person
 about every call. Unknown keys are errors, so a typo cannot silently turn a
 rule into a catch-all. The file is recorded whole in the trace's first
 event, so never write a secret in it; `${NAME}` in a header is filled from
@@ -80,13 +80,15 @@ either way.
 ### The `tether` server
 
 What the operator asks of a run that is going is put to the rules as a call
-on a server named `tether`. It has two tools in 0.8. `budget.amend` has the
+on a server named `tether`. It has three tools in 0.8. `budget.amend` has the
 arguments `{field, to}`: `field` is the `[budget]` key and `to` the new
 limit. `steer` has the argument `{text}`: a note posted for the run's agent
 to read, which Tether hands to the agent when it asks and puts in no model
-request. No agent can call either and they are in no tool list; they are
-made by `tether budget amend` and `tether steer`, or by a paired phone,
-with the daemon's operator credential.
+request. `launch` has the argument `{name}`: the [`[[agent]]`](#agent) table
+a new run is being started from, put to that run's own policy before its
+program is started. No agent can call any of them and they are in no tool
+list; they are made by `tether budget amend`, `tether steer` and `tether
+launch`, or by a paired phone, with the daemon's operator credential.
 
 ```toml
 [[rule]]
@@ -107,11 +109,11 @@ A rule matches a note by the call's name and not by what the note says:
 neither. A refused note is recorded with its text, on the `tool.call`.
 
 A rule with no `match`, or with `tool = "*"`, matches these calls like any
-other, so a catch-all `deny` at the end of a file refuses amends and notes
-too. Where
+other, so a catch-all `deny` at the end of a file refuses amends, notes and
+launches too. Where
 no rule fits, a call on `tether` is allowed and not asked about: it comes
 from the operator credential and never from the agent, so there is nobody
-further to ask. An `ask` rule cannot hold an amend or a note for an answer
+further to ask. An `ask` rule cannot hold an amend, a note or a launch for an answer
 in 0.8. It refuses it, and the decision recorded is a `deny` whose reason starts
 `ask_unsupported` and names the rule; write `allow` or `deny`.
 
@@ -189,6 +191,76 @@ result is returned and the server is not started. `replay` and `resume`
 start a trace's recorded servers only with `--trust-recorded-servers`,
 because a stdio server is a command to run and a trace can come from
 anyone.
+
+## `[[agent]]`
+
+A program that can be launched by name: `tether launch <name>`, or a paired
+phone. A table is `tether run --endpoint` with its flags written down, so
+that a launch has nothing to say but which table and what to do. `tether
+agents` lists the tables of a file.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | required | What a launch asks for, and what the call `tether.launch` has as its `name`. At most 64 letters, digits, `_` and `-`; no two tables share one |
+| `command` | string | required | The program. Found on `PATH` unless it has a `/` in it |
+| `args` | list of strings | `[]` | Its arguments. Each is given to the program as written: there is no shell, so nothing is split, expanded or globbed |
+| `cwd` | string | the file's directory | Where the program runs. Relative to the file's directory |
+| `policy` | string | this file | The policy the run is held to. Relative to the file's directory |
+| `provider` | `anthropic` \| `openai_compat` \| `fake` | `anthropic` | Where the program's model requests go on to, as `tether run --provider` |
+| `script` | string | none | With `provider = "fake"`: the file of scripted replies. Relative to the file's directory |
+| `reports_tools` | boolean | `false` | The program puts its tool calls through Tether, with an SDK or the tool hook. Without it the run is recorded as model-only, as `tether run --endpoint` without `--tool-hook` is |
+| `steerable` | boolean | `false` | The program reads the notes posted to its run, so `tether steer` and a phone may post them |
+
+```toml
+[[agent]]
+name = "fixer"
+command = "python3"
+args = ["agents/fixer.py", "--careful"]
+policy = "policies/fixer.toml"
+reports_tools = true
+
+[[rule]]
+name = "only-the-fixer"
+match = { tool = "tether.launch" }
+action = "deny"
+reason = "nothing is launched under this policy"
+```
+
+**The command line is the file's.** A launch carries a name and a task and
+nothing else. The task reaches the program in its environment, as
+`TETHER_TASK`, and is put into no argument, so nothing a phone sends can
+become part of a command. What the program does with its task is the
+program's business and shows in its calls. The task itself is not recorded
+by Tether: `run.created` has `launched_from` with the table's name, who
+asked and the task's SHA-256.
+
+**A launch goes through policy before anything starts.** The daemon makes
+the run, held to the table's `policy`, and puts the call `tether.launch`
+`{name}` to it. Allowed, and the program is started. Refused, and the run
+is finished there with nothing started: its trace is `run.created`, the
+call, the decision and a `run.state` whose reason starts `launch refused`.
+As for every call on `tether`, no rule means allow and a rule that says
+`ask` refuses. Writing the table is what makes a program launchable; a
+`deny` on `tether.launch` in a table's policy is how to switch one off
+without deleting it. In the example above `fixer` runs under its own
+policy, so the `deny` in this file does not reach it.
+
+**What the program is given.** Its own run, already made: `TETHER_RUN`,
+`TETHER_RUN_TOKEN`, `TETHER_TRACE`, `TETHER_ENDPOINT`, and the provider's
+base URL and key variables set to the daemon's endpoint and the run's
+token, as `tether run --endpoint` sets them. A program that uses a Tether
+SDK gets that same run from `Run()`, by `TETHER_ATTACH`, and makes no
+second one. It is given none of the provider keys the daemon holds:
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `OPENAI_API_KEY` are the
+run's token or absent. The rest of its environment is the daemon's. What
+it prints goes to `<run>.log` beside the trace. The run finishes when the
+program exits, with `{"exit_code": n}` as its outcome unless the program
+finished it itself; a program still going five seconds after its run has
+halted is stopped. A task is at most 32768 bytes.
+
+A table is no part of how a call is decided, and a file means the same to
+`tether run` with or without its tables. They are in the recorded policy
+like the rest of the file, so an argument is no place for a secret.
 
 ## Where the policy is recorded
 

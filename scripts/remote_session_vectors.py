@@ -33,7 +33,7 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 out = Path(__file__).resolve().parent.parent / "proto" / "remote-session-vectors.json"
 
-PROTOCOL_VERSION = "0.3.0"
+PROTOCOL_VERSION = "0.4.0"
 # What the phone of the recorded sessions says in its Hello. It is a 0.2.1
 # phone and stays one: a 0.3 link serves it, and the sealed bytes of every
 # session here are the ones the file has had since 0.2.1.

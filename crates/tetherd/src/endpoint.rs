@@ -164,7 +164,9 @@ impl Refused {
             RunError::NoSuchCall(_) => (StatusCode::NOT_FOUND, "not_found_error"),
             RunError::Model(_) => (StatusCode::BAD_GATEWAY, "api_error"),
             RunError::Tools(_) => (StatusCode::SERVICE_UNAVAILABLE, "api_error"),
-            RunError::Trace(_) => (StatusCode::INTERNAL_SERVER_ERROR, "api_error"),
+            RunError::Trace(_) | RunError::NotLaunched => {
+                (StatusCode::INTERNAL_SERVER_ERROR, "api_error")
+            }
         };
         problem(status, kind, error)
     }

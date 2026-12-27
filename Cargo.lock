@@ -2668,6 +2668,7 @@ dependencies = [
  "time",
  "tokio",
  "toml",
+ "tonic",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2818,6 +2819,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tether-core",
  "tether-mcp",

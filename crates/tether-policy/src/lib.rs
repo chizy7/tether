@@ -13,7 +13,7 @@ pub mod kill;
 pub mod rules;
 
 pub use budget::Limits;
-pub use config::{OnTimeout, PolicyConfig};
+pub use config::{AgentSpec, OnTimeout, PolicyConfig, AGENT_PROVIDERS};
 pub use kill::KillSwitch;
 pub use rules::RulePolicy;
 
@@ -27,6 +27,8 @@ pub enum PolicyError {
     InvalidBudget { key: &'static str, reason: String },
     #[error("[[mcp_server]] {server}: {reason}")]
     InvalidMcpServer { server: String, reason: String },
+    #[error("[[agent]] {agent}: {reason}")]
+    InvalidAgent { agent: String, reason: String },
 }
 
 /// Per-run context a rule may consult: budget so far, step, agent id.
