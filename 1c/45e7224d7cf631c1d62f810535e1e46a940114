@@ -1,0 +1,169 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_e1b54db812060f 14
+README.md
+  s_830eda70c48de9::t_e1b54db812060f 297-304
+docs/PLAN.md
+  s_830eda70c48de9::t_e1b54db812060f 114
+docs/README.md
+  s_830eda70c48de9::t_e1b54db812060f 13-14
+docs/SUMMARY.md
+  s_830eda70c48de9::t_f3486cacbc2bd5 10
+docs/remote-phone.md
+  s_830eda70c48de9::t_f3486cacbc2bd5 6-8,120-127,146-154
+docs/steering.md
+  s_830eda70c48de9::t_4d4963bf5bef47 1-105,107-236,238-254
+  s_830eda70c48de9::t_f3486cacbc2bd5 106
+  s_830eda70c48de9::t_0eae07756313fe 237
+docs/wrapping-your-agent.md
+  s_830eda70c48de9::t_f3486cacbc2bd5 139-142
+examples/steers/README.md
+  s_830eda70c48de9::t_e1b54db812060f 1-112
+examples/steers/agent.py
+  s_830eda70c48de9::t_6b21c49f5ae560 1-74
+examples/steers/demo.tape
+  s_830eda70c48de9::t_d8c2b51700a431 1-6,9-16,18-19,23,25,35-36,46-47,49-50,52-53,55-56,58-66,70-71,73-74
+  s_830eda70c48de9::t_33a5c859f31e79 7-8,17,22,24,33-34,37-45,48,51,54,67-69,72,75-78
+  s_830eda70c48de9::t_d3720b59476611 20-21
+  s_830eda70c48de9::t_3190040b06a696 26-32
+  s_830eda70c48de9::t_cb9063e1e060ee 57
+examples/steers/half.toml
+  s_830eda70c48de9::t_6b21c49f5ae560 1-17
+examples/steers/rest.json
+  s_830eda70c48de9::t_6b21c49f5ae560 1,3-11
+  s_830eda70c48de9::t_17bdbb49ad20b5 2
+examples/steers/script.json
+  s_830eda70c48de9::t_6b21c49f5ae560 1-16
+examples/steers/tether.toml
+  s_830eda70c48de9::t_6b21c49f5ae560 1-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "1c45e7224d7cf631c1d62f810535e1e46a940114",
+  "branch": "steering-docs",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:98bbb082d5765fcc3ac52405c4393af3dec2d911f9e2cad786d306bb9297f1dc",
+      "total_additions": 640,
+      "total_deletions": 30,
+      "accepted_lines": 617,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:98bbb082d5765fcc3ac52405c4393af3dec2d911f9e2cad786d306bb9297f1dc",
+      "stats": {
+        "total_additions": 640,
+        "total_deletions": 30,
+        "accepted_lines": 617,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 8,
+            "total_deletions": 0,
+            "accepted_lines": 8,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/README.md": {
+            "total_additions": 2,
+            "total_deletions": 0,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "docs/SUMMARY.md": {
+            "total_additions": 1,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/remote-phone.md": {
+            "total_additions": 20,
+            "total_deletions": 5,
+            "accepted_lines": 20,
+            "overriden_lines": 0
+          },
+          "docs/steering.md": {
+            "total_additions": 256,
+            "total_deletions": 2,
+            "accepted_lines": 254,
+            "overriden_lines": 0
+          },
+          "docs/wrapping-your-agent.md": {
+            "total_additions": 4,
+            "total_deletions": 1,
+            "accepted_lines": 4,
+            "overriden_lines": 0
+          },
+          "examples/steers/README.md": {
+            "total_additions": 112,
+            "total_deletions": 0,
+            "accepted_lines": 112,
+            "overriden_lines": 0
+          },
+          "examples/steers/agent.py": {
+            "total_additions": 74,
+            "total_deletions": 0,
+            "accepted_lines": 74,
+            "overriden_lines": 0
+          },
+          "examples/steers/demo.tape": {
+            "total_additions": 99,
+            "total_deletions": 21,
+            "accepted_lines": 78,
+            "overriden_lines": 0
+          },
+          "examples/steers/half.toml": {
+            "total_additions": 17,
+            "total_deletions": 0,
+            "accepted_lines": 17,
+            "overriden_lines": 0
+          },
+          "examples/steers/rest.json": {
+            "total_additions": 11,
+            "total_deletions": 0,
+            "accepted_lines": 11,
+            "overriden_lines": 0
+          },
+          "examples/steers/script.json": {
+            "total_additions": 16,
+            "total_deletions": 0,
+            "accepted_lines": 16,
+            "overriden_lines": 0
+          },
+          "examples/steers/tether.toml": {
+            "total_additions": 18,
+            "total_deletions": 0,
+            "accepted_lines": 18,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"1c45e7224d7cf631c1d62f810535e1e46a940114","tree":"58adf0bf40db1f58215059578c5777b06baa3c34","files":{"CHANGELOG.md":"18ce44a58beda4d68fa6ad0e8cea84c639fbd5fb","README.md":"a7b93d2eb64944fc43e88a4d46315a936ede7d12","docs/PLAN.md":"e44f0b7bcc9170b9352330a55237bb11f62b9cbc","docs/README.md":"dcf7c824eee5e34281fbe67429e68a4adeb71799","docs/SUMMARY.md":"9e4c4b19507f6dcf2ff862240e28d675d6a6d0c8","docs/remote-phone.md":"233d7939df388556b17a06d24ab4c9b33b7cfc76","docs/steering.md":"ddf00b8ae1867e8ab60414b7639f26a90d40fe12","docs/wrapping-your-agent.md":"6b486081448d44f80a22afe6b7227ee362052cfc","examples/steers/README.md":"923e892fa99ed6131a12b4ddbf0740ad1c389462","examples/steers/agent.py":"75fd3e9f91f099ff11d26fcc6e38fe958ee190c8","examples/steers/demo.tape":"ae489d687271ad33ec2dfa9eae8840da0ee8fade","examples/steers/half.toml":"567e6639e6d5df8fce975c82b86e0d55e33ab2d7","examples/steers/rest.json":"21156e30dd4a2095be131d07675227c83b7747e0","examples/steers/script.json":"c6f39068bc01f28243f851178938afa3667ee0ac","examples/steers/tether.toml":"78eef1c789a2a5fc5163b4850fcc5088fcaae165"},"digest":"d4491373baf2449854ad14d4fc84011da6a69bc649f92a2ddcaf278b68b8dbb3"}
+}
