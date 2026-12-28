@@ -1,0 +1,82 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_a2328ad9df58b5 9
+crates/tether-core/src/ask.rs
+  s_830eda70c48de9::t_241c006ae72a82 26
+crates/tether-core/src/replay.rs
+  s_830eda70c48de9::t_9f46657a7ca8b8 1477-1478
+crates/tether-core/tests/rerun.rs
+  s_830eda70c48de9::t_9f46657a7ca8b8 633-814
+docs/TRACE_FORMAT.md
+  s_830eda70c48de9::t_a2328ad9df58b5 510
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "bd252ca1d943e5d9d7c2c717d41961f369ead287",
+  "branch": "rerun",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:6bc24faeed9233f234c6de7f8f4d8319ffb112bb0429a0495702e7e65ad87c04",
+      "total_additions": 186,
+      "total_deletions": 4,
+      "accepted_lines": 187,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:6bc24faeed9233f234c6de7f8f4d8319ffb112bb0429a0495702e7e65ad87c04",
+      "stats": {
+        "total_additions": 186,
+        "total_deletions": 4,
+        "accepted_lines": 187,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/ask.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/src/replay.rs": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 2,
+            "overriden_lines": 0
+          },
+          "crates/tether-core/tests/rerun.rs": {
+            "total_additions": 182,
+            "total_deletions": 0,
+            "accepted_lines": 182,
+            "overriden_lines": 0
+          },
+          "docs/TRACE_FORMAT.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"bd252ca1d943e5d9d7c2c717d41961f369ead287","tree":"8e0ee41fa8c047ab415c4e55a3ca572333bff12d","files":{"CHANGELOG.md":"b99f43bd38f8491d5f0e4f04ae0cfb8ca9627617","crates/tether-core/src/ask.rs":"c4b7d692460728a6efd0104568d9c6d49170bf0b","crates/tether-core/src/replay.rs":"f46b27aebdbd7c1b0903d4a7510e0b6cb41c20f7","crates/tether-core/tests/rerun.rs":"07342f843b1f30024abaef104a9812e2faf62e1c","docs/TRACE_FORMAT.md":"dc2a14b0c91db2ec1867b17b5661a2f2644cb78f"},"digest":"b16842098f119d01410d67a98691b38b3af5c6582136e6239d357ed167d75651"}
+}
