@@ -37,6 +37,7 @@ pub mod ask;
 pub mod fork;
 pub mod queue;
 pub mod replay;
+pub mod rerun;
 pub mod resume;
 pub mod run;
 pub mod steer;
@@ -44,12 +45,13 @@ pub mod tools;
 mod trace_task;
 
 pub use amend::{Amend, Amended, Amends};
-pub use ask::{AnswerDetail, Answerer, AskOutcome, AskRequest, Unattended};
+pub use ask::{About, AnswerDetail, Answerer, AskOutcome, AskRequest, Unattended};
 pub use replay::{
-    ForkPoint, Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext, ResumePlan,
-    Timeline,
+    Driver, ForkPoint, Live, Recording, ReplayError, ReplayParts, ReplayState, ResumeNext,
+    ResumePlan, Timeline,
 };
 pub use run::{
     AgentCall, Launched, ResumeFrom, Run, RunConfig, RunDeps, RunError, SandboxRef, AGENT_SERVER,
+    DIVERGED,
 };
 pub use steer::{Note, Posted, Steer, Steers, MAX_NOTE_BYTES};

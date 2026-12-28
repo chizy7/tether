@@ -79,6 +79,23 @@ service Tether {
   // environment, so the program's calls go to the run that was launched
   // and not to a second one. Takes the run's token.
   rpc Attach(RunRef) returns (Run);
+  // Make a run that an agent's program, started again, is answered from a
+  // recording of. The caller starts the program with TETHER_ATTACH as a
+  // launch does, and the program's first Run is this run. Each Complete,
+  // CallTool and TakeSteers is answered from the recording for as long as
+  // the program asks what the recorded run asked: no provider is called
+  // and no tool runs. Once the recording has given all it has, the next
+  // request is answered live. A request the recording has no answer to
+  // before that is a divergence: it is recorded, and the run halts with a
+  // reason that starts `diverged`, unless `live_after_divergence`. The new
+  // trace is complete on its own, and its run.created names the recording
+  // as `parent` with `mode: "rerun"`. While the run is on its recording,
+  // AmendBudget and Steer answer FAILED_PRECONDITION: the recorded ones
+  // are brought back where they were. Takes the operator credential and
+  // nothing else. FAILED_PRECONDITION for a recording that cannot be
+  // rerun, which is one whose agent ran its own tools, a fork, and a run
+  // that was resumed.
+  rpc Rerun(RerunRequest) returns (Run);
 }
 
 // Every call about a run carries that run's token as metadata, under the key
@@ -266,6 +283,34 @@ message ForkRequest {
   string device = 5;
   bytes signature = 6;
   string signature_alg = 7;
+}
+
+message RerunRequest {
+  // The trace to answer from, as a path the daemon can read. It is only
+  // read.
+  string trace_path = 1;
+  // The policy the run is held to, as the text of a policy file. Empty
+  // keeps the recording's, evaluated again. It may change rules and
+  // budgets, and must name the MCP servers the recording had.
+  string policy = 2;
+  // Where the new trace goes. Empty: `<dir>/<run id>.jsonl`.
+  string out_path = 3;
+  // Where the new trace goes when `out_path` is empty. Empty: the daemon's
+  // own directory.
+  string dir = 4;
+  // Hand the run to the live model and tools when the program diverges,
+  // where the default is to halt it there.
+  bool live_after_divergence = 5;
+  // Start the MCP servers the recording's own policy names, if the run
+  // goes live and calls one. Off, such a call fails and says why: a stdio
+  // server is a command, and a trace is not trusted to run one. Servers
+  // named by a `policy` given here are the caller's and are started.
+  bool trust_recorded_servers = 6;
+  // Replies that stand in for the provider once the run is live, as in
+  // CreateRun with the provider `fake`. Empty: the recorded provider, with
+  // the key this daemon holds. A daemon with no key still answers the
+  // recorded part; the first live request then halts the run.
+  string script_path = 7;
 }
 
 message LaunchRequest {

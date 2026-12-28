@@ -90,6 +90,40 @@ Things to know:
 - The package is CommonJS and has its own type declarations. It can be
   imported from an ES module.
 
+## Running it again
+
+`tether rerun <run>.jsonl -- node agent.js` starts your program again and
+answers it from a recording of an earlier run of it. Nothing changes in your
+code: the first `Run.start(...)` the program makes is the run that is answered
+from the recording, whatever options it is given, as for a launched
+program. `complete`, `callTool` and `steer` return what they returned in
+the recorded run, with no provider called and no tool run, for as long as
+the program asks what it asked then. When the recording has given all it
+has, the next call is live. When the program asks something else before
+that, the run halts as `diverged` and `tether rerun` says which request and
+which message differs.
+
+So a program that is to be rerun must ask the same questions in the same
+order. What usually breaks that:
+
+- **The date or the time in a prompt.** The second run sends another one.
+  Leave it out, or take it from something the run recorded, such as a tool
+  result.
+- **A shuffled or unordered list.** The keys of an object built in another order, a
+  shuffle, or results from `Promise.race` and its like as they settle. Sort before it goes in a
+  message.
+- **A directory listing, a hostname, a temporary path** read by the program
+  itself. Read it through a tool (`list_dir`, `exec`): a tool's result is
+  recorded and comes back the same, where `fs.readdirSync` reads today's disk.
+- **Tool calls made in another order.** Calls are matched by name and
+  arguments, so two calls swapped still match, but the results then go back
+  to the model in another order and the next request differs.
+
+A rerun is for a program whose tools Tether runs, which is every program
+that uses `run.callTool`. A recording made through the model endpoint
+(`tether run --endpoint`) is refused: that program runs its own tools, and
+run again it would run them again for real.
+
 ## Develop
 
 ```

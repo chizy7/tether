@@ -14,6 +14,7 @@ mod fork;
 mod pack;
 mod policy_test;
 mod replay;
+mod rerun;
 mod resume;
 mod run;
 mod steer;
@@ -456,6 +457,62 @@ enum Cmd {
         #[arg(long)]
         trust_recorded_servers: bool,
     },
+    /// Run an agent's program again, answered from a recording of it.
+    ///
+    /// The command after `--` is started as `tether run -- <command>`
+    /// starts it, and its first run is one the daemon answers from the
+    /// recording: every model request and tool call it makes gets the
+    /// recorded answer for as long as it asks what the recorded run asked.
+    /// No provider is called and no tool runs, so that part costs nothing
+    /// and needs no key. Where `tether replay` plays a trace back whatever
+    /// the agent's code does today, this runs the code.
+    ///
+    /// When the program has been given everything in the recording and
+    /// asks for more, the run goes on live: the real model, and real tools
+    /// in a fresh workspace brought to where the recording left its own.
+    /// When it asks something the recording has no answer to before that,
+    /// it has diverged: the request is recorded, the run halts with the
+    /// reason `diverged`, and this says which request and which message
+    /// differs. `--live-after-divergence` carries on live from there
+    /// instead.
+    ///
+    /// The new trace is complete on its own, and names the recording in
+    /// its first event. A rerun is for a run whose tools Tether ran: a
+    /// recording of a program that ran its own (`tether run --endpoint`)
+    /// is refused, since run again it would run them again for real. So
+    /// are a fork and a run that was resumed. Exits with the program's
+    /// status, or 2 if it diverged and was stopped.
+    Rerun {
+        /// Path of the `<run>.jsonl` to answer from, or a packed trace.
+        run: String,
+        /// Hold the run to this policy in place of the recorded one. The
+        /// MCP servers it names must be the ones the recording had.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// After a divergence, carry on against the live model and tools.
+        /// Without this the run halts there.
+        #[arg(long)]
+        live_after_divergence: bool,
+        /// Where to write the new trace. Default: `<dir>/<run id>.jsonl`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// A script to stand in for the live model, as in `tether run`,
+        /// once the run has left its recording. Its replies are the ones
+        /// still to come.
+        #[arg(long)]
+        script: Option<PathBuf>,
+        /// Start the MCP servers the recorded policy names, if the run goes
+        /// live and calls one. Only right for a trace you made: a stdio
+        /// server is a command to run.
+        #[arg(long)]
+        trust_recorded_servers: bool,
+        /// Where the daemon is, and where the new trace goes.
+        #[arg(long, default_value = ".tether")]
+        dir: PathBuf,
+        /// The agent's program and its arguments, after `--`.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
     /// Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`.
     ///
     /// For a fork, the parent's trace beside it is checked too, up to the
@@ -700,6 +757,35 @@ async fn main() -> anyhow::Result<()> {
             let (policy, script) = (policy.as_deref(), script.as_deref());
             resume::resume(&run, policy, script, trust_recorded_servers).await
         }
+        Cmd::Rerun {
+            run,
+            policy,
+            live_after_divergence,
+            out,
+            script,
+            trust_recorded_servers,
+            dir,
+            command,
+        } => {
+            let options = rerun::Options {
+                run,
+                policy,
+                live: live_after_divergence,
+                out,
+                script,
+                trust_recorded_servers,
+                dir,
+                command,
+            };
+            match rerun::rerun(options).await {
+                Ok(rerun::Outcome::Ran(status)) => std::process::exit(status),
+                Ok(rerun::Outcome::Diverged) => std::process::exit(2),
+                Err(e) => {
+                    eprintln!("Error: {e:#}");
+                    std::process::exit(1)
+                }
+            }
+        }
         Cmd::Fork {
             run,
             at,
@@ -819,6 +905,12 @@ pub(crate) fn describe(event: &Event) -> (&str, String) {
                 line.push_str(&format!(
                     ", forked from {} after step {} (its seq {}, {})",
                     parent.run_id, parent.step, parent.seq, parent.hash
+                ));
+            }
+            if let Some(recording) = tether_trace::fork::rerun_of(event) {
+                line.push_str(&format!(
+                    ", a rerun answered from {} (parent.mode = \"rerun\"; its {} steps, to seq {}, {})",
+                    recording.run_id, recording.step, recording.seq, recording.hash
                 ));
             }
             let from =

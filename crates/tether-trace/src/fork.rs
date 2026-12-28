@@ -35,12 +35,26 @@ pub const FORKED: &str = "forked";
 /// a made-up trace can ask for.
 const MAX_DEPTH: usize = 64;
 
-/// The parent a `run.created` names, if the run is a fork.
-pub fn parent_of(created: &Event) -> Option<ForkParent> {
+/// What a `run.created` has as its `parent`, whatever its `mode`.
+fn named_by(created: &Event) -> Option<ForkParent> {
     match &created.body {
         EventType::RunCreated(data) => serde_json::from_value(data.get("parent")?.clone()).ok(),
         _ => None,
     }
+}
+
+/// The parent a `run.created` names, if the run is a fork: a `parent` with
+/// no `mode`, whose events the run carries by reference. A `parent` with a
+/// `mode` names no events of this run's, and is not one.
+pub fn parent_of(created: &Event) -> Option<ForkParent> {
+    named_by(created).filter(ForkParent::by_reference)
+}
+
+/// The recording a `run.created` names, if the run is a rerun: a `parent`
+/// whose `mode` is `rerun`. Such a trace is complete on its own, and the
+/// recording is never opened to read it.
+pub fn rerun_of(created: &Event) -> Option<ForkParent> {
+    named_by(created).filter(|parent| parent.mode.as_deref() == Some(tether_types::RERUN))
 }
 
 /// Whether `run_id` can be the name of a trace beside another: a plain

@@ -112,6 +112,11 @@ class TetherStub:
                 request_serializer=tether__pb2.RunRef.SerializeToString,
                 response_deserializer=tether__pb2.Run.FromString,
                 _registered_method=True)
+        self.Rerun = channel.unary_unary(
+                '/tether.v1.Tether/Rerun',
+                request_serializer=tether__pb2.RerunRequest.SerializeToString,
+                response_deserializer=tether__pb2.Run.FromString,
+                _registered_method=True)
 
 
 class TetherServicer:
@@ -268,6 +273,28 @@ class TetherServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def Rerun(self, request, context):
+        """Make a run that an agent's program, started again, is answered from a
+        recording of. The caller starts the program with TETHER_ATTACH as a
+        launch does, and the program's first Run is this run. Each Complete,
+        CallTool and TakeSteers is answered from the recording for as long as
+        the program asks what the recorded run asked: no provider is called
+        and no tool runs. Once the recording has given all it has, the next
+        request is answered live. A request the recording has no answer to
+        before that is a divergence: it is recorded, and the run halts with a
+        reason that starts `diverged`, unless `live_after_divergence`. The new
+        trace is complete on its own, and its run.created names the recording
+        as `parent` with `mode: "rerun"`. While the run is on its recording,
+        AmendBudget and Steer answer FAILED_PRECONDITION: the recorded ones
+        are brought back where they were. Takes the operator credential and
+        nothing else. FAILED_PRECONDITION for a recording that cannot be
+        rerun, which is one whose agent ran its own tools, a fork, and a run
+        that was resumed.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_TetherServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -344,6 +371,11 @@ def add_TetherServicer_to_server(servicer, server):
             'Attach': grpc.unary_unary_rpc_method_handler(
                     servicer.Attach,
                     request_deserializer=tether__pb2.RunRef.FromString,
+                    response_serializer=tether__pb2.Run.SerializeToString,
+            ),
+            'Rerun': grpc.unary_unary_rpc_method_handler(
+                    servicer.Rerun,
+                    request_deserializer=tether__pb2.RerunRequest.FromString,
                     response_serializer=tether__pb2.Run.SerializeToString,
             ),
     }
@@ -754,6 +786,33 @@ class Tether:
             target,
             '/tether.v1.Tether/Attach',
             tether__pb2.RunRef.SerializeToString,
+            tether__pb2.Run.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def Rerun(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/tether.v1.Tether/Rerun',
+            tether__pb2.RerunRequest.SerializeToString,
             tether__pb2.Run.FromString,
             options,
             channel_credentials,

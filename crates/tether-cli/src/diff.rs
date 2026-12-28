@@ -36,8 +36,20 @@ impl Read {
     /// How the trace is named in the first lines of a diff.
     fn title(&self) -> String {
         let own = self.history.own.len();
+        let rerun_of = self
+            .history
+            .own
+            .first()
+            .and_then(tether_trace::fork::rerun_of);
         match self.history.parent() {
-            None => format!("{} ({own} events)", self.run()),
+            None => match rerun_of {
+                Some(recording) => format!(
+                    "{} ({own} events, a rerun answered from {})",
+                    self.run(),
+                    recording.run_id
+                ),
+                None => format!("{} ({own} events)", self.run()),
+            },
             Some(parent) => format!(
                 "{} ({own} events, forked from {} after step {})",
                 self.run(),

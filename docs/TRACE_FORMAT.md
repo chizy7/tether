@@ -87,8 +87,8 @@ history is never copied.
 
 | `type` | `data` |
 | --- | --- |
-| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `parent` (from 0.8: `{run_id, step, seq, hash}` on a [fork](#forks), naming the run it was forked from, the last step and event of that run it keeps, and that run's chain hash at that event; absent on every other run), `launched_from` (from 0.8: `{agent, task_sha256, by}` on a [launched run](#launched-runs), with `device`, `signature` and `signature_alg` when a paired device launched it; absent on every other run), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
-| `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
+| `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `parent` (from 0.8: `{run_id, step, seq, hash}` on a [fork](#forks), naming the run it was forked from, the last step and event of that run it keeps, and that run's chain hash at that event; from 0.9 also on a [rerun](#reruns), with `mode: "rerun"` beside the four, naming the recording it was answered from, which it does not carry; absent on every other run), `launched_from` (from 0.8: `{agent, task_sha256, by}` on a [launched run](#launched-runs), with `device`, `signature` and `signature_alg` when a paired device launched it; absent on every other run), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
+| `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. A [rerun](#reruns) whose program asked something its recording has no answer to is `halted` with a reason that starts `diverged: ` (from 0.9). On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
 | `model.request` | provider, model, `messages` (blob hashes), `tools`, params |
@@ -463,6 +463,88 @@ own loop, as a resumed run is, so its `run.created` has no `steerable`.
 A fork that halts is resumed like any run, appending to its own trace. A run
 with `model_only`, or one whose agent ran tools of its own, cannot be
 forked, since nothing could carry it on.
+
+## Reruns
+
+From 0.9. A rerun is the agent's own program started again and answered from
+a recording of an earlier run of it (`tether rerun`). It is a run like any
+other, with a run id and a trace of its own, and that trace is complete: the
+program's requests are recorded as it makes them, so every event of the run
+is in it. Its `run.created` names the recording in the `parent` field a
+[fork](#forks) uses, with one more key:
+
+```json
+"parent": {
+  "run_id": "run_1798264496655_0",
+  "step": 5,
+  "seq": 61,
+  "hash": "blake3:f3dd4048ea53d4ab4d852cd782926214dd3952b2b514c73f982b87f0249c4d5c",
+  "mode": "rerun"
+}
+```
+
+- `run_id`: the run that was recorded.
+- `step`: the last step of the recording.
+- `seq`: the last event of the recording, whatever it is.
+- `hash`: the `hash` of the recording's event at `seq`, so the recording can
+  be told from another trace of the same name.
+- `mode`: `"rerun"`. A fork has no `mode`, and that is how the two are told
+  apart: **a `parent` with no `mode` is carried by reference, and a `parent`
+  with `mode: "rerun"` is not carried at all.** A reader that meets a `mode`
+  it does not know reads the trace alone, as for a rerun.
+
+So nothing here is read through the reference. `tether verify`, `diff`,
+`pack`, `replay` and `resume` take a rerun's trace as it stands and never
+open the recording, which need not be beside it, or exist. The reference
+says where the run's answers came from and nothing more. The run id, the
+`seq` numbering and the hash chain are the rerun's own, from 0. A build
+before 0.9 does not know `mode` and reads such a `parent` as a fork's: it
+looks for the recording beside the trace and joins the two.
+
+**While the program asks what the recorded run asked,** each event is the
+recorded one again. A `model.response` has the recorded message, usage and
+`latency_ms`, its `budget.tick` the recorded `price`, a `tool.result` the
+recorded content and `duration_ms`, and every event the recorded `ts`, as in
+a `tether replay`. No provider was called and no tool ran. Policy is not
+played back: it is evaluated again, on the recorded policy or the one the
+rerun was given, so a `policy.decision` is this run's own. Where the decision is an ask, the recorded `policy.answer` is given again only to the call it was given for, the same tool and arguments or the same messages, and a recorded yes only where the recording also has that call's result or response. For any other ask whoever is there now is asked, so a yes in a recording never lets a different call, or one that will run for real, go ahead. What the operator
+asked of the recorded run, a [budget amend](#budget-amends) or a
+[note](#steering-notes), is made again by the run where the recording has
+it, under the recorded id. A recorded [launch](#launched-runs) is not: the
+program was started by whoever reran it, so the rerun has no
+`launched_from` and none of the launch's three events.
+
+**Where the recording ends,** which is when every recorded response and
+result has been given and the program asks for more, the run goes on live.
+Events from there carry the time they were written and what the live model
+and tools did. The first live tool call is made in a fresh workspace,
+`<rerun>.workspace`, after the calls answered from the recording have been
+run again in it; a call to an `external` tool is never made a second time.
+Nothing in the trace marks the place. It is where the events stop being the
+recording's, and `tether diff <recording> <rerun>` names it.
+
+**Where the program diverges,** which is when it asks something the
+recording has no answer to while recorded answers are still not given, the
+request is recorded as any is, `model.request` or `tool.call` and then its
+`policy.decision`, and the next event halts the run:
+
+| type | data |
+| --- | --- |
+| `model.request` | the request that differs, in the step it starts |
+| `policy.decision` | about it |
+| `run.state` | `halted`, with the reason `diverged: model request 3 has no recorded response: message 4 of 5 differs from the recording` |
+
+The reason starts with `diverged: ` and then says which request, counted
+from 1 over the program's model requests, and which of its messages is the
+first the recording does not have there. For a tool call it names the call:
+`diverged: tool call exec {"argv":["ls"]} is not in the recording`. The
+request has no `model.response` and the call no `tool.result`. With
+`--live-after-divergence` there is no halt: the request is answered live
+and the run goes on as it does past the end of a recording.
+
+A rerun is for a run whose tools Tether ran. A recording with `model_only`,
+or with a `tool.call` under the server `agent`, is refused before any trace
+is made, and so are a fork and a run that was [resumed](#resumed-runs).
 
 ## Launched runs
 
