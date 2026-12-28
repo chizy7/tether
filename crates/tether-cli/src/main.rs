@@ -428,6 +428,19 @@ enum Cmd {
     /// two part. A run whose agent ran its own tools cannot be forked.
     /// Exits 0 if the fork finished, 1 if it halted and 2 if it could not
     /// be made.
+    ///
+    /// With `--rerun -- <command>` the fork is the agent's own program,
+    /// run again: it is started as `tether rerun` starts it and answered
+    /// from the recording to the end of the step, at no cost, and from the
+    /// step after it is the program that asks, live. That fork's trace is
+    /// complete on its own, so `tether replay` reads it, which it does not
+    /// a plain fork's; it is forked where its trace has a `run.state` of
+    /// `running` with the reason `forked`. A `--note` is there for the
+    /// program's next reading of its notes, and a `--policy` holds from
+    /// there on, the recording's own up to there. A program that asks
+    /// something else before the end of the step did not get to the fork
+    /// point: the run halts as diverged and this exits 2, and is never
+    /// carried on live early. Otherwise the exit status is the program's.
     Fork {
         /// Path of the `<run>.jsonl` to fork.
         run: PathBuf,
@@ -456,6 +469,13 @@ enum Cmd {
         /// made: a stdio server is a command to run.
         #[arg(long)]
         trust_recorded_servers: bool,
+        /// Run the agent's program again as the fork: give its command
+        /// after `--`. For a run whose tools Tether ran.
+        #[arg(long)]
+        rerun: bool,
+        /// With `--rerun`: the agent's program and its arguments.
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// Run an agent's program again, answered from a recording of it.
     ///
@@ -776,6 +796,7 @@ async fn main() -> anyhow::Result<()> {
                 trust_recorded_servers,
                 dir,
                 command,
+                fork: None,
             };
             match rerun::rerun(options).await {
                 Ok(rerun::Outcome::Ran(status)) => std::process::exit(status),
@@ -793,7 +814,51 @@ async fn main() -> anyhow::Result<()> {
             note,
             script,
             trust_recorded_servers,
+            rerun,
+            command,
         } => {
+            if rerun {
+                if command.is_empty() {
+                    eprintln!(
+                        "Error: --rerun runs the agent's program again as the fork: give its \
+                         command after --, as in: tether fork run.jsonl --at 2 --rerun -- \
+                         python agent.py"
+                    );
+                    std::process::exit(2)
+                }
+                // The daemon and the fork's trace are where the parent is,
+                // as a plain fork's trace is.
+                let dir = match run.parent() {
+                    Some(dir) if !dir.as_os_str().is_empty() => dir.to_owned(),
+                    _ => PathBuf::from("."),
+                };
+                let options = rerun::Options {
+                    run: run.to_string_lossy().into_owned(),
+                    policy,
+                    live: false,
+                    out: None,
+                    script,
+                    trust_recorded_servers,
+                    dir,
+                    command,
+                    fork: Some(rerun::Fork { at, note }),
+                };
+                match rerun::rerun(options).await {
+                    Ok(rerun::Outcome::Ran(status)) => std::process::exit(status),
+                    Ok(rerun::Outcome::Diverged) => std::process::exit(2),
+                    Err(e) => {
+                        eprintln!("Error: {e:#}");
+                        std::process::exit(2)
+                    }
+                }
+            }
+            if !command.is_empty() {
+                eprintln!(
+                    "Error: a plain fork is carried on by Tether's own loop and starts no \
+                     program. To run the agent's program again as the fork, add --rerun"
+                );
+                std::process::exit(2)
+            }
             let options = fork::Options {
                 run: &run,
                 at,

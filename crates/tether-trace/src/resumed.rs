@@ -9,6 +9,11 @@
 //! A resume may also change the policy the run is held to. The marker then
 //! carries the new policy file whole, and the run is held to it from that
 //! event on, until a later resume changes it again.
+//!
+//! A fork whose agent's program was run again (`tether fork --rerun`) has
+//! the place it was forked at in its own trace, as a `run.state` of
+//! `running` with the reason `forked`. Given a policy of its own, that
+//! marker carries it the same way, and the run is held to it from there.
 
 use tether_types::{Event, EventType, RunState};
 
@@ -27,16 +32,30 @@ pub fn is_resume(event: &Event) -> bool {
     )
 }
 
+/// True for the `run.state` event that marks where a run was forked.
+pub fn is_fork(event: &Event) -> bool {
+    matches!(
+        &event.body,
+        EventType::RunStateChanged {
+            state: RunState::Running,
+            reason,
+            ..
+        } if reason == crate::fork::FORKED
+    )
+}
+
 /// The policy files a run was held to, in order, each with the `seq` of the
 /// event that brought it in: the one in `run.created`, if the run recorded
-/// one, then the one on each resume marker that changed it.
+/// one, then the one on each resume or fork marker that changed it.
 pub fn policies(events: &[Event]) -> Vec<(u64, &str)> {
     events
         .iter()
         .filter_map(|event| {
             let policy = match &event.body {
                 EventType::RunCreated(data) => data["policy"].as_str(),
-                EventType::RunStateChanged { policy, .. } if is_resume(event) => policy.as_deref(),
+                EventType::RunStateChanged { policy, .. } if is_resume(event) || is_fork(event) => {
+                    policy.as_deref()
+                }
                 _ => None,
             };
             Some((event.seq, policy?))

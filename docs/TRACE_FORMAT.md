@@ -88,7 +88,7 @@ history is never copied.
 | `type` | `data` |
 | --- | --- |
 | `run.created` | agent id, model config, `policy` (the full text of the policy TOML as one string, byte for byte; null when the policy did not come from a file), `sandbox` (`{"backend": "process"}` or the like; null when the run has no sandbox), merged tool list (each entry with its `server` and `external`), `model_only` (from 0.6: `true` for a run whose agent ran its own tools and reported none of them, so the trace holds its model calls alone; absent otherwise), `steerable` (from 0.8: `true` for a run whose agent reads the [notes](#steering-notes) posted to it; absent otherwise), `parent` (from 0.8: `{run_id, step, seq, hash}` on a [fork](#forks), naming the run it was forked from, the last step and event of that run it keeps, and that run's chain hash at that event; from 0.9 also on a [rerun](#reruns), with `mode: "rerun"` beside the four, naming the recording it was answered from, which it does not carry; absent on every other run), `launched_from` (from 0.8: `{agent, task_sha256, by}` on a [launched run](#launched-runs), with `device`, `signature` and `signature_alg` when a paired device launched it; absent on every other run), `mcp_servers` (from 0.5: one entry per server behind the tool list, `{id, transport, protocol_version, server_name, server_version}`, where `transport` is `builtin`, `stdio` or `http`; absent in traces written before 0.5 and in their replays), schema version |
-| `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. A [rerun](#reruns) whose program asked something its recording has no answer to is `halted` with a reason that starts `diverged: ` (from 0.9). On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on; absent on every other `run.state`) |
+| `run.state` | `{state, reason}`; state is one of `created`, `running`, `suspended`, `halted`, `finished`. A [rerun](#reruns) whose program asked something its recording has no answer to is `halted` with a reason that starts `diverged: ` (from 0.9). On the marker of a resume that changed the policy, also `policy` (from 0.6: the full text of the policy file the run is held to from that event on). From 0.9 the fork marker of a [rerun that is a fork](#reruns) carries `policy` the same way when the fork was given one. Absent on every other `run.state` |
 | `run.child` | `{child}` run id of a spawned sub-agent process |
 | `run.finished` | outcome, totals, final budget |
 | `model.request` | provider, model, `messages` (blob hashes), `tools`, params |
@@ -541,6 +541,39 @@ first the recording does not have there. For a tool call it names the call:
 request has no `model.response` and the call no `tool.result`. With
 `--live-after-divergence` there is no halt: the request is answered live
 and the run goes on as it does past the end of a recording.
+
+**A rerun that is a fork** (`tether fork --rerun`) is answered from the
+recording only to the end of a step, and forked there. Its `parent` has the
+same five keys, with `step` the step it was forked at, `seq` the last event
+of that step in the recording and `hash` the recording's hash there. Where
+a [fork](#forks) by reference opens with its marker, this one has it in the
+middle of its own trace, at the first of the program's calls after the
+recording has given all it has up to that step:
+
+| type | data |
+| --- | --- |
+| `run.state` | `running`, with the reason `forked`; and `policy`, the full text of the policy file, if the fork was given one |
+| `budget.tick` | what has been used so far, against the limits now in force; its envelope `parent` is the marker, and it has no `price` |
+| `tool.call`, `policy.decision`, `steer.note`, `tool.result` | the fork's note, if it has one, as for any [steering note](#steering-notes), by `operator` |
+
+All of them are in the step the fork keeps up to, and they carry the time
+they were written. Before the marker the run is held to the recording's own
+policy, so the kept steps come out as they were recorded; from the marker
+on it is held to the marker's `policy` if it has one, with all four limits
+from it and none of the amends made before, and otherwise to the same
+policy with its amends. The counters are not reset either way: what the
+kept steps used counts against the fork, so under a limit below that the
+run halts before its first live request. The policy in force at an event is
+the last one brought in at or before it, by `run.created`, a resume marker
+or a fork marker. The note is there for the program's next reading of its
+notes, a `steer.read`, which a program that asks before each request makes
+before the first live `model.request`. A step that ends in a call the recording's policy refused is
+forked after that call, which is refused again. A divergence before the end of the
+step halts the run as above, whatever was asked for, and such a trace has
+no marker: it was never forked.
+
+A replay or a rerun of such a trace finds the marker in its recording and
+writes it again in the same place, taking up its policy there.
 
 A rerun is for a run whose tools Tether ran. A recording with `model_only`,
 or with a `tool.call` under the server `agent`, is refused before any trace

@@ -147,10 +147,66 @@ stops when the model asks for none. So:
 - A fork's trace cannot be replayed yet. `inspect`, `verify`, `diff`,
   `pack`, `resume` and a fork of the fork all work.
 
-Running the agent's own program again against the recording, which would
-lift the first three, is the next step after 0.8 and is not built. The
-whole account is in [Replay](REPLAY.md#fork). `tether fork` exits 0 if the
-fork finished, 1 if it halted and 2 if it could not be made.
+`tether fork` exits 0 if the fork finished, 1 if it halted and 2 if it
+could not be made.
+
+**The other kind of fork: your program, run again.** From 0.9, `--rerun`
+with your agent's command after `--` lifts the first two of those:
+
+```sh
+tether fork .tether/run_1798489285829_0.jsonl --at 3 --rerun --policy half.toml \
+    --note "Say what each change is for." -- python agent.py
+```
+
+```
+step 1: write_file changes.txt
+step 2: write_file notes.md
+step 3: exec
+step 4: read a note from operator: Say what each change is for.
+step 4: write_file notes.md
+halted: run halted: budget exceeded: max_usd (0.5 of 0.5)
+forked .tether/run_1798489285829_0.jsonl after step 3, with the program run again
+trace: .tether/run_1798489551519_0.jsonl
+steps 1 to 3 were answered from the recording at no cost (3 model requests), and 2 were made live
+note steer-1798489552055-1 recorded at the fork point and read
+halted: budget exceeded: max_usd (0.5 of 0.5)
+```
+
+The program is started as [`tether rerun`](cli.md) starts it and answered
+from the recording for steps 1 to `--at`: no provider is called and no tool
+runs. At the end of that step the run is forked, and from the next step it
+is your program that asks, against the live model and real tools.
+
+| | plain fork | `--rerun` fork |
+| --- | --- | --- |
+| What carries it on | Tether's plain loop | your program |
+| Steps 1 to `--at` | kept by reference to the parent's trace | made again by your program and answered from the recording, in the fork's own trace |
+| `--note` | recorded as the reason, read to no model | recorded at the fork point and handed to your program at its next `run.steer()` |
+| Steered afterwards | no | yes, with `tether steer`, once it is past the fork point |
+| `--policy` | the fork's from its first event | the recording's up to the fork point, the fork's from there |
+| `tether replay` of the fork | refused | works: the trace is complete on its own |
+| Needs | the parent's trace beside it | the program, and that it asks the same things up to the step |
+
+What it asks of your program is what a [rerun](cli.md) asks: the same
+requests in the same order up to the fork point. A program that asks
+something else before the end of step `--at` did not get there. The run is
+halted as `diverged` where it left the recording, the fork is not made and
+`tether fork` exits 2; it is never carried on live from an earlier place
+than the one you asked for. Otherwise the exit status is your program's.
+
+The fork point is in the fork's own trace, as a `run.state` of `running`
+with the reason `forked`, then a `budget.tick`, then the note:
+
+```
+28  step 3  run.state  running: forked, under a changed policy
+```
+
+The budgets go on from what the kept steps used, as in a plain fork, so a
+`--policy` with a limit below that halts the fork before its first live
+request. The note needs a program that reads notes: one whose run was made
+`steerable`. A run whose agent ran its own tools still cannot be forked,
+either way. From the phone and by launch spec, `--rerun` comes later in
+0.9. The whole account is in [Replay](REPLAY.md#fork).
 
 ## A launch
 

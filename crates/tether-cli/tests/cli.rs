@@ -3493,3 +3493,27 @@ fn rerun_says_so_when_the_program_never_takes_the_run() {
     let shown = String::from_utf8_lossy(&tether(&["inspect", new]).stdout).into_owned();
     assert!(shown.contains("parent.mode = \"rerun\""), "{shown}");
 }
+
+#[cfg(unix)]
+#[test]
+fn fork_with_rerun_wants_the_command_and_a_command_wants_rerun() {
+    let (dir, recorded) = tether_run("fork_rerun_usage", POLICY, "y\n");
+    assert_eq!(recorded.status.code(), Some(0), "{recorded:?}");
+    let trace = trace_in(&dir);
+
+    let out = tether(&["fork", &trace, "--at", "1", "--rerun"]);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(errors.contains("give its command after --"), "{errors}");
+
+    let started = dir.join("started");
+    let touch = started.to_str().expect("utf-8");
+    let out = tether(&["fork", &trace, "--at", "1", "--", "touch", touch]);
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(errors.contains("add --rerun"), "{errors}");
+
+    // Neither started anything or made a trace.
+    assert!(!started.exists());
+    assert_eq!(traces_in(&dir).len(), 1);
+}

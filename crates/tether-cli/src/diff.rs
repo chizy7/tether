@@ -273,6 +273,23 @@ pub fn diff_traces(a: &str, b: &str, only_decisions: bool) -> anyhow::Result<boo
         None => writeln!(out, "\nno divergence")?,
         Some(divergence) => {
             first(&mut out, a, b, divergence)?;
+            // A fork made by running the program again parts from its
+            // parent at its fork marker, which is in the last step it
+            // kept: what is live starts at the step after.
+            for (name, read) in [("a", &read_a), ("b", &read_b)] {
+                let marker = read.events.iter().skip(2).find(|event| {
+                    tether_trace::resumed::is_fork(event) && event.step == divergence.step
+                });
+                if marker.is_some() {
+                    writeln!(
+                        out,
+                        "  {name} was forked at the end of step {}: they part there, and step \
+                         {} is its first live step",
+                        divergence.step,
+                        divergence.step + 1
+                    )?;
+                }
+            }
             let more = result.divergences.len() - 1;
             if more > 0 {
                 writeln!(out, "\n{more} more after it")?;

@@ -51,7 +51,7 @@ pub use replay::{
     ResumePlan, Timeline,
 };
 pub use run::{
-    AgentCall, Launched, ResumeFrom, Run, RunConfig, RunDeps, RunError, SandboxRef, AGENT_SERVER,
-    DIVERGED,
+    AgentCall, ForkAt, Launched, ResumeFrom, Run, RunConfig, RunDeps, RunError, SandboxRef,
+    AGENT_SERVER, DIVERGED,
 };
 pub use steer::{Note, Posted, Steer, Steers, MAX_NOTE_BYTES};

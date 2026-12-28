@@ -220,6 +220,13 @@ fn the_policies_a_run_was_held_to_are_read_in_order_with_where_each_began() {
             policy: Some("not one".into()),
         },
         resumed(Some("third")),
+        // A fork made by running the program again brings its policy in on
+        // its fork marker, the same way.
+        EventType::RunStateChanged {
+            state: RunState::Running,
+            reason: "forked".into(),
+            policy: Some("fourth".into()),
+        },
     ];
     for body in bodies {
         w.append(new(1, body)).expect("append");
@@ -232,13 +239,14 @@ fn the_policies_a_run_was_held_to_are_read_in_order_with_where_each_began() {
 
     assert_eq!(
         policies(&events),
-        [(0, "first"), (5, "second"), (7, "third")]
+        [(0, "first"), (5, "second"), (7, "third"), (8, "fourth")]
     );
-    assert_eq!(policy_in_force(&events), Some("third"));
+    assert_eq!(policy_in_force(&events), Some("fourth"));
+    assert_eq!(policy_at(&events, 7), Some("third"));
     assert_eq!(policy_at(&events, 4), Some("first"));
     assert_eq!(policy_at(&events, 5), Some("second"));
     assert_eq!(policy_at(&events, 6), Some("second"));
     // A run that recorded no policy file has none until a resume gives one.
     assert_eq!(policy_in_force(&events[1..5]), None);
-    assert_eq!(policy_in_force(&events[1..]), Some("third"));
+    assert_eq!(policy_in_force(&events[1..]), Some("fourth"));
 }

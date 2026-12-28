@@ -180,8 +180,10 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
         .map_or("run", |event| event.run.0.as_str());
 
     // Policy is evaluated again: the given file, else the recorded one. A
-    // trace with no policy file plays back the decisions it recorded.
-    let rules: Option<RulePolicy> = match (&options.policy, recording.policy_toml()) {
+    // trace with no policy file plays back the decisions it recorded. The
+    // recorded one is the one the run started under: where the recording
+    // has a fork marker with a policy, the replay takes it up there too.
+    let rules: Option<RulePolicy> = match (&options.policy, recording.first_policy_toml()) {
         (Some(path), _) => Some(read_policy(path)?),
         (None, Some(recorded)) => {
             Some(RulePolicy::from_toml(recorded).context("the policy recorded in the trace")?)
@@ -259,6 +261,7 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
         launched_from: recording.launched_from(),
         // A replay of a rerun says what the rerun said of itself.
         rerun_of: recording.rerun_of(),
+        policy_given: options.policy.is_some(),
         ..RunConfig::new(RunId(format!("{original}-replay")), &out)
     };
     let deps = RunDeps {
