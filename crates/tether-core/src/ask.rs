@@ -16,6 +16,22 @@ pub struct AskRequest {
     pub rule: Option<String>,
     /// How long to wait for an answer, from `ask_timeout_secs`.
     pub timeout_secs: u64,
+    /// What is being asked about, for an answerer that must know an answer
+    /// is for this call and no other: one that gives answers out of a
+    /// recording. `None` from a caller that does not say.
+    pub about: Option<About>,
+}
+
+/// The call an ask is about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum About {
+    /// A tool call, by its name and arguments.
+    Tool {
+        name: String,
+        arguments: serde_json::Value,
+    },
+    /// A model request, by the hashes of its messages.
+    Model { messages: Vec<String> },
 }
 
 /// What an answer may carry beyond yes or no. All of it is recorded in

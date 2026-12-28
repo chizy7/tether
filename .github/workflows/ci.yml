@@ -85,8 +85,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      # The SDK's tests drive a real daemon.
-      - run: cargo build -p tetherd
+      # The SDK's tests drive a real daemon, and the rerun tests run the
+      # `tether` command with an example as its program.
+      - run: cargo build -p tetherd -p tether-cli
       - run: pip install -e "sdks/python[dev]"
       # Every Python file in the repository, the examples included.
       - run: ruff check .

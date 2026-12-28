@@ -296,8 +296,40 @@ fn a_fork_names_its_parent_inside_run_created() {
             step: 2,
             seq: 19,
             hash: "blake3:ab".into(),
+            mode: None,
         }
     );
+    assert!(parent.by_reference());
+    assert_eq!(serde_json::to_value(&parent).expect("json"), data["parent"]);
+    assert_eq!(serde_json::to_string(&event).expect("serialize"), line);
+}
+
+#[test]
+fn a_rerun_names_its_recording_as_a_parent_with_a_mode() {
+    // No new event type and nothing new in the envelope: `mode` is one more
+    // key inside the `parent` a fork already has. A fork has none, and
+    // writes none, so every fork written before 0.9 reads and writes as it
+    // did.
+    let line = r#"{"v":0,"run":"run_2","seq":0,"ts":"1970-01-01T00:00:00Z","step":0,"agent":"main","hash":"blake3:00","type":"run.created","data":{"agent":"main","parent":{"hash":"blake3:ab","mode":"rerun","run_id":"run_1","seq":61,"step":5}}}"#;
+    let event: Event = serde_json::from_str(line).expect("deserialize");
+    let EventType::RunCreated(data) = &event.body else {
+        panic!("not a run.created: {event:?}");
+    };
+
+    let parent: ForkParent = serde_json::from_value(data["parent"].clone()).expect("a parent");
+
+    assert_eq!(
+        parent,
+        ForkParent {
+            run_id: "run_1".into(),
+            step: 5,
+            seq: 61,
+            hash: "blake3:ab".into(),
+            mode: Some(tether_types::RERUN.into()),
+        }
+    );
+    // It names a recording, and carries none of its events.
+    assert!(!parent.by_reference());
     assert_eq!(serde_json::to_value(&parent).expect("json"), data["parent"]);
     assert_eq!(serde_json::to_string(&event).expect("serialize"), line);
 }

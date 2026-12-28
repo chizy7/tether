@@ -189,6 +189,32 @@ enum Provider {
     OpenAi(tether_models::openai_compat::OpenAiCompatAdapter),
     /// The scripted model, which answers whatever it is asked.
     Scripted(FakeAdapter),
+    /// No provider can be reached, and this says why to whatever asks. For
+    /// a rerun, which needs none until it leaves its recording.
+    Missing(NoProvider),
+}
+
+/// Stands where a provider would be when there is none: every request
+/// fails with the reason.
+struct NoProvider {
+    /// The provider there would have been.
+    id: String,
+    why: String,
+}
+
+#[async_trait]
+impl ModelAdapter for NoProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn complete(&self, _req: CompletionRequest) -> Result<Completion, ModelError> {
+        Err(ModelError::Credentials(self.why.clone()))
+    }
+
+    fn price(&self, _model: &str, _usage: &Usage) -> Option<Price> {
+        None
+    }
 }
 
 /// The API shapes the HTTP endpoint speaks.
@@ -228,6 +254,7 @@ impl Upstream {
             #[cfg(feature = "openai_compat")]
             Provider::OpenAi(adapter) => adapter,
             Provider::Scripted(adapter) => adapter,
+            Provider::Missing(adapter) => adapter,
         }
     }
 
@@ -238,7 +265,7 @@ impl Upstream {
             Provider::Anthropic(_) => Some(Shape::Anthropic),
             #[cfg(feature = "openai_compat")]
             Provider::OpenAi(_) => Some(Shape::OpenAi),
-            Provider::Scripted(_) => None,
+            Provider::Scripted(_) | Provider::Missing(_) => None,
         }
     }
 
@@ -297,6 +324,10 @@ pub(crate) struct Entry {
     last_call: Mutex<Instant>,
     /// How long the run may go without one before it is halted.
     idle_timeout: Option<Duration>,
+    /// For a rerun: whether it has left its recording. While it has not,
+    /// what the operator asked of the recorded run is brought back by the
+    /// run itself, and nothing new is taken.
+    replay: Option<Arc<tether_core::ReplayState>>,
 }
 
 impl Entry {
@@ -602,6 +633,60 @@ impl Daemon {
         } else {
             Status::unauthenticated(needs)
         })
+    }
+
+    /// Refuse `what` for a rerun that is still on its recording. The run
+    /// brings back what the operator asked of the recorded run, where the
+    /// recording has it, and takes nothing new until it is live: one posted
+    /// now would wait for that, and its caller with it.
+    fn off_recording(entry: &Entry, what: &str) -> Result<(), Status> {
+        match &entry.replay {
+            Some(state) if !state.left() => Err(Status::failed_precondition(format!(
+                "{} is a rerun still answered from its recording, and takes no {what} until \
+                 it is live. What the recording has is brought back where it was",
+                entry.run_id
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The model a rerun of `recording` is answered by once it is live:
+    /// the script if one was given, else the recorded provider with the
+    /// key this daemon holds. With neither it is still a rerun, answered
+    /// from its recording, and the first live request says what is missing.
+    fn live_model(
+        recording: &tether_core::Recording,
+        script_path: &str,
+    ) -> Result<Arc<Upstream>, Status> {
+        if !script_path.is_empty() {
+            let scripted = proto::CreateRunRequest {
+                provider: "fake".to_owned(),
+                script_path: script_path.to_owned(),
+                ..Default::default()
+            };
+            return Self::model(&scripted);
+        }
+        let provider = recording
+            .events()
+            .iter()
+            .find_map(|event| match &event.body {
+                EventType::ModelRequest(request) => Some(request.provider.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let why = match provider.as_str() {
+            "fake" => "the recording was made with scripted replies, and there is no provider \
+                       behind them to go on with; give replies to stand in with --script"
+                .to_owned(),
+            _ => match Self::recorded_model(recording) {
+                Ok(upstream) => return Ok(upstream),
+                Err(status) => status.message().to_owned(),
+            },
+        };
+        Ok(Upstream::new(Provider::Missing(NoProvider {
+            id: provider,
+            why: format!("the run left its recording and nothing can answer it live: {why}"),
+        })))
     }
 
     /// The run a call is about, if the call carries that run's token or the
@@ -982,6 +1067,7 @@ impl Daemon {
             in_progress: AtomicBool::new(true),
             last_call: Mutex::new(Instant::now()),
             idle_timeout,
+            replay: None,
         });
         // The run now holds the activity this call began.
         starting.1 = false;
@@ -1265,6 +1351,7 @@ impl Tether for Daemon {
         if !entry.in_progress.load(Ordering::SeqCst) {
             return Err(not_going());
         }
+        Self::off_recording(&entry, "budget amend")?;
         let text = |text: String| Some(text).filter(|text| !text.is_empty());
         let device = text(req.device);
         let by = match &device {
@@ -1350,6 +1437,7 @@ impl Tether for Daemon {
         if !entry.in_progress.load(Ordering::SeqCst) {
             return Err(not_going());
         }
+        Self::off_recording(&entry, "note")?;
         if !entry.steerable {
             return Err(Status::failed_precondition(format!(
                 "{} cannot be steered: no agent of it reads notes. A run is steerable when its \
@@ -1572,6 +1660,117 @@ impl Tether for Daemon {
         }))
     }
 
+    async fn rerun(
+        &self,
+        request: Request<proto::RerunRequest>,
+    ) -> Result<Response<proto::Run>, Status> {
+        // It reads a trace the caller names and, once live, spends with
+        // the key this daemon holds: for the operator, as a fork is.
+        self.operator_only(&request, "Rerun", "rerun a recording")?;
+        let req = request.into_inner();
+        let text = |text: String| Some(text).filter(|text| !text.is_empty());
+
+        // Until the run is in progress, this call is what keeps the daemon
+        // from deciding it is idle.
+        self.inner.activity.begin();
+        let mut starting = Starting(&self.inner.activity, true);
+        let recorded = PathBuf::from(&req.trace_path);
+        let recording = tether_core::Recording::load(&recorded).map_err(|e| {
+            Status::failed_precondition(format!("reading {}: {e}", recorded.display()))
+        })?;
+        // Refused here, before anything is made or started.
+        if let Some(why) = tether_core::rerun::refusal(&recording) {
+            return Err(Status::failed_precondition(format!(
+                "this run cannot be rerun: {why}"
+            )));
+        }
+        let upstream = Self::live_model(&recording, &req.script_path)?;
+        let prepared = tether_core::rerun::Prepared::new(
+            recording,
+            text(req.policy),
+            req.live_after_divergence,
+        )
+        .map_err(resume_error)?;
+        let steerable = prepared.steerable();
+        let idle_timeout = prepared.idle_timeout();
+        // Servers named by a policy given with this call are the caller's
+        // to start. The recording's own take the caller's say-so.
+        let start_servers = prepared.policy_changed() || req.trust_recorded_servers;
+
+        let clock = Arc::new(SystemClock);
+        let run_id = format!(
+            "run_{}_{}",
+            clock.now_ms(),
+            self.inner.next_run.fetch_add(1, Ordering::SeqCst)
+        );
+        let trace = match text(req.out_path) {
+            Some(out) => PathBuf::from(out),
+            None => {
+                let dir = match text(req.dir) {
+                    Some(dir) => PathBuf::from(dir),
+                    None => self.inner.dir.clone(),
+                };
+                crate::create_private_dir(&dir).map_err(|e| invalid("dir", e))?;
+                dir.join(format!("{run_id}.jsonl"))
+            }
+        };
+        let asks = Arc::new(Asks::default());
+        let with = tether_core::rerun::RerunWith {
+            model: upstream.clone(),
+            answerer: asks.clone(),
+            clock,
+            start_servers,
+        };
+        let started = prepared
+            .start(&trace, RunId(run_id.clone()), with)
+            .await
+            .map_err(resume_error)?;
+
+        let tools = started
+            .run
+            .tools()
+            .iter()
+            .map(|tool| proto::ToolSpec {
+                name: tool.name.clone(),
+                server: tool.server.clone(),
+                description: tool.description.clone(),
+                input_schema_json: tool.input_schema.to_string(),
+            })
+            .collect();
+        let (token, answer_token) = (new_token()?, new_token()?);
+        let entry = Arc::new(Entry {
+            run_id: run_id.clone(),
+            token: token.clone(),
+            answer_token: answer_token.clone(),
+            amends: started.run.amends(),
+            steers: started.run.steers(),
+            // The program that read its notes is the one asking again.
+            steerable,
+            run: tokio::sync::Mutex::new(Some(started.run)),
+            upstream,
+            model_only: false,
+            trace: trace.clone(),
+            kill: started.kill,
+            asks,
+            in_progress: AtomicBool::new(true),
+            last_call: Mutex::new(Instant::now()),
+            idle_timeout,
+            replay: Some(started.state),
+        });
+        // The run now holds the activity this call began.
+        starting.1 = false;
+        lock(&self.inner.runs).insert(run_id.clone(), entry.clone());
+        lock(&self.inner.tokens).insert(token.clone(), entry);
+        Ok(Response::new(proto::Run {
+            run_id,
+            trace_path: trace.to_string_lossy().into_owned(),
+            tools,
+            endpoint: self.inner.endpoint.clone().unwrap_or_default(),
+            token,
+            answer_token,
+        }))
+    }
+
     async fn fork(
         &self,
         request: Request<proto::ForkRequest>,
@@ -1680,6 +1879,7 @@ impl Tether for Daemon {
             last_call: Mutex::new(Instant::now()),
             // The daemon makes this run's calls, and is not abandoning it.
             idle_timeout: None,
+            replay: None,
         });
         // The run now holds the activity this call began.
         starting.1 = false;
@@ -1914,6 +2114,7 @@ impl Tether for Daemon {
             last_call: Mutex::new(Instant::now()),
             // The daemon makes this run's calls now, and is not abandoning it.
             idle_timeout: None,
+            replay: None,
         });
         // The run now holds the activity this call began.
         starting.1 = false;
@@ -1947,6 +2148,7 @@ mod tests {
             prompt: String::new(),
             rule: None,
             timeout_secs: 5,
+            about: None,
         }
     }
 

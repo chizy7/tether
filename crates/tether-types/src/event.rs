@@ -15,9 +15,13 @@ pub const SCHEMA_VERSION: u8 = 0;
 #[serde(transparent)]
 pub struct RunId(pub String);
 
-/// The run a fork came from, in the fork's `run.created` as
-/// `data.parent`. A fork carries its parent's events up to `seq` by
-/// reference and holds no copy of them.
+/// The run another run came from, in its `run.created` as `data.parent`.
+///
+/// On a fork, which has no `mode`, the run carries its parent's events up
+/// to `seq` by reference and holds no copy of them. With `mode` set to
+/// [`RERUN`] the run is a rerun: the agent's program run again and answered
+/// from the recording this names. Its trace is complete on its own and
+/// nothing is carried by reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkParent {
     /// The parent run. Its trace is `<run_id>.jsonl` beside the fork's.
@@ -29,6 +33,22 @@ pub struct ForkParent {
     /// The parent's chain hash at `seq`, so the events up to it can be
     /// checked to be the ones the fork was made from.
     pub hash: String,
+    /// How the run came from its parent. Absent on a fork. [`RERUN`] on a
+    /// rerun, where `step`, `seq` and `hash` are the recording's last step,
+    /// its last event and its chain hash there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+/// The `mode` of a [`ForkParent`] that names the recording of a rerun.
+pub const RERUN: &str = "rerun";
+
+impl ForkParent {
+    /// Whether this names a run whose events are carried by reference: a
+    /// fork's parent, and not the recording of a rerun.
+    pub fn by_reference(&self) -> bool {
+        self.mode.is_none()
+    }
 }
 
 /// What a launched run was started from, in its `run.created` as

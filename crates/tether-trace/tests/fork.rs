@@ -110,6 +110,7 @@ fn fork(dir: &Path, run: &str, end: &Event) -> PathBuf {
         step: end.step,
         seq: end.seq,
         hash: end.hash.clone(),
+        mode: None,
     };
     w.append(new(
         end.step,
@@ -398,4 +399,42 @@ fn a_fork_of_a_fork_follows_both_references() {
         "{result:?}"
     );
     assert!(!stray.join("run_3.jsonl").exists() && !stray.join("run_1.jsonl").exists());
+}
+
+#[test]
+fn a_rerun_names_its_recording_and_carries_none_of_it() {
+    // `parent` with `mode: "rerun"` names the recording the run was
+    // answered from. The trace holds every event of the run, so it reads
+    // and verifies alone, with the recording gone.
+    let dir = dir("rerun_alone");
+    let path = dir.join("run_2.jsonl");
+    let mut w = TraceWriter::create(&path, RunId("run_2".into())).expect("create");
+    let recording = ForkParent {
+        run_id: "run_1".into(),
+        step: 3,
+        seq: 40,
+        hash: "blake3:ab".into(),
+        mode: Some(tether_types::RERUN.into()),
+    };
+    w.append(new(
+        0,
+        None,
+        EventType::RunCreated(json!({"agent": "main", "parent": recording})),
+    ))
+    .expect("append");
+    w.append(new(0, None, running("start"))).expect("append");
+    step(&mut w, 1, "step 1");
+    drop(w);
+    assert!(!dir.join("run_1.jsonl").exists());
+
+    let history = history(&path).expect("history");
+
+    assert_eq!((history.carried(), history.inherited.len()), (0, 0));
+    assert!(history.parent().is_none());
+    assert_eq!(history.joined().len(), history.own.len());
+    let created = &history.own[0];
+    assert!(tether_trace::fork::parent_of(created).is_none());
+    assert_eq!(tether_trace::fork::rerun_of(created), Some(recording));
+    let report = verify(&path).expect("a rerun verifies alone");
+    assert_eq!(report.events, history.own.len() as u64);
 }

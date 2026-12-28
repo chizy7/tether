@@ -16,7 +16,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use async_trait::async_trait;
@@ -34,7 +34,7 @@ use tether_types::{
     Price, RunState, ToolCall, ToolResult, Usage, TETHER_SERVER,
 };
 
-use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
+use crate::ask::{About, AnswerDetail, Answerer, AskOutcome, AskRequest};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReplayError {
@@ -52,16 +52,67 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What asks the questions of a replayed run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Driver {
+    /// Something that reads the requests out of the recording and makes
+    /// them again, as `tether replay` does. It asks nothing the recording
+    /// does not have unless something was changed, so a request with no
+    /// recorded answer is always a divergence.
+    #[default]
+    Recorded,
+    /// The agent's own program, run again and attached to the run: a
+    /// rerun. It asks what it asks. Once it has been given everything the
+    /// recording has, the recording has ended and its next request is
+    /// answered live, which is no divergence. A request with no recorded
+    /// answer before that is one, and stops the run unless
+    /// `live_after_divergence`.
+    Attached { live_after_divergence: bool },
+}
+
+impl Driver {
+    fn attached(self) -> bool {
+        matches!(self, Self::Attached { .. })
+    }
+}
+
 /// Whether a replay has left its recording, and why. Shared by every
 /// stand-in and the run loop, so the first of them to find a mismatch moves
 /// all of them to live together.
 #[derive(Debug, Default)]
 pub struct ReplayState {
+    /// No longer answered from the recording, for either reason.
+    left: AtomicBool,
     diverged: AtomicBool,
     why: Mutex<Option<String>>,
+    /// The recorded answers not yet given: model responses, and results of
+    /// tool calls that ran. At 0 an attached program has been given all
+    /// the recording has.
+    remaining: AtomicUsize,
+    /// A divergence stops the run instead of handing it to anything live.
+    stops: bool,
 }
 
 impl ReplayState {
+    fn new(driver: Driver, remaining: usize) -> Self {
+        Self {
+            remaining: AtomicUsize::new(remaining),
+            stops: driver
+                == Driver::Attached {
+                    live_after_divergence: false,
+                },
+            ..Self::default()
+        }
+    }
+
+    /// Whether the run is no longer answered from its recording: it
+    /// diverged, or the recording ended and it went on.
+    pub fn left(&self) -> bool {
+        self.left.load(Ordering::SeqCst)
+    }
+
+    /// Whether the run left its recording by asking something the
+    /// recording has no answer for.
     pub fn diverged(&self) -> bool {
         self.diverged.load(Ordering::SeqCst)
     }
@@ -73,11 +124,48 @@ impl ReplayState {
             *slot = Some(why.into());
         }
         self.diverged.store(true, Ordering::SeqCst);
+        self.left.store(true, Ordering::SeqCst);
+    }
+
+    /// The recording has nothing more to give and the run goes on without
+    /// it. Not a divergence: there is no reason to keep.
+    fn end(&self) {
+        self.left.store(true, Ordering::SeqCst);
+    }
+
+    /// One recorded answer was given.
+    fn gave(&self) {
+        let mut now = self.remaining.load(Ordering::SeqCst);
+        while now > 0 {
+            let down =
+                self.remaining
+                    .compare_exchange(now, now - 1, Ordering::SeqCst, Ordering::SeqCst);
+            match down {
+                Ok(_) => break,
+                Err(seen) => now = seen,
+            }
+        }
+    }
+
+    /// Whether every recorded answer has been given.
+    fn spent(&self) -> bool {
+        self.remaining.load(Ordering::SeqCst) == 0
     }
 
     /// Why the replay diverged, if it has.
     pub fn why(&self) -> Option<String> {
         lock(&self.why).clone()
+    }
+
+    /// Why the run is to be halted, if it diverged and a divergence stops
+    /// it: an attached program that left its recording, with nobody having
+    /// said to carry on live.
+    pub fn stopped(&self) -> Option<String> {
+        if self.stops && self.diverged() {
+            self.why()
+        } else {
+            None
+        }
     }
 }
 
@@ -235,6 +323,27 @@ impl Recording {
         self.parent.as_ref()
     }
 
+    /// The recording the run was answered from, if it is a rerun. None of
+    /// that recording's events are this run's: see
+    /// [`tether_trace::fork::rerun_of`].
+    pub fn rerun_of(&self) -> Option<ForkParent> {
+        let own = self.carried() as usize;
+        self.events.get(own).and_then(tether_trace::fork::rerun_of)
+    }
+
+    /// Whether the run was resumed at some point.
+    pub fn resumed(&self) -> bool {
+        self.events.iter().any(tether_trace::resumed::is_resume)
+    }
+
+    /// Whether the run's agent ran tools of its own and reported them, as
+    /// a `tether run --endpoint --tool-hook` program does.
+    pub fn agent_ran_tools(&self) -> bool {
+        self.events.iter().any(|event| {
+            matches!(&event.body, EventType::ToolCall(call) if call.server == crate::AGENT_SERVER)
+        })
+    }
+
     /// How many of [`Recording::events`] the run carries by reference: add
     /// it to a `seq` of the trace itself to get the `seq` used here. 0 for
     /// a run that is no fork.
@@ -256,10 +365,7 @@ impl Recording {
                  to run again and does not have",
             ));
         }
-        let agents_own = self.events.iter().any(|event| {
-            matches!(&event.body, EventType::ToolCall(call) if call.server == crate::AGENT_SERVER)
-        });
-        if agents_own {
+        if self.agent_ran_tools() {
             return Err(invalid(
                 "the run's agent ran tools of its own, which a fork does not have",
             ));
@@ -328,6 +434,7 @@ impl Recording {
             step,
             seq: end.seq - stretch.start,
             hash: end.hash.clone(),
+            mode: None,
         };
         let kept = Self {
             events: self.events[..=end.seq as usize].to_vec(),
@@ -666,7 +773,13 @@ impl Recording {
     /// The stand-ins for a replay of this recording, handing over to `live`
     /// after a divergence.
     pub fn parts(&self, live: Live) -> Result<ReplayParts, ReplayError> {
-        if self.events.iter().any(tether_trace::resumed::is_resume) {
+        self.parts_for(live, Driver::Recorded)
+    }
+
+    /// The stand-ins for a replay of this recording that `driver` asks the
+    /// questions of. See [`Driver`] for what each is held to.
+    pub fn parts_for(&self, live: Live, driver: Driver) -> Result<ReplayParts, ReplayError> {
+        if self.resumed() {
             return Err(invalid(
                 "it was resumed, and replaying a resumed trace is not supported yet",
             ));
@@ -678,7 +791,28 @@ impl Recording {
             ));
         }
         self.check_blobs()?;
-        let state = Arc::new(ReplayState::default());
+        let model_calls = self.model_calls()?;
+        let tool_calls = self.tool_calls()?;
+        let answers_to_give = model_calls.iter().filter(|c| c.outcome.is_ok()).count()
+            + tool_calls
+                .iter()
+                .filter(|c| c.dispatched && c.result.is_some())
+                .count();
+        let state = Arc::new(ReplayState::new(driver, answers_to_give));
+        // A program that is run again was not launched by what launched the
+        // recording: the launch is not its to make, and is left out.
+        let launch: HashSet<u64> = if driver.attached() {
+            self.events
+                .iter()
+                .filter(|event| {
+                    matches!(&event.body, EventType::ToolCall(call)
+                        if call.server == TETHER_SERVER && call.name == tether_types::LAUNCH)
+                })
+                .map(|event| event.seq)
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let kill = KillSwitch::new();
         let provider = self.created()["model"]["provider"]
             .as_str()
@@ -699,17 +833,60 @@ impl Recording {
                     signature_alg,
                     note,
                     ..
-                } => Some((answered_by != "timeout").then(|| {
-                    // All of it, so the replay's answer is the recording's:
-                    // the note is in what the agent was told.
-                    let detail = AnswerDetail {
-                        device: device.clone(),
-                        signature: signature.clone(),
-                        signature_alg: signature_alg.clone(),
-                        note: note.clone(),
+                    subject,
+                } => {
+                    // What the answer was about, and whether the recording
+                    // has what an allowed call then got. An answer is
+                    // only ever a yes to the call it was given for.
+                    let (about, answered) = match self.events.get(*subject as usize) {
+                        Some(Event {
+                            body: EventType::ToolCall(call),
+                            ..
+                        }) => (
+                            Some(About::Tool {
+                                name: call.name.clone(),
+                                arguments: call.arguments.clone(),
+                            }),
+                            self.answer_to(*subject, |e| match &e.body {
+                                EventType::ToolResult(_) if e.parent == Some(*subject) => Some(()),
+                                _ => None,
+                            })
+                            .is_some(),
+                        ),
+                        Some(Event {
+                            body: EventType::ModelRequest(request),
+                            ..
+                        }) => (
+                            Some(About::Model {
+                                messages: request.messages.clone(),
+                            }),
+                            self.answer_to(*subject, |e| match &e.body {
+                                EventType::ModelResponse(_) if e.parent == Some(*subject) => {
+                                    Some(())
+                                }
+                                _ => None,
+                            })
+                            .is_some(),
+                        ),
+                        _ => (None, false),
                     };
-                    (*allow, answered_by.clone(), detail)
-                })),
+                    Some(RecordedAnswer {
+                        about,
+                        answered,
+                        given: (answered_by != "timeout").then(|| {
+                            // All of it, so the replay's answer is the
+                            // recording's: the note is in what the agent
+                            // was told.
+                            let detail = AnswerDetail {
+                                device: device.clone(),
+                                signature: signature.clone(),
+                                signature_alg: signature_alg.clone(),
+                                note: note.clone(),
+                            };
+                            (*allow, answered_by.clone(), detail)
+                        }),
+                    })
+                }
                 _ => None,
             })
             .collect();
@@ -738,6 +915,9 @@ impl Recording {
                 max_wall_secs: budget.wall_secs_limit,
                 max_tool_calls: budget.tool_calls_limit,
             });
+            if launch.contains(subject) {
+                continue;
+            }
             let timed_out = self
                 .decision_on(*subject)
                 .2
@@ -766,20 +946,23 @@ impl Recording {
         Ok(ReplayParts {
             model: Arc::new(ReplayModel {
                 provider,
-                calls: Mutex::new(self.model_calls()?),
+                calls: Mutex::new(model_calls),
                 blobs: self.blobs.clone(),
                 served: Mutex::new(Served::Nothing),
                 live: live.model,
                 state: state.clone(),
+                driver,
+                asked: AtomicU64::new(0),
             }),
             tools: Arc::new(ReplayTools {
                 specs: self.tools(),
                 servers: self.servers(),
-                calls: Mutex::new(self.tool_calls()?),
+                calls: Mutex::new(tool_calls),
                 blobs: self.blobs.clone(),
                 caught_up: AtomicBool::new(false),
                 live: live.tools,
                 state: state.clone(),
+                driver,
             }),
             answerer: Arc::new(ReplayAnswerer {
                 answers: Mutex::new(answers),
@@ -787,6 +970,7 @@ impl Recording {
                 kill: kill.clone(),
                 live: live.answerer,
                 state: state.clone(),
+                driver,
             }),
             recorded_policy: Arc::new(RecordedPolicy {
                 tools: Mutex::new(tool_verdicts),
@@ -796,7 +980,15 @@ impl Recording {
             }),
             kill,
             timeline: Arc::new(Timeline {
-                events: self.events.clone(),
+                events: self
+                    .events
+                    .iter()
+                    .filter(|event| {
+                        !launch.contains(&event.seq)
+                            && !event.parent.is_some_and(|seq| launch.contains(&seq))
+                    })
+                    .cloned()
+                    .collect(),
                 state: state.clone(),
             }),
             state,
@@ -1015,6 +1207,9 @@ struct ReplayModel {
     served: Mutex<Served>,
     live: Option<Arc<dyn ModelAdapter>>,
     state: Arc<ReplayState>,
+    driver: Driver,
+    /// How many requests it has been asked, to name one by its number.
+    asked: AtomicU64,
 }
 
 #[async_trait]
@@ -1032,21 +1227,31 @@ impl ModelAdapter for ReplayModel {
             .map(|message| hash_bytes(&serde_json::to_vec(message).unwrap_or_default()))
             .collect();
 
-        if !self.state.diverged() {
+        let number = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        if !self.state.left() {
             let mut calls = lock(&self.calls);
-            if let Some(call) = calls.iter_mut().find(|c| !c.used && c.messages == hashes) {
+            let matched = calls.iter_mut().find(|c| !c.used && c.messages == hashes);
+            // The recording made this request and its provider failed: for
+            // a program run again that is where the recording stops, and
+            // the request is made for real.
+            let stopped_here =
+                self.driver.attached() && matched.as_ref().is_some_and(|c| c.outcome.is_err());
+            if let Some(call) = matched {
                 call.used = true;
-                *lock(&self.served) = Served::Recorded(call.price.clone());
-                let recorded = call.outcome.clone().map_err(ModelError::Replayed)?;
-                drop(calls);
-                // Read now, for this one response, and handed on.
-                return completion_from(&self.blobs, &recorded)
-                    .map_err(|e| ModelError::Provider(format!("replay: {e}")));
+                if !stopped_here {
+                    *lock(&self.served) = Served::Recorded(call.price.clone());
+                    let recorded = call.outcome.clone().map_err(ModelError::Replayed)?;
+                    drop(calls);
+                    self.state.gave();
+                    // Read now, for this one response, and handed on.
+                    return completion_from(&self.blobs, &recorded)
+                        .map_err(|e| ModelError::Provider(format!("replay: {e}")));
+                }
             }
             // Name the first message the recording does not have next.
             let expected = calls
                 .iter()
-                .find(|c| !c.used)
+                .find(|c| !c.used && c.outcome.is_ok())
                 .map(|c| c.messages.as_slice());
             let at = expected.map_or(0, |expected| {
                 hashes
@@ -1055,10 +1260,30 @@ impl ModelAdapter for ReplayModel {
                     .position(|(new, old)| new != old)
                     .unwrap_or(hashes.len().min(expected.len()))
             });
-            self.state.diverge(format!(
-                "model request has no recorded response: message {} of {} differs from the recording",
-                at + 1,
-                hashes.len()
+            match (self.driver, expected) {
+                (Driver::Recorded, _) => self.state.diverge(format!(
+                    "model request has no recorded response: message {} of {} differs from the recording",
+                    at + 1,
+                    hashes.len()
+                )),
+                // Everything recorded has been given: this is the request
+                // after the recording's last.
+                (Driver::Attached { .. }, _) if stopped_here || self.state.spent() => {
+                    self.state.end();
+                }
+                (Driver::Attached { .. }, Some(_)) => self.state.diverge(format!(
+                    "model request {number} has no recorded response: message {} of {} differs from the recording",
+                    at + 1,
+                    hashes.len()
+                )),
+                (Driver::Attached { .. }, None) => self.state.diverge(format!(
+                    "model request {number} has no recorded response: the recording has a tool call before its next request, and it was not made"
+                )),
+            }
+        }
+        if self.state.stopped().is_some() {
+            return Err(ModelError::ReplayMiss(
+                hashes.last().cloned().unwrap_or_default(),
             ));
         }
         match &self.live {
@@ -1103,6 +1328,7 @@ struct ReplayTools {
     caught_up: AtomicBool,
     live: Option<Arc<dyn McpClient>>,
     state: Arc<ReplayState>,
+    driver: Driver,
 }
 
 impl ReplayTools {
@@ -1142,7 +1368,7 @@ impl McpClient for ReplayTools {
     }
 
     async fn call(&self, call: &ToolCall) -> Result<ToolResult, McpError> {
-        if !self.state.diverged() {
+        if !self.state.left() {
             let mut calls = lock(&self.calls);
             let recorded = calls.iter_mut().find(|c| {
                 !c.used && c.call.name == call.name && c.call.arguments == call.arguments
@@ -1157,6 +1383,7 @@ impl McpClient for ReplayTools {
                     *used = true;
                     let recorded = result.clone();
                     drop(calls);
+                    self.state.gave();
                     let whole = whole_result(&self.blobs, &recorded)
                         .map_err(|e| McpError::Other(format!("replay: {e}")))?;
                     return Ok(ToolResult {
@@ -1164,15 +1391,32 @@ impl McpClient for ReplayTools {
                         ..whole
                     });
                 }
+                // The recording made this call and was stopped before it
+                // had a result, with everything before it given: it ends
+                // here and the call is made for real.
+                Some(ToolCallRecord {
+                    dispatched: true,
+                    result: None,
+                    ..
+                }) if self.driver.attached() && self.state.spent() => self.state.end(),
                 Some(_) => self.state.diverge(format!(
-                    "tool call {} ran in this replay but was not run in the recording",
-                    call.name
+                    "tool call {} ran in this {} but was not run in the recording",
+                    call.name,
+                    if self.driver.attached() {
+                        "rerun"
+                    } else {
+                        "replay"
+                    }
                 )),
+                None if self.driver.attached() && self.state.spent() => self.state.end(),
                 None => self.state.diverge(format!(
                     "tool call {} {} is not in the recording",
                     call.name, call.arguments
                 )),
             }
+        }
+        if let Some(why) = self.state.stopped() {
+            return Err(McpError::Other(format!("diverged: {why}")));
         }
         match &self.live {
             Some(live) => {
@@ -1187,22 +1431,59 @@ impl McpClient for ReplayTools {
     }
 }
 
+/// An answer a recording has, and the call it was given for.
+struct RecordedAnswer {
+    about: Option<About>,
+    /// Whether the recording has what that call got once allowed: its
+    /// result or its response. Without it an allowed call would be made
+    /// for real, which nobody in the recording said yes to.
+    answered: bool,
+    /// `None` is an ask nobody answered that a rule then denied.
+    given: Option<(bool, String, AnswerDetail)>,
+}
+
+impl RecordedAnswer {
+    /// Whether this answer may be given to `ask` when the asking is done
+    /// by a program run again. It may if it is about the same call, and
+    /// it is a no or the call will be answered from the recording. A yes
+    /// from a recording is never a yes to another call, or to one that
+    /// would run live: a person is asked about those.
+    fn binds(&self, ask: &AskRequest) -> bool {
+        let same = self.about.is_some() && self.about == ask.about;
+        let allows = self.given.as_ref().is_some_and(|(allow, ..)| *allow);
+        same && (!allows || self.answered)
+    }
+}
+
 /// Gives each ask the answer the recording gave, in order.
 struct ReplayAnswerer {
-    /// `None` is an ask nobody answered that a rule then denied.
-    answers: Mutex<VecDeque<Option<(bool, String, AnswerDetail)>>>,
+    answers: Mutex<VecDeque<RecordedAnswer>>,
     /// How the recording was halted, for the ask it never got an answer to.
     ending: Option<String>,
     kill: KillSwitch,
     live: Option<Arc<dyn Answerer>>,
     state: Arc<ReplayState>,
+    driver: Driver,
 }
 
 #[async_trait]
 impl Answerer for ReplayAnswerer {
     async fn answer(&self, ask: &AskRequest) -> AskOutcome {
-        if !self.state.diverged() {
-            match lock(&self.answers).pop_front() {
+        if !self.state.left() {
+            let recorded = {
+                let mut answers = lock(&self.answers);
+                // A program run again may ask about another call than the
+                // recording's next. The recorded answer then stays where
+                // it is, and whoever is there now is asked.
+                let bound = !self.driver.attached()
+                    || answers.front().is_none_or(|next| next.binds(ask));
+                if bound {
+                    answers.pop_front().map(|next| next.given)
+                } else {
+                    None
+                }
+            };
+            match recorded {
                 Some(Some((allow, answered_by, detail))) => {
                     return AskOutcome::Answered {
                         allow,
@@ -1212,6 +1493,12 @@ impl Answerer for ReplayAnswerer {
                 }
                 Some(None) => return AskOutcome::Unanswered { waited_secs: 0 },
                 None => {}
+            }
+            // A program run again is asked about by whoever is there now.
+            // The recording had no answer, which says nothing about what
+            // the program did, so the run stays on its recording.
+            if let (true, Some(live)) = (self.driver.attached(), &self.live) {
+                return live.answer(ask).await;
             }
             // No answer was recorded: this is the ask the run ended on.
             let ending = self.ending.as_deref().unwrap_or_default();

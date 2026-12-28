@@ -257,6 +257,8 @@ pub async fn run(options: &Options) -> anyhow::Result<Replayed> {
         model_only: recording.model_only(),
         steerable: recording.steerable(),
         launched_from: recording.launched_from(),
+        // A replay of a rerun says what the rerun said of itself.
+        rerun_of: recording.rerun_of(),
         ..RunConfig::new(RunId(format!("{original}-replay")), &out)
     };
     let deps = RunDeps {

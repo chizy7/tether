@@ -3388,3 +3388,108 @@ script = "script.json"
     let said = String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("It has: scribe, sweeper"), "{said}");
 }
+
+// ---------- rerun ----------
+
+/// `tether rerun <trace> --dir <dir>/out -- <command>`, with a daemon that
+/// leaves soon after and no provider key.
+#[cfg(unix)]
+fn tether_rerun(dir: &std::path::Path, trace: &str, command: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["rerun", trace, "--dir"])
+        .arg(dir.join("out"))
+        .arg("--")
+        .args(command)
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether")
+}
+
+#[cfg(unix)]
+fn traces_in(dir: &std::path::Path) -> Vec<PathBuf> {
+    fs::read_dir(dir.join("out"))
+        .expect("read out dir")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn rerun_refuses_a_model_only_recording_before_the_program_is_started() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rerun_model_only");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create test dir");
+    fs::write(
+        dir.join("script.json"),
+        r#"{"replies": [[{"type": "text", "text": "Done."}]]}"#,
+    )
+    .expect("write script");
+    // Through the endpoint with no tool hook: a program that runs its own
+    // tools and tells Tether of none.
+    let recorded = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args(["run", "--endpoint", "--script"])
+        .arg(dir.join("script.json"))
+        .arg("--dir")
+        .arg(dir.join("out"))
+        .args(["--", "true"])
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    assert_eq!(recorded.status.code(), Some(0), "{recorded:?}");
+    let trace = trace_in(&dir);
+    assert_eq!(events_of(&trace)[0]["data"]["model_only"], true);
+
+    let started = dir.join("started");
+    let out = tether_rerun(&dir, &trace, &["touch", started.to_str().expect("utf-8")]);
+
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        errors.contains(
+            "this run cannot be rerun: the run was model-only: its agent ran its own tools, \
+             and run again it would run them again for real"
+        ),
+        "{errors}"
+    );
+    // Refused before anything was started or made.
+    assert!(!started.exists());
+    assert_eq!(traces_in(&dir).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn rerun_says_so_when_the_program_never_takes_the_run() {
+    let (dir, recorded) = tether_run("rerun_never_attached", POLICY, "y\n");
+    assert_eq!(recorded.status.code(), Some(0), "{recorded:?}");
+    let trace = trace_in(&dir);
+
+    // A program that does not use the SDK makes no call through the run.
+    let out = tether_rerun(&dir, &trace, &["true"]);
+
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        said.contains("the program made no request through the run"),
+        "{said}"
+    );
+    // The run was made and is over: finished with the program's status,
+    // naming its recording, and it verifies alone.
+    let new = traces_in(&dir)
+        .into_iter()
+        .find(|path| path.to_str() != Some(trace.as_str()))
+        .expect("the rerun's trace");
+    let new = new.to_str().expect("utf-8");
+    let events = events_of(new);
+    let last = events.last().expect("events");
+    assert_eq!(last["type"], "run.finished");
+    assert_eq!(last["data"]["outcome"]["exit_code"], 0);
+    let parent = &events[0]["data"]["parent"];
+    assert_eq!(parent["mode"], "rerun");
+    assert_eq!(parent["run_id"], events_of_run(&trace));
+    assert!(tether(&["verify", new]).status.success());
+    let shown = String::from_utf8_lossy(&tether(&["inspect", new]).stdout).into_owned();
+    assert!(shown.contains("parent.mode = \"rerun\""), "{shown}");
+}

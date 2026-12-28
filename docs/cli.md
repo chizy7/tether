@@ -25,6 +25,7 @@ Commands:
   inspect  Print a trace in readable form. Takes the path of a `<run>.jsonl`
   resume   Continue a halted or crashed run from its last checkpoint, appending to the same trace. The step that was under way is done again, against the live model and with real tools in a fresh workspace
   fork     Start a new run from the end of a step of another, to try the rest of it another way: under another policy, or just again
+  rerun    Run an agent's program again, answered from a recording of it
   verify   Verify the BLAKE3 hash chain and blob completeness. Takes the path of a `<run>.jsonl`
   pack     Bundle a trace and the blobs it refers to into one tar, after verifying it. `inspect`, `verify`, `diff` and `replay` take the tar in place of a `<run>.jsonl`. The tar of a fork also holds the events it keeps of its parent, so it stands alone
   unpack   Unpack a packed trace and verify what comes out
@@ -415,6 +416,51 @@ Options:
 
       --trust-recorded-servers
           Start the MCP servers the parent's recorded policy names. Needed to fork a run that used any, and only right for a trace you made: a stdio server is a command to run
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `tether rerun`
+
+```text
+Run an agent's program again, answered from a recording of it.
+
+The command after `--` is started as `tether run -- <command>` starts it, and its first run is one the daemon answers from the recording: every model request and tool call it makes gets the recorded answer for as long as it asks what the recorded run asked. No provider is called and no tool runs, so that part costs nothing and needs no key. Where `tether replay` plays a trace back whatever the agent's code does today, this runs the code.
+
+When the program has been given everything in the recording and asks for more, the run goes on live: the real model, and real tools in a fresh workspace brought to where the recording left its own. When it asks something the recording has no answer to before that, it has diverged: the request is recorded, the run halts with the reason `diverged`, and this says which request and which message differs. `--live-after-divergence` carries on live from there instead.
+
+The new trace is complete on its own, and names the recording in its first event. A rerun is for a run whose tools Tether ran: a recording of a program that ran its own (`tether run --endpoint`) is refused, since run again it would run them again for real. So are a fork and a run that was resumed. Exits with the program's status, or 2 if it diverged and was stopped.
+
+Usage: tether rerun [OPTIONS] <RUN> -- <COMMAND>...
+
+Arguments:
+  <RUN>
+          Path of the `<run>.jsonl` to answer from, or a packed trace
+
+  <COMMAND>...
+          The agent's program and its arguments, after `--`
+
+Options:
+      --policy <POLICY>
+          Hold the run to this policy in place of the recorded one. The MCP servers it names must be the ones the recording had
+
+      --live-after-divergence
+          After a divergence, carry on against the live model and tools. Without this the run halts there
+
+      --out <OUT>
+          Where to write the new trace. Default: `<dir>/<run id>.jsonl`
+
+      --script <SCRIPT>
+          A script to stand in for the live model, as in `tether run`, once the run has left its recording. Its replies are the ones still to come
+
+      --trust-recorded-servers
+          Start the MCP servers the recorded policy names, if the run goes live and calls one. Only right for a trace you made: a stdio server is a command to run
+
+      --dir <DIR>
+          Where the daemon is, and where the new trace goes
+          
+          [default: .tether]
 
   -h, --help
           Print help (see a summary with '-h')

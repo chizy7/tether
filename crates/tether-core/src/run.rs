@@ -26,7 +26,7 @@ use tether_types::{
 use time::OffsetDateTime;
 
 use crate::amend::{Amend, Amended, Amends};
-use crate::ask::{AnswerDetail, Answerer, AskOutcome, AskRequest};
+use crate::ask::{About, AnswerDetail, Answerer, AskOutcome, AskRequest};
 use crate::queue::Held;
 use crate::replay::Timeline;
 use crate::steer::{Note, Posted, Steer, Steers};
@@ -75,6 +75,11 @@ pub struct RunConfig {
     /// left out of it otherwise. [`Run::launch`] then puts the launch to
     /// the run's policy.
     pub launched_from: Option<LaunchedFrom>,
+    /// The recording the run is answered from, if it is a rerun: the
+    /// agent's program run again. Written to `run.created` as `parent`,
+    /// with `mode` set to `rerun`; left out of it otherwise. It names the
+    /// recording and carries none of its events.
+    pub rerun_of: Option<tether_types::ForkParent>,
 }
 
 impl RunConfig {
@@ -88,6 +93,7 @@ impl RunConfig {
             model_only: false,
             steerable: false,
             launched_from: None,
+            rerun_of: None,
         }
     }
 }
@@ -159,6 +165,11 @@ pub struct RunDeps {
 /// The server a tool call is recorded under when the agent runs the tool
 /// itself. Rules see such a call as `agent.<tool>`.
 pub const AGENT_SERVER: &str = "agent";
+
+/// How the reason starts on the `run.state` that halts a rerun whose
+/// program asked something its recording has no answer to. What differed
+/// follows it, after `": "`.
+pub const DIVERGED: &str = "diverged";
 
 /// How often a run waiting on an ask looks at the kill switch.
 const KILL_POLL: Duration = Duration::from_millis(100);
@@ -282,7 +293,10 @@ impl Run {
             launched_from: config.launched_from,
             launch_refused: None,
         };
-        let created = run.created(config.model_only, config.steerable);
+        let mut created = run.created(config.model_only, config.steerable);
+        if let Some(recording) = &config.rerun_of {
+            created["parent"] = json!(recording);
+        }
         run.emit(None, EventType::RunCreated(created)).await?;
         run.transition(RunState::Running, "start").await?;
         Ok(run)
@@ -533,7 +547,10 @@ impl Run {
                 return Err(self.halt(format!("model call denied: {reason}")).await);
             }
             Decision::Ask { prompt } => {
-                if let Answer::Deny { by } = self.ask(asked.seq, prompt, &verdict).await? {
+                let about = About::Model {
+                    messages: request.messages.clone(),
+                };
+                if let Answer::Deny { by } = self.ask(asked.seq, prompt, &verdict, about).await? {
                     return Err(self.halt(format!("model call denied by {by}")).await);
                 }
             }
@@ -544,6 +561,12 @@ impl Run {
         let completion = match self.deps.model.complete(req).await {
             Ok(completion) => completion,
             Err(e) => {
+                // A program run again that asked what its recording has no
+                // answer to: the request is in the trace, and the run stops
+                // on it.
+                if let Some(why) = self.stopped_by_divergence() {
+                    return Err(self.halt(format!("{DIVERGED}: {why}")).await);
+                }
                 self.halt(format!("model error: {e}")).await;
                 return Err(e.into());
             }
@@ -744,10 +767,16 @@ impl Run {
         let denied = match verdict.decision.clone() {
             Decision::Allow => None,
             Decision::Deny { reason } => Some(format!("denied by policy: {reason}")),
-            Decision::Ask { prompt } => match self.ask(asked.seq, prompt, &verdict).await? {
-                Answer::Allow => None,
-                Answer::Deny { by } => Some(format!("denied by {by}")),
-            },
+            Decision::Ask { prompt } => {
+                let about = About::Tool {
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                };
+                match self.ask(asked.seq, prompt, &verdict, about).await? {
+                    Answer::Allow => None,
+                    Answer::Deny { by } => Some(format!("denied by {by}")),
+                }
+            }
         };
         Ok((asked, denied))
     }
@@ -762,6 +791,13 @@ impl Run {
                 self.budget.tool_calls_used += 1;
                 let sent_ms = self.deps.clock.now_ms();
                 let outcome = self.deps.tools.call(&call).await;
+                if outcome.is_err() {
+                    // As for a model request: the call is in the trace and
+                    // the run stops on it.
+                    if let Some(why) = self.stopped_by_divergence() {
+                        return Err(self.halt(format!("{DIVERGED}: {why}")).await);
+                    }
+                }
                 let duration_ms = self.deps.clock.now_ms().saturating_sub(sent_ms);
                 let mut result =
                     outcome.unwrap_or_else(|e| failed(&call, format!("tool error: {e}")));
@@ -883,7 +919,13 @@ impl Run {
         self.deps
             .replay
             .as_ref()
-            .filter(|timeline| !timeline.state.diverged())
+            .filter(|timeline| !timeline.state.left())
+    }
+
+    /// Why this run is to halt as diverged, if it is a rerun that left its
+    /// recording by asking something else and was not told to go on live.
+    fn stopped_by_divergence(&self) -> Option<String> {
+        self.deps.replay.as_ref()?.state.stopped()
     }
 
     /// Bring `wall_secs_used` up to date.
@@ -1475,12 +1517,14 @@ impl Run {
         subject: u64,
         prompt: String,
         verdict: &Verdict,
+        about: About,
     ) -> Result<Answer, RunError> {
         let request = AskRequest {
             subject,
             prompt: prompt.clone(),
             rule: verdict.rule.clone(),
             timeout_secs: self.deps.policy.ask_timeout_secs(),
+            about: Some(about),
         };
         // Before the ask can be seen, so that an answer cannot arrive
         // ahead of whoever is to take it.
