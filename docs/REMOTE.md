@@ -1279,8 +1279,8 @@ to its parent's; a `Launch` names a table in the project's file.
 ## v0.8 "it steers"
 
 What a phone can do to a run beyond answering it and halting it. Designed
-2026-12-05, built as the v0.8 checklist in [PLAN.md](PLAN.md); decisions 25
-to 29 below settle what the designs left open. `remote.proto` 0.3.0 is the
+2026-12-05 and shipped in v0.8.0 on 2026-12-27; decisions 25 to 29 below
+settle what the designs left open. `remote.proto` 0.3.0 is the
 phone's side of all of it, and 0.4.0 adds the list of what a project can
 launch.
 
