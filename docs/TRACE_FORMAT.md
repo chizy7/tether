@@ -507,7 +507,7 @@ recorded one again. A `model.response` has the recorded message, usage and
 recorded content and `duration_ms`, and every event the recorded `ts`, as in
 a `tether replay`. No provider was called and no tool ran. Policy is not
 played back: it is evaluated again, on the recorded policy or the one the
-rerun was given, so a `policy.decision` is this run's own. What the operator
+rerun was given, so a `policy.decision` is this run's own. Where the decision is an ask, the recorded `policy.answer` is given again only to the call it was given for, the same tool and arguments or the same messages, and a recorded yes only where the recording also has that call's result or response. For any other ask whoever is there now is asked, so a yes in a recording never lets a different call, or one that will run for real, go ahead. What the operator
 asked of the recorded run, a [budget amend](#budget-amends) or a
 [note](#steering-notes), is made again by the run where the recording has
 it, under the recorded id. A recorded [launch](#launched-runs) is not: the

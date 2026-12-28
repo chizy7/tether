@@ -23,7 +23,7 @@ pub struct AskRequest {
 }
 
 /// The call an ask is about.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum About {
     /// A tool call, by its name and arguments.
     Tool {

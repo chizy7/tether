@@ -630,3 +630,185 @@ async fn a_recording_with_tool_calls_the_agent_reported_is_refused() {
 
     assert!(why.contains("ran tools of its own"), "{why}");
 }
+
+/// Answers every ask the same way, and counts them.
+struct Says {
+    allow: bool,
+    asked: AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl tether_core::Answerer for Says {
+    async fn answer(&self, _ask: &tether_core::AskRequest) -> tether_core::AskOutcome {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        tether_core::AskOutcome::Answered {
+            allow: self.allow,
+            answered_by: "test".into(),
+            detail: Default::default(),
+        }
+    }
+}
+
+const ASK_TO_WRITE: &str = r#"
+[[rule]]
+name = "writes"
+match = { tool = "sandbox.write_file" }
+action = "ask"
+
+[[rule]]
+name = "rest"
+action = "allow"
+"#;
+
+#[tokio::test]
+async fn a_recorded_yes_is_never_given_to_another_call_which_a_person_is_asked_about() {
+    let dir = dir("rerun_answer_bound");
+    // Recorded under a policy that asks before a write, with a yes.
+    let recorded = dir.join("recorded.jsonl");
+    {
+        let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
+        let spec = SandboxSpec::new(recorded.with_extension("workspace"));
+        let handle = sandbox.start(&spec).await.expect("sandbox");
+        let builtin: Arc<dyn McpClient> =
+            Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
+        let tools = tether_core::tools::connect(Some((SERVER.to_owned(), builtin)), &[])
+            .await
+            .expect("tools");
+        let deps = RunDeps {
+            model: Arc::new(FakeAdapter::new(replies())),
+            tools: Arc::new(tools),
+            policy: Arc::new(RulePolicy::from_toml(ASK_TO_WRITE).expect("policy")),
+            sandbox: Some(SandboxRef { sandbox, handle }),
+            answerer: Arc::new(Says {
+                allow: true,
+                asked: AtomicU64::new(0),
+            }),
+            kill: KillSwitch::new(),
+            clock: Arc::new(SystemClock),
+            replay: None,
+        };
+        let config = RunConfig::new(RunId("recorded".into()), &recorded);
+        let mut run = Run::start(config, deps).await.expect("start");
+        let (answer, _) = program(&mut run, None).await.expect("the program");
+        run.finish(json!(answer)).await.expect("finish");
+    }
+
+    // Run again by a program that writes somewhere else. Whoever is there
+    // now says no.
+    let out = dir.join("rerun.jsonl");
+    let now = Arc::new(Says {
+        allow: false,
+        asked: AtomicU64::new(0),
+    });
+    let prepared =
+        Prepared::new(Recording::load(&recorded).expect("load"), None, true).expect("prepared");
+    let with = RerunWith {
+        model: Arc::new(FakeAdapter::new([Completion::text("never said")])),
+        answerer: now.clone(),
+        clock: Arc::new(SystemClock),
+        start_servers: false,
+    };
+    let mut started = prepared
+        .start(&out, RunId("rerun".into()), with)
+        .await
+        .expect("start");
+    let first = CompletionRequest {
+        model: "fake-1".into(),
+        messages: vec![
+            Message::text(Role::System, "Use the tools."),
+            Message::text(Role::User, "Write hello.txt, then show it to me."),
+        ],
+        tools: vec![],
+        params: json!({}),
+    };
+    started
+        .run
+        .complete(first)
+        .await
+        .expect("the recorded reply");
+    let elsewhere = json!({"path": "elsewhere.txt", "content": "not what was approved\n"});
+    let result = started
+        .run
+        .call_tool("call_1", "write_file", elsewhere)
+        .await
+        .expect("a result");
+
+    // The yes in the recording was for hello.txt. It was not given to this
+    // call: the person there now was asked, said no, and nothing was
+    // written.
+    assert_eq!(now.asked.load(Ordering::SeqCst), 1);
+    assert!(result.is_error, "{result:?}");
+    assert!(
+        json!(result.content).to_string().contains("denied by test"),
+        "{result:?}"
+    );
+    assert!(!started.workspace.join("elsewhere.txt").exists());
+    let answers: Vec<_> = read(&out)
+        .into_iter()
+        .filter_map(|event| match event.body {
+            EventType::PolicyAnswer {
+                answered_by, allow, ..
+            } => Some((answered_by, allow)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers, [("test".to_owned(), false)]);
+}
+
+#[tokio::test]
+async fn a_recorded_yes_is_given_again_to_the_call_it_was_for() {
+    let dir = dir("rerun_answer_same");
+    let recorded = dir.join("recorded.jsonl");
+    {
+        let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
+        let spec = SandboxSpec::new(recorded.with_extension("workspace"));
+        let handle = sandbox.start(&spec).await.expect("sandbox");
+        let builtin: Arc<dyn McpClient> =
+            Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
+        let tools = tether_core::tools::connect(Some((SERVER.to_owned(), builtin)), &[])
+            .await
+            .expect("tools");
+        let deps = RunDeps {
+            model: Arc::new(FakeAdapter::new(replies())),
+            tools: Arc::new(tools),
+            policy: Arc::new(RulePolicy::from_toml(ASK_TO_WRITE).expect("policy")),
+            sandbox: Some(SandboxRef { sandbox, handle }),
+            answerer: Arc::new(Says {
+                allow: true,
+                asked: AtomicU64::new(0),
+            }),
+            kill: KillSwitch::new(),
+            clock: Arc::new(SystemClock),
+            replay: None,
+        };
+        let config = RunConfig::new(RunId("recorded".into()), &recorded);
+        let mut run = Run::start(config, deps).await.expect("start");
+        let (answer, _) = program(&mut run, None).await.expect("the program");
+        run.finish(json!(answer)).await.expect("finish");
+    }
+    let out = dir.join("rerun.jsonl");
+    let now = Arc::new(Says {
+        allow: false,
+        asked: AtomicU64::new(0),
+    });
+    let prepared =
+        Prepared::new(Recording::load(&recorded).expect("load"), None, false).expect("prepared");
+    let with = RerunWith {
+        model: Arc::new(FakeAdapter::new([Completion::text("never said")])),
+        answerer: now.clone(),
+        clock: Arc::new(SystemClock),
+        start_servers: false,
+    };
+    let mut started = prepared
+        .start(&out, RunId("rerun".into()), with)
+        .await
+        .expect("start");
+
+    let (answer, _) = program(&mut started.run, None).await.expect("the program");
+
+    // The same call, answered from the recording: nobody is asked again,
+    // and nothing runs.
+    assert_eq!(answer, "Wrote hello.txt and read it back.");
+    assert_eq!(now.asked.load(Ordering::SeqCst), 0);
+    assert!(!started.state.left());
+}

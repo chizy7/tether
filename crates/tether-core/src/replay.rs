@@ -832,7 +832,6 @@ impl Recording {
                     signature,
                     signature_alg,
                     note,
-                    ..
                     subject,
                 } => {
                     // What the answer was about, and whether the recording
@@ -1475,8 +1474,8 @@ impl Answerer for ReplayAnswerer {
                 // A program run again may ask about another call than the
                 // recording's next. The recorded answer then stays where
                 // it is, and whoever is there now is asked.
-                let bound = !self.driver.attached()
-                    || answers.front().is_none_or(|next| next.binds(ask));
+                let bound =
+                    !self.driver.attached() || answers.front().is_none_or(|next| next.binds(ask));
                 if bound {
                     answers.pop_front().map(|next| next.given)
                 } else {
