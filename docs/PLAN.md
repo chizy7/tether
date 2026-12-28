@@ -42,7 +42,8 @@ acceptance test. Cut features before cutting the demo.
 | v0.6 it replays anything | 4 weeks | Tether as the model endpoint, policy what-if over a recording, decision diff in CLI and viewer, static replay export, Pi and Claude Agent SDK examples | An unmodified agent gets a replayable trace from a `base_url` change; a denied call is explained by the rule that flipped |
 | v0.7 it reaches you | 4 weeks | `ListRuns`, `Events.from_seq`, persistent daemon, operator credential, `Resume` RPC, `remote.proto` and `relay.proto`, the `tether-link` crate | A run started on a laptop; a phone paired by QR; an ask answered on the phone; `tether inspect` shows `policy.answer` with the device and its signature |
 | v0.8 it steers | after 0.7 | `budget.amend` and `steer.note` events, `Fork`, `Steer`, `AmendBudget` and `Launch` on the daemon and the phone, `remote.proto` 0.3, `[[agent]]` launch specs | From the phone: a note a live agent reads on its next step, a budget raised before the halt, and the run forked from an earlier step under a tighter one, with `tether diff` showing where they part |
-| v1.0 it isolates | after 0.8 | Firecracker backend, stability promise (trace, policy file, CLI, SDKs), plugin API deferred to 1.x | Untrusted agent runs in a microVM with the same trace |
+| v0.9 it reruns | after 0.8 | `tether rerun`: the agent's own program run again against a recording, answered from it until it asks something new; `fork --rerun` so a fork's live half is the agent and takes notes; `eval --rerun` for agent-code regressions; `Fork.rerun` on the phone | One line of the agent changed; `tether rerun` plays five steps from the recording at no cost and stops at the sixth with the request that differs; `fork --rerun --at 3 --note` and the agent prints the note at step 4 |
+| v1.0 it isolates | after 0.9 | Firecracker backend, stability promise (trace, policy file, CLI, SDKs), plugin API deferred to 1.x | Untrusted agent runs in a microVM with the same trace |
 
 The week numbers are the plan's sizes, not dates: the phases shipped faster
 than that. Reassess after launch on stars, issues, and whether anyone besides
@@ -87,24 +88,81 @@ in `tether inspect`, is covered by the link's end-to-end tests against the
 stand-in phone. A recording of the app replaces `docs/media/steers.gif`
 when the app can make one.
 
-Left open by v0.8, for a design before any code: re-running the agent's own
-program against the recording, so that a fork's live half is the agent and
-can be steered (the "not built" item in [REPLAY.md](REPLAY.md)); it would
-change what `Fork` means. Until then a fork is carried on by Tether's plain
+Left open by v0.8: re-running the agent's own program against the
+recording, so that a fork's live half is the agent and can be steered (the
+"not built" item in [REPLAY.md](REPLAY.md)). That is v0.9, below. Until then a fork is carried on by Tether's plain
 loop, takes no notes, and its trace cannot be replayed. A rule that says
 `ask` for a `tether.*` call refuses it (`ask_unsupported`). Also open:
 `tether-link` in the release archives; fork of a `model_only` run
 (decision 7); steering of `--endpoint` runs (decision 8); a queue in the
 relay (decision 13).
 
-## Next: v1.0
+## v0.9 checklist: it reruns
+
+Why this phase, and why before v1.0: nothing in Tether runs an agent's
+program twice. `tether replay` reads the recorded requests out of the trace
+and answers them from the recording; the program is never started. That is
+why a fork is carried on by Tether's plain loop, takes no notes, and cannot
+be replayed, and why `tether eval` can test a prompt or a policy but not the
+agent's code. v0.9 adds the other half: start the program again, answer
+every request it makes from the recording for as long as it asks what it
+asked before, and go live where the recording ends or where the person
+said. A fork made that way is the agent, so it reads notes; an eval made
+that way is a regression test for agent code with no API key. It comes
+before v1.0 because it changes the daemon and SDK contract (a run that is
+answered from a recording), and the stability promise should be made after
+that contract exists, not a week before it. The v1.0 content is unchanged
+and follows.
+
+What already exists and is reused, so the phase is composition more than
+invention: `ReplayModel` in `tether-core` matches a request to the recording
+by message hash and hands over to a live adapter after divergence;
+`ReplayParts` builds the model, tools and answerer for a replayed run;
+`Launch` starts a program with `TETHER_ATTACH` so the program's `Run()`
+attaches to a run the daemon made; `fork_point` finds the seq at the end of
+a step; the workspace rebuild before the first live tool call. A rerun is
+`ReplayParts` with `Live` set, behind a run the program attaches to.
+
+Scope rule for the whole phase: a rerun is for runs whose tools Tether ran.
+A `--endpoint` run's program runs its own tools, so a rerun of it would run
+them again for real (an email sent twice) while Tether answered its model
+calls from the recording; that is refused with the reason, as a fork of a
+`model_only` run is (decisions 7 and 8). The matched part of a rerun costs
+nothing and is marked in the trace as a replay's is today; the live part is
+a normal run.
+
+Demo that closes the phase: `examples/steers` recorded once; one line of its
+agent changed so step 4 asks for a different file; `tether rerun run.jsonl
+-- python agent.py` plays steps 1 to 3 from the recording at no cost and
+stops at step 4 with the message that differs; `tether fork run.jsonl
+--rerun --at 2 --note "skip the tests" -- python agent.py` and the agent
+prints the note at step 3; `tether eval --rerun` over the twenty recordings
+of the `replays` example against a changed agent, with one table of which
+tasks still ask the same questions and where the others part.
+
+- [ ] **PR 1: `tether rerun`.** Scope: `tether rerun <run>.jsonl [--policy FILE] [--live-after-divergence] [--out PATH] -- <command> [args]` starts a daemon for the command as `tether run` does, makes the run from the recording's `ReplayParts` with `Live` set from the current provider and sandbox, and starts the program with `TETHER_ATTACH` so its first `Run()` is this run; every `Complete`, `CallTool` and `TakeSteers` is answered from the recording while it matches, as `tether replay` answers them, and the recorded prices and usage are reported with no live cost; where the recording ends the run goes live under the recorded policy (or `--policy`); a request that matches nothing before the recording ends is a divergence: the run is halted with reason `diverged`, `tether rerun` prints which request and which message differs as `replay` does today and exits 2, unless `--live-after-divergence`. The new trace is complete on its own (the program's requests are recorded as it makes them, so nothing is carried by reference) and `run.created.data.parent` is set to `{run_id, step, seq, hash, mode: "rerun"}` naming the recording, its last step and its last event; `mode` is a new optional key inside the existing `parent` object, absent on a fork, and `TRACE_FORMAT.md` says so in the same PR. A rerun of a `model_only` run, of a `--endpoint` run with a tool hook, or of a trace whose program made no `CreateRun` of its own (a `--script` run) is refused with the reason before anything starts. Touches `crates/tether-core` (a `rerun` module beside `fork.rs`, `ReplayParts` taking an attached driver), `crates/tetherd` (the attached run served from a recording, divergence as a halt reason), `crates/tether-cli`, `sdks/python` and `sdks/typescript` (nothing new in the API: `Run()` attaches as a launched program's does, and the README says a program that is rerun must ask the same questions in the same order, with what usually breaks that: the date in a prompt, a shuffled list, a directory listing), `docs/TRACE_FORMAT.md`, `crates/tether-types/tests/`; `compat.rs` untouched. Depends on nothing. Done when: a test records `examples/raw-loop-py` under the fake provider, reruns it unchanged, and the new trace has the same model requests and tool calls in the same order, every `model.response` marked as served from the recording, zero live cost, and `tether diff` reports no divergence; a test changes one reply of the fake script so the program's third request differs and `tether rerun` exits 2 naming request 3 and the message that differs, with the trace halted `diverged` at that seq; the same with `--live-after-divergence` finishes live; a test reruns a `model_only` trace and is refused before the program starts; a test reruns a recording that posted a note and the program's `run.steer()` gets the same note at the same request.
+- [ ] **PR 2: `fork --rerun`.** Scope: `tether fork <run>.jsonl --at <step> --rerun [--note TEXT] [--policy FILE] -- <command>`: as PR 1 to the end of `step`, then live with the program driving, under the fork's policy and the parent's budget counters as a plain fork has them; a `--note` is posted as a `steer.note` on the fork at the fork point, so the program's next `run.steer()` after `step` takes it, which closes the demo the v0.8 phases table described; the trace is complete on its own, so `tether replay` of a rerun fork works, which a plain fork's does not; `parent` carries `mode: "rerun"` as in PR 1 and the fork's `step`. `tether fork` without `--rerun` is unchanged. A divergence before `step` is the PR 1 failure, exit 2: the program did not retrace the recording to the point asked for, and that is reported, never papered over by going live early. Touches `crates/tether-core/src/fork.rs`, `crates/tether-cli`, `docs/steering.md` (the fork section: two kinds of fork now, what each can do), `docs/REPLAY.md` ("Carry on live" and the "not built" paragraph rewritten; a "Re-running the agent" section). Depends on PR 1. Done when: a test forks the `steers` recording at step 2 with `--rerun --note` and the program prints the note at step 3, the trace has `steer.note` then `steer.read` after the fork point, and `tether replay` of the fork trace reports no divergence; a test with `--policy` tightening `max_usd` below the parent's spend at `step` halts on the first live tick; a test that changes the program so step 1 differs exits 2 and the fork trace is halted `diverged` before `step`; `tether diff parent fork` names the first live step as where they part.
+- [ ] **PR 3: rerun from the daemon, by launch spec.** Scope: `Fork` RPC gains `rerun: bool`; with it the daemon starts the program from the `[[agent]]` table named by the parent's `launched_from.agent`, with the same `TETHER_TASK` only if the caller supplies the task again (the trace holds its SHA-256, not the text, so the daemon checks the hash and refuses a task that does not match), and otherwise with no task; a parent with no `launched_from`, or whose table is gone from `tether.toml`, answers `FAILED_PRECONDITION` naming which; the operator credential as for `Fork`; `tether fork --rerun` with no `-- command` takes the same path. `RunSummary.rerunnable` on the daemon's own proto (the remote field is PR 4). Touches `proto/tether.proto`, `crates/tetherd`, `crates/tether-cli`, `docs/steering.md` (launches: a launched run can be rerun from the phone; others only from the terminal where the command is). Depends on PR 2. Done when: a test launches a spec, forks it with `rerun = true` and the right task, and the fork is driven by a new process of the spec's command with the note delivered; a test with the wrong task is refused; a test on a run with no `launched_from` is refused with that reason; `tether fork --rerun` with no command on a launched run works and on an SDK-started run says to give the command.
+- [ ] **PR 4: `remote.proto` 0.5.0.** Scope: `Fork.rerun` and `Fork.task` (the task text, only with `rerun`, checked against the hash as in PR 3; it is inside the Noise session, so the relay never sees it), `RunSummary.rerunnable` (`launched_from` present, its table present, tools run by Tether), one forward-compat entry in the session vectors, no change to the signed bytes (the two fields are inside `Fork` and `SignedBytes("fork", ...)` already covers the message; `REMOTE.md` says so and the vectors prove it). `tether-link` serves it and marks the fork's first live step with the existing `FORKED` marker plus `rerun = true` on the `RunSummary`. `relay.proto` unchanged. Touches `proto/remote.proto` and its block in `docs/REMOTE.md`, `proto/remote-session-vectors.json`, `crates/tether-link`. Depends on PR 3. Done when: `scripts/check_proto_docs.py` and the `swift-protobuf` step pass; the link's end-to-end test forks a launched run from the stand-in phone with `rerun = true` and tails the fork to the step where the note is read; a `Fork` without `rerun` from a 0.4 phone behaves as before. **Tag `remote-proto/v0.2.8` on the merge commit the same day.**
+- [ ] **PR 5: `tether eval --rerun`.** Scope: `tether eval <suite> --rerun -- <command>` reruns the program against each recording in the suite as PR 1 does, with the suite's assertions evaluated on each new trace as today, and two columns added to the table and the `--json`: `matched_through` (the last step answered from the recording) and `diverged_at` (the step and the message that differed, or empty); a task that diverges is not a failure by itself, since a changed agent is supposed to ask differently somewhere, but an assertion that fails after a divergence is reported with the divergence beside it so the reader can tell a regression from a rewrite. Runs in parallel as `eval` does, one daemon per task. Touches `crates/tether-cli` (eval), `docs/evals.md` or the eval section of the guide. Depends on PR 1. Done when: a test suite of three fake-provider recordings is rerun against an unchanged program and all three show `matched_through` at their last step; the program changed at its second request shows all three diverged at 2 with the same message named; the JSON has both fields; `examples/replays` has a `--rerun` line in its README that works against its twenty recordings, or the README says why its agent is not rerunnable and the example gains a recordable one.
+- [ ] **PR 6: docs and the demo.** Scope: `docs/REPLAY.md` gets a "Re-running the agent" section and loses the "not built" paragraph; `docs/wrapping-your-agent.md` gets "Making an agent rerunnable" (ask the same questions in the same order; read time and randomness from the run, which the SDK exposes; what to do with a directory listing); `docs/steering.md` updated for both kinds of fork; `docs/ARCHITECTURE.md` "Checkpoint, resume, replay" gains rerun; `scripts/cli_docs.py` current for `rerun`, `fork --rerun` and `eval --rerun`; the demo recording `docs/media/reruns.gif` from `examples/steers` as the demo above describes, with a line in the README; `CHANGELOG` entries for the phase. Depends on PR 5. Done when: `mdbook build` passes, the recording exists and shows the divergence message, the note at step 3 and the eval table, and `tether inspect` on the demo traces shows `parent.mode = "rerun"` on both the rerun and the fork.
+
+Not in this phase: rerun of `--endpoint` runs, with or without a tool hook
+(their tools would run again for real), and of `model_only` runs; rerun of
+a plain fork (its trace is by reference and its live half was Tether's
+loop, so there is no program's trace to retrace); a queue in the relay
+(decision 13); `ask` for `tether.*` calls (`ask_unsupported` stands);
+Firecracker (v1.0).
+
+## Then: v1.0
 
 v1.0 "it isolates": Firecracker, and the stability promise (trace schema,
 `tether.toml`, CLI, SDK surface, `v1` proto package). The plugin API (#41)
 moves to 1.x: freeze the rule language first, watch what people cannot
 express, then add the escape hatch. The Firecracker design constraints from
 #40 (restore reseeding, snapshot compatibility metadata, block-image
-workspaces, tap plus host filtering) are part of it.
+workspaces, tap plus host filtering) are part of it. The checklist is
+written when v0.9 ships.
 
 Still to do from the launch, by the maintainer: the `mcp` topic back on the
 repository, and the post to the MCP community, which waited for the client.
