@@ -1,3 +1,7 @@
+<p align="center">
+  <img alt="Tether" src="https://raw.githubusercontent.com/chizy7/tether/master/assets/tether-logo-black.png" width="130">
+</p>
+
 # tether-agents
 
 Python client for [Tether](https://github.com/chizy7/tether/tree/master/README.md). Your agent keeps its own loop;
