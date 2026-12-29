@@ -1360,8 +1360,15 @@ impl Run {
     /// Trace: `tool.call` on the `tether` server with the agent's name as
     /// its argument, `policy.decision`, `tool.result`. The task is in none
     /// of them. As with an amend, a rule that says `ask` refuses it.
+    ///
+    /// A rerun that is launched again makes the launch where its recording
+    /// has it, under the recorded id, and it is decided again by the
+    /// policy the run is held to there.
     pub async fn launch(&mut self) -> Result<Launched, RunError> {
         self.ensure_running()?;
+        if let Some((_, id, Asked::Launch)) = self.recorded_posted(false) {
+            return self.launch_as(id).await;
+        }
         let id = format!("launch-{}", self.deps.clock.now_ms());
         self.launch_as(id).await
     }

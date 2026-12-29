@@ -15,7 +15,7 @@ use anyhow::{bail, Context};
 use tether_core::rerun::{self, Prepared};
 use tether_core::Recording;
 use tether_types::{EventType, RunState};
-use tetherd::proto::{FinishRequest, RerunRequest, Run};
+use tetherd::proto::{FinishRequest, ForkRequest, ListRunsRequest, RerunRequest, Run};
 
 pub struct Options {
     /// The recording: a `<run>.jsonl`, or a packed trace.
@@ -51,9 +51,17 @@ pub enum Outcome {
     Diverged,
 }
 
-/// Ask the daemon on `socket` for the rerun, as the operator.
-async fn ask(dir: &Path, socket: &Path, request: RerunRequest) -> anyhow::Result<Run> {
-    let mut daemon = tetherd::connect(socket).await?;
+/// Ask the daemon something as the operator: `call` is made with the
+/// credential beside the daemon's socket in `dir`.
+async fn as_operator<Q, A, F>(
+    dir: &Path,
+    request: Q,
+    mut call: impl FnMut(tonic::Request<Q>) -> F,
+) -> anyhow::Result<A>
+where
+    Q: Clone,
+    F: std::future::Future<Output = Result<tonic::Response<A>, tonic::Status>>,
+{
     // A daemon started a moment ago answers on its socket just before it
     // has written its credential, and until it has, the file may be absent
     // or one a daemon before it left behind.
@@ -73,15 +81,24 @@ async fn ask(dir: &Path, socket: &Path, request: RerunRequest) -> anyhow::Result
                 continue;
             }
         };
-        let asked = tetherd::as_operator(request.clone(), operator.trim());
-        match daemon.rerun(asked).await {
-            Ok(run) => return Ok(run.into_inner()),
+        match call(tetherd::as_operator(request.clone(), operator.trim())).await {
+            Ok(answer) => return Ok(answer.into_inner()),
             Err(status) if status.code() == tonic::Code::Unauthenticated && !waited => {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             Err(status) => bail!("{}", status.message()),
         }
     }
+}
+
+/// Ask the daemon on `socket` for the rerun, as the operator.
+async fn ask(dir: &Path, socket: &Path, request: RerunRequest) -> anyhow::Result<Run> {
+    let daemon = tetherd::connect(socket).await?;
+    as_operator(dir, request, |asked| {
+        let mut daemon = daemon.clone();
+        async move { daemon.rerun(asked).await }
+    })
+    .await
 }
 
 /// Rerun, wait for the program, and say what happened.
@@ -279,6 +296,159 @@ pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
     } else {
         Outcome::Ran(code)
     })
+}
+
+/// A fork made by the daemon starting the program again: `tether fork
+/// --rerun` with no command.
+pub struct Launched {
+    /// The parent's trace.
+    pub run: PathBuf,
+    pub at: u64,
+    pub policy: Option<PathBuf>,
+    pub note: Option<String>,
+    /// The task the parent was launched with, given again, or empty.
+    pub task: String,
+    /// The policy file that has the `[[agent]]` table.
+    pub config: PathBuf,
+}
+
+/// Fork a launched run by having the daemon start its program again from
+/// the `[[agent]]` table it was launched from, wait for the fork to end,
+/// and say what happened.
+pub async fn fork_launched(options: Launched) -> anyhow::Result<Outcome> {
+    let shown = options.run.to_string_lossy().into_owned();
+    let recorded = options
+        .run
+        .canonicalize()
+        .with_context(|| format!("loading {shown}"))?;
+    let load = || Recording::load(&recorded).with_context(|| format!("loading {shown}"));
+    let Some(from) = load()?.launched_from() else {
+        bail!(
+            "{shown} was not launched from an [[agent]] table, so Tether has no command to \
+             run again for it: give its command after --, as in: tether fork run.jsonl --at 2 \
+             --rerun -- python agent.py"
+        );
+    };
+    let policy = match &options.policy {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("reading policy {}", path.display()))?,
+        ),
+        None => None,
+    };
+    let note = match &options.note {
+        Some(text) => Some(
+            tether_core::Note::new(text.clone(), "operator".to_owned(), Default::default())
+                .map_err(|why| anyhow::anyhow!("--note: {why}"))?,
+        ),
+        None => None,
+    };
+    // What can be refused from the trace alone is, before a daemon or the
+    // program is started for it.
+    let run_id = Prepared::fork(load()?, options.at, policy.clone(), note)?
+        .parent()
+        .run_id;
+    let config = options.config.canonicalize().with_context(|| {
+        format!(
+            "{}: the policy file with the [[agent]] table {:?}; name it with --config",
+            options.config.display(),
+            from.agent
+        )
+    })?;
+    // The daemon finds the parent by its id, in the directory it serves.
+    let dir = recorded.parent().unwrap_or(Path::new(".")).to_owned();
+    if recorded.file_stem().and_then(|stem| stem.to_str()) != Some(run_id.as_str()) {
+        bail!(
+            "{shown} holds the run {run_id} under another name, and the daemon looks for a \
+             run by its id: name the file {run_id}.jsonl, or give the command after --"
+        );
+    }
+
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let (dir, socket) = crate::run::daemon_up(&dir).await?;
+    let request = ForkRequest {
+        run_id: run_id.clone(),
+        step: options.at,
+        policy: policy.unwrap_or_default(),
+        note: options.note.clone().unwrap_or_default(),
+        rerun: true,
+        task: options.task,
+        config_path: text(&config),
+        ..ForkRequest::default()
+    };
+    let daemon = tetherd::connect(&socket).await?;
+    let made = as_operator(&dir, request, |asked| {
+        let mut daemon = daemon.clone();
+        async move { daemon.fork(asked).await }
+    })
+    .await?;
+    eprintln!(
+        "tether: forking {run_id} after step {} as {}, with [[agent]] {} started again, \
+         recording to {}",
+        options.at, made.run_id, from.agent, made.trace_path
+    );
+    eprintln!(
+        "tether: what the program prints is in {}",
+        Path::new(&made.trace_path).with_extension("log").display()
+    );
+
+    // The daemon has the program and the run. This waits for the run to
+    // be over, to say how it came out.
+    let mut daemon = daemon;
+    loop {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // A daemon that has gone has no run in progress either.
+        let Ok(listed) = daemon.list_runs(ListRunsRequest {}).await else {
+            break;
+        };
+        let runs = listed.into_inner().runs;
+        if !runs.iter().any(|run| run.run_id == made.run_id && run.live) {
+            break;
+        }
+    }
+    let new = Recording::load(&made.trace_path)
+        .with_context(|| format!("reading the new trace {}", made.trace_path))?;
+    let ended = new.events().iter().rev().find_map(|e| match &e.body {
+        EventType::RunStateChanged { state, reason, .. } => Some((*state, reason.as_str())),
+        _ => None,
+    });
+    // The program's exit status is in the run's outcome when the daemon
+    // closed the run for it. A run that halted has none.
+    let code = match ended {
+        Some((RunState::Finished, _)) => new
+            .events()
+            .iter()
+            .rev()
+            .find_map(|e| match &e.body {
+                EventType::RunFinished(finished) => finished["outcome"]["exit_code"].as_i64(),
+                _ => None,
+            })
+            .and_then(|code| i32::try_from(code).ok())
+            .unwrap_or(0),
+        _ => 1,
+    };
+    let report = rerun::report(&load()?.rerun_point(options.at)?.kept, &new);
+    let fork = Fork {
+        at: options.at,
+        note: options.note,
+    };
+    let outcome = forked(&shown, &made.trace_path, &fork, &new, &report, ended, code);
+    if report.stopped && from.task_sha256 != EMPTY_SHA256 && started_with_no_task(&new) {
+        println!(
+            "the parent was launched with a task and none was given to this fork: give the \
+             same one with --task"
+        );
+    }
+    Ok(outcome)
+}
+
+/// SHA-256 of nothing: what `launched_from` has for a launch with no task.
+const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// Whether the fork `new` was started with no task.
+fn started_with_no_task(new: &Recording) -> bool {
+    new.launched_from()
+        .is_some_and(|from| from.task_sha256 == EMPTY_SHA256)
 }
 
 /// Say how a fork made by running the program again came out.

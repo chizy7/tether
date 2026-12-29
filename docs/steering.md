@@ -205,8 +205,32 @@ The budgets go on from what the kept steps used, as in a plain fork, so a
 `--policy` with a limit below that halts the fork before its first live
 request. The note needs a program that reads notes: one whose run was made
 `steerable`. A run whose agent ran its own tools still cannot be forked,
-either way. From the phone and by launch spec, `--rerun` comes later in
-0.9. The whole account is in [Replay](REPLAY.md#fork).
+either way. The whole account is in [Replay](REPLAY.md#fork).
+
+**A launched run needs no command.** A run made by [`tether
+launch`](#a-launch) says which `[[agent]]` table it was launched from, and
+the table has the command, so the daemon can start it again itself:
+
+```sh
+tether fork .tether/run_1798489285829_0.jsonl --at 3 --rerun \
+  --task "Fix the failing test in parser." --note "Leave the fixtures alone."
+```
+
+With no command after `--`, the daemon starts the table's program as a
+launch does, in `--config` (default `tether.toml`), and this waits for the
+fork to end; what the program prints is in `<fork>.log`. The trace has the
+SHA-256 of the task and not its text, so the task is given again with
+`--task` and checked against the hash: another task is refused. With none,
+the program is started with an empty task, and unless the parent had none
+either it will ask something else at once and the fork halts as diverged.
+The fork records its own launch: its `run.created` has a `launched_from`
+with who asked this time, and the launch goes through the fork's policy as
+`tether.launch` before the program is started. If the table is gone from
+the file, or the run was never launched, it is refused and says which; a
+run started with the SDK or `tether run` is forked with `--rerun` only
+where its command is, by giving it. On the daemon this is `Fork` with
+`rerun`, and `RunSummary.rerunnable` says which runs have a program to
+start. From the phone it comes with `remote.proto` 0.5.0, later in 0.9.
 
 ## A launch
 

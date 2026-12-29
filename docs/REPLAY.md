@@ -479,6 +479,13 @@ the command exits 2, never carried on live from somewhere earlier. Because
 the program made every request itself, the fork's trace is the whole run:
 it verifies alone and replays.
 
+For a run that was [launched](steering.md#a-launch) the command can be
+left out. The run says which `[[agent]]` table it was launched from, and
+the daemon starts that table's program again itself, with the task given
+again as `--task` and checked against the hash the trace has. That fork
+records a launch of its own. A run that was not launched, or whose table
+is gone from the file, is refused and says which.
+
 What a rerun needs, and where it stops:
 
 - **The program must ask the same questions in the same order.** That is

@@ -419,6 +419,65 @@ struct Launching {
     task: String,
 }
 
+/// Refuse a task the program could not be given, before any run is made.
+fn check_task(task: &str) -> Result<(), Status> {
+    if task.len() > MAX_TASK {
+        return Err(Status::invalid_argument(format!(
+            "the task is {} bytes and the most is {MAX_TASK}: it is given to the program in its environment",
+            task.len()
+        )));
+    }
+    if task.contains('\0') {
+        return Err(Status::invalid_argument(
+            "the task has a NUL byte in it, which no environment variable can hold",
+        ));
+    }
+    Ok(())
+}
+
+/// The policy file at `config_path`, read for its `[[agent]]` tables, and
+/// the directory what they name is beside.
+fn tables(config_path: &str) -> Result<(PathBuf, PathBuf, PolicyConfig), Status> {
+    let file = PathBuf::from(config_path);
+    let text = std::fs::read_to_string(&file).map_err(|e| invalid("config_path", e))?;
+    let config = PolicyConfig::from_toml(&text).map_err(|e| invalid("config", e))?;
+    // What a table names is beside the file, not beside the daemon.
+    let base = file
+        .canonicalize()
+        .map_err(|e| invalid("config_path", e))?
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    Ok((file, base, config))
+}
+
+/// Where the program of `spec`, a table of `file`, runs and under what.
+fn launching(
+    spec: &AgentSpec,
+    file: &Path,
+    base: &Path,
+    dir: &Path,
+    task: String,
+) -> Result<Launching, Status> {
+    let beside = |path: &Option<String>| path.as_ref().map(|path| base.join(path));
+    let at = Launching {
+        cwd: beside(&spec.cwd).unwrap_or_else(|| base.to_path_buf()),
+        policy: beside(&spec.policy)
+            .unwrap_or_else(|| base.join(file.file_name().unwrap_or_default())),
+        dir: std::path::absolute(dir).map_err(|e| invalid("dir", e))?,
+        trace: PathBuf::new(),
+        task,
+    };
+    if !at.cwd.is_dir() {
+        return Err(Status::failed_precondition(format!(
+            "[[agent]] {}: its `cwd`, {}, is not a directory",
+            spec.name,
+            at.cwd.display()
+        )));
+    }
+    Ok(at)
+}
+
 #[derive(Clone)]
 pub(crate) struct Daemon {
     inner: Arc<Inner>,
@@ -860,6 +919,233 @@ impl Daemon {
             ))),
         }
     }
+    fn new_run_id(&self) -> String {
+        format!(
+            "run_{}_{}",
+            SystemClock.now_ms(),
+            self.inner.next_run.fetch_add(1, Ordering::SeqCst)
+        )
+    }
+
+    /// Start a rerun that was worked out, and hold it for the program that
+    /// attaches to it. What comes back is what that program is given.
+    async fn hold_rerun(
+        &self,
+        prepared: tether_core::rerun::Prepared,
+        upstream: Arc<Upstream>,
+        trace: &Path,
+        run_id: String,
+        start_servers: bool,
+    ) -> Result<(proto::Run, Arc<Entry>), Status> {
+        let steerable = prepared.steerable();
+        let idle_timeout = prepared.idle_timeout();
+        let asks = Arc::new(Asks::default());
+        let with = tether_core::rerun::RerunWith {
+            model: upstream.clone(),
+            answerer: asks.clone(),
+            clock: Arc::new(SystemClock),
+            start_servers,
+        };
+        let started = prepared
+            .start(trace, RunId(run_id.clone()), with)
+            .await
+            .map_err(resume_error)?;
+
+        let tools = started
+            .run
+            .tools()
+            .iter()
+            .map(|tool| proto::ToolSpec {
+                name: tool.name.clone(),
+                server: tool.server.clone(),
+                description: tool.description.clone(),
+                input_schema_json: tool.input_schema.to_string(),
+            })
+            .collect();
+        let (token, answer_token) = (new_token()?, new_token()?);
+        let entry = Arc::new(Entry {
+            run_id: run_id.clone(),
+            token: token.clone(),
+            answer_token: answer_token.clone(),
+            amends: started.run.amends(),
+            steers: started.run.steers(),
+            // The program that read its notes is the one asking again.
+            steerable,
+            run: tokio::sync::Mutex::new(Some(started.run)),
+            upstream,
+            model_only: false,
+            trace: trace.to_path_buf(),
+            kill: started.kill,
+            asks,
+            in_progress: AtomicBool::new(true),
+            last_call: Mutex::new(Instant::now()),
+            idle_timeout,
+            replay: Some(started.state),
+        });
+        lock(&self.inner.runs).insert(run_id.clone(), entry.clone());
+        lock(&self.inner.tokens).insert(token.clone(), entry.clone());
+        let made = proto::Run {
+            run_id,
+            trace_path: trace.to_string_lossy().into_owned(),
+            tools,
+            endpoint: self.inner.endpoint.clone().unwrap_or_default(),
+            token,
+            answer_token,
+        };
+        Ok((made, entry))
+    }
+
+    /// `Fork` with `rerun`: fork `parent_trace` at the end of a step by
+    /// starting the program of the `[[agent]]` table it was launched from.
+    async fn fork_rerun(
+        &self,
+        req: proto::ForkRequest,
+        held: Option<Arc<Entry>>,
+        parent_trace: &Path,
+        note: Option<tether_core::Note>,
+    ) -> Result<proto::RunSummary, Status> {
+        let text = |text: String| Some(text).filter(|text| !text.is_empty());
+        let run_id = req.run_id;
+        check_task(&req.task)?;
+        // Until the fork is in progress, this call is what keeps the
+        // daemon from deciding it is idle.
+        self.inner.activity.begin();
+        let mut starting = Starting(&self.inner.activity, true);
+        let recording = tether_core::Recording::load(parent_trace).map_err(|e| {
+            Status::failed_precondition(format!("reading {}: {e}", parent_trace.display()))
+        })?;
+        // Everything that refuses does so here, before anything is made.
+        if let Some(why) = tether_core::rerun::refusal(&recording) {
+            return Err(Status::failed_precondition(format!(
+                "{run_id} cannot be rerun: {why}"
+            )));
+        }
+        let Some(recorded) = recording.launched_from() else {
+            return Err(Status::failed_precondition(format!(
+                "{run_id} was not launched from an [[agent]] table (its run.created has no                  launched_from), so this daemon has no command to run again for it. Fork it                  where its command is: tether fork <trace> --at {} --rerun -- <command>",
+                req.step
+            )));
+        };
+        if req.config_path.is_empty() {
+            return Err(Status::invalid_argument(format!(
+                "config_path: give the policy file that has the [[agent]] table {:?}, which                  {run_id} was launched from",
+                recorded.agent
+            )));
+        }
+        let (file, base, config) = tables(&req.config_path)?;
+        let Some(spec) = config
+            .agents
+            .iter()
+            .find(|agent| agent.name == recorded.agent)
+        else {
+            return Err(Status::failed_precondition(format!(
+                "{run_id} was launched from [[agent]] {:?}, and {} has no table of that name                  now, so there is no command to run again for it",
+                recorded.agent,
+                file.display()
+            )));
+        };
+        let given = hex(&Sha256::digest(req.task.as_bytes()));
+        if !req.task.is_empty() && given != recorded.task_sha256 {
+            return Err(Status::failed_precondition(format!(
+                "the task given is not the one {run_id} was launched with: its SHA-256 is                  {given} and the run's is {}. Give the same task, or none",
+                recorded.task_sha256
+            )));
+        }
+        let dir = parent_trace.parent().unwrap_or(Path::new("."));
+        let mut at = launching(spec, &file, &base, dir, req.task)?;
+
+        // What answers the program once it is live: what answered the
+        // parent, if it is held here. For one only found, the provider it
+        // recorded with the key this daemon holds, or the table's script.
+        let upstream = match &held {
+            Some(entry) => entry.upstream.clone(),
+            None => {
+                let script = match (spec.provider.as_str(), &spec.script) {
+                    ("fake", Some(script)) => base.join(script).to_string_lossy().into_owned(),
+                    _ => String::new(),
+                };
+                Self::live_model(&recording, &script)?
+            }
+        };
+        let device = text(req.device);
+        let from = LaunchedFrom {
+            agent: spec.name.clone(),
+            task_sha256: given,
+            by: match &device {
+                Some(device) => format!("{LINK}{device}"),
+                None => ANSWERED_BY.to_owned(),
+            },
+            // A signature is a device's, or it is nobody's.
+            signature: text(hex(&req.signature)).filter(|_| device.is_some()),
+            signature_alg: text(req.signature_alg).filter(|_| device.is_some()),
+            device,
+        };
+        let prepared =
+            tether_core::rerun::Prepared::fork(recording, req.step, text(req.policy), note)
+                .and_then(|prepared| prepared.launched(from))
+                .map_err(resume_error)?;
+        // Servers named by a policy given with this call, or by the file
+        // the creator of a run held here gave, are theirs to start. Those
+        // of a trace the daemon only found are not started: a call to one
+        // fails and says why.
+        let start_servers = prepared.policy_changed() || held.is_some();
+
+        let child = self.new_run_id();
+        let trace = tether_core::fork::child_trace(parent_trace, &RunId(child.clone()));
+        let (made, entry) = self
+            .hold_rerun(prepared, upstream, &trace, child, start_servers)
+            .await?;
+        // The run now holds the activity this call began.
+        starting.1 = false;
+        at.trace.clone_from(&trace);
+
+        // The policy is asked before the program is started, as on Launch.
+        let mut guard = entry.run.lock().await;
+        let run = guard
+            .as_mut()
+            .ok_or_else(|| Status::internal("the run was taken as it was made"))?;
+        let launched = match run.launch().await {
+            Ok(launched) => launched,
+            Err(e) => return Err(self.failed(&entry, run, e)),
+        };
+        let started = if launched.allowed {
+            self.start_program(spec, &at, &made, &entry)
+        } else {
+            Ok(())
+        };
+        if !launched.allowed || started.is_err() {
+            let outcome = match &started {
+                Err(e) => serde_json::json!({ "error": format!("starting {}: {e}", spec.command) }),
+                Ok(()) => serde_json::json!({ "launched": false }),
+            };
+            if let Some(run) = guard.take() {
+                let finished = run.finish(outcome).await;
+                self.ended(&entry);
+                finished.map_err(run_error)?;
+            }
+        }
+        drop(guard);
+        if let Err(e) = started {
+            return Err(Status::failed_precondition(format!(
+                "[[agent]] {}: its `command`, {:?}, could not be started in {}: {e}. The run {} records that",
+                spec.name,
+                spec.command,
+                at.cwd.display(),
+                made.run_id
+            )));
+        }
+        if !launched.allowed {
+            return Err(Status::failed_precondition(format!(
+                "the launch of {} was refused by the policy the fork starts under: {}.                  Nothing was started; the run {} records that",
+                spec.name, launched.reason, made.run_id
+            )));
+        }
+        let mut summary = summary::of_trace(&trace)
+            .ok_or_else(|| Status::internal(format!("reading {}", trace.display())))?;
+        summary.live = true;
+        Ok(summary)
+    }
+
     /// Start the program of a launched run, and see the run to its end.
     ///
     /// The command line is the table's and nothing else: `command`, then
@@ -1490,21 +1776,8 @@ impl Tether for Daemon {
         // holds: for the operator, and for nobody a run has told its token.
         self.operator_only(&request, "Launch", "launch an agent")?;
         let req = request.into_inner();
-        // Before any run is made: a task the program could not be given.
-        if req.task.len() > MAX_TASK {
-            return Err(Status::invalid_argument(format!(
-                "the task is {} bytes and the most is {MAX_TASK}: it is given to the program in its environment",
-                req.task.len()
-            )));
-        }
-        if req.task.contains('\0') {
-            return Err(Status::invalid_argument(
-                "the task has a NUL byte in it, which no environment variable can hold",
-            ));
-        }
-        let file = PathBuf::from(&req.config_path);
-        let text = std::fs::read_to_string(&file).map_err(|e| invalid("config_path", e))?;
-        let config = PolicyConfig::from_toml(&text).map_err(|e| invalid("config", e))?;
+        check_task(&req.task)?;
+        let (file, base, config) = tables(&req.config_path)?;
         let Some(spec) = config.agents.iter().find(|agent| agent.name == req.name) else {
             let names: Vec<&str> = config.agents.iter().map(|a| a.name.as_str()).collect();
             return Err(Status::failed_precondition(if names.is_empty() {
@@ -1521,13 +1794,6 @@ impl Tether for Daemon {
                 )
             }));
         };
-        // What the table names is beside the file, not beside the daemon.
-        let base = file
-            .canonicalize()
-            .map_err(|e| invalid("config_path", e))?
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
         let beside = |path: &Option<String>| path.as_ref().map(|path| base.join(path));
         let text_of = |path: &Path| path.to_string_lossy().into_owned();
         let dir = if req.dir.is_empty() {
@@ -1535,21 +1801,7 @@ impl Tether for Daemon {
         } else {
             PathBuf::from(&req.dir)
         };
-        let mut at = Launching {
-            cwd: beside(&spec.cwd).unwrap_or_else(|| base.clone()),
-            policy: beside(&spec.policy)
-                .unwrap_or_else(|| base.join(file.file_name().unwrap_or_default())),
-            dir: std::path::absolute(&dir).map_err(|e| invalid("dir", e))?,
-            trace: PathBuf::new(),
-            task: req.task,
-        };
-        if !at.cwd.is_dir() {
-            return Err(Status::failed_precondition(format!(
-                "[[agent]] {}: its `cwd`, {}, is not a directory",
-                spec.name,
-                at.cwd.display()
-            )));
-        }
+        let mut at = launching(spec, &file, &base, &dir, req.task)?;
         let by = if req.device.is_empty() {
             "operator".to_owned()
         } else {
@@ -1707,18 +1959,11 @@ impl Tether for Daemon {
             tether_core::rerun::Prepared::fork(recording, req.at_step, text(req.policy), note)
         }
         .map_err(resume_error)?;
-        let steerable = prepared.steerable();
-        let idle_timeout = prepared.idle_timeout();
         // Servers named by a policy given with this call are the caller's
         // to start. The recording's own take the caller's say-so.
         let start_servers = prepared.policy_changed() || req.trust_recorded_servers;
 
-        let clock = Arc::new(SystemClock);
-        let run_id = format!(
-            "run_{}_{}",
-            clock.now_ms(),
-            self.inner.next_run.fetch_add(1, Ordering::SeqCst)
-        );
+        let run_id = self.new_run_id();
         let trace = match text(req.out_path) {
             Some(out) => PathBuf::from(out),
             None => {
@@ -1730,61 +1975,12 @@ impl Tether for Daemon {
                 dir.join(format!("{run_id}.jsonl"))
             }
         };
-        let asks = Arc::new(Asks::default());
-        let with = tether_core::rerun::RerunWith {
-            model: upstream.clone(),
-            answerer: asks.clone(),
-            clock,
-            start_servers,
-        };
-        let started = prepared
-            .start(&trace, RunId(run_id.clone()), with)
-            .await
-            .map_err(resume_error)?;
-
-        let tools = started
-            .run
-            .tools()
-            .iter()
-            .map(|tool| proto::ToolSpec {
-                name: tool.name.clone(),
-                server: tool.server.clone(),
-                description: tool.description.clone(),
-                input_schema_json: tool.input_schema.to_string(),
-            })
-            .collect();
-        let (token, answer_token) = (new_token()?, new_token()?);
-        let entry = Arc::new(Entry {
-            run_id: run_id.clone(),
-            token: token.clone(),
-            answer_token: answer_token.clone(),
-            amends: started.run.amends(),
-            steers: started.run.steers(),
-            // The program that read its notes is the one asking again.
-            steerable,
-            run: tokio::sync::Mutex::new(Some(started.run)),
-            upstream,
-            model_only: false,
-            trace: trace.clone(),
-            kill: started.kill,
-            asks,
-            in_progress: AtomicBool::new(true),
-            last_call: Mutex::new(Instant::now()),
-            idle_timeout,
-            replay: Some(started.state),
-        });
+        let (made, _) = self
+            .hold_rerun(prepared, upstream, &trace, run_id, start_servers)
+            .await?;
         // The run now holds the activity this call began.
         starting.1 = false;
-        lock(&self.inner.runs).insert(run_id.clone(), entry.clone());
-        lock(&self.inner.tokens).insert(token.clone(), entry);
-        Ok(Response::new(proto::Run {
-            run_id,
-            trace_path: trace.to_string_lossy().into_owned(),
-            tools,
-            endpoint: self.inner.endpoint.clone().unwrap_or_default(),
-            token,
-            answer_token,
-        }))
+        Ok(Response::new(made))
     }
 
     async fn fork(
@@ -1804,7 +2000,7 @@ impl Tether for Daemon {
         let text = |text: String| Some(text).filter(|text| !text.is_empty());
         let note = match text(req.note) {
             Some(note) => {
-                let device = text(req.device);
+                let device = text(req.device.clone());
                 let by = match &device {
                     Some(device) => format!("{LINK}{device}"),
                     None => ANSWERED_BY.to_owned(),
@@ -1813,7 +2009,7 @@ impl Tether for Daemon {
                 let detail = AnswerDetail {
                     // A signature is a device's, or it is nobody's.
                     signature: text(signature).filter(|_| device.is_some()),
-                    signature_alg: text(req.signature_alg).filter(|_| device.is_some()),
+                    signature_alg: text(req.signature_alg.clone()).filter(|_| device.is_some()),
                     device,
                     note: None,
                 };
@@ -1821,6 +2017,21 @@ impl Tether for Daemon {
             }
             None => None,
         };
+        if req.rerun {
+            let req = proto::ForkRequest {
+                run_id,
+                note: String::new(),
+                ..req
+            };
+            let forked = self.fork_rerun(req, held, &parent_trace, note).await?;
+            return Ok(Response::new(forked));
+        }
+        if !req.task.is_empty() || !req.config_path.is_empty() {
+            return Err(Status::invalid_argument(
+                "task and config_path are for a fork made by running the agent's program \
+                 again: set rerun with them",
+            ));
+        }
         let policy = text(req.policy);
 
         // Until the fork is in progress, this call is what keeps the

@@ -397,6 +397,8 @@ The fork starts with what the parent had used of its budgets by the end of the s
 
 With `--rerun -- <command>` the fork is the agent's own program, run again: it is started as `tether rerun` starts it and answered from the recording to the end of the step, at no cost, and from the step after it is the program that asks, live. That fork's trace is complete on its own, so `tether replay` reads it, which it does not a plain fork's; it is forked where its trace has a `run.state` of `running` with the reason `forked`. A `--note` is there for the program's next reading of its notes, and a `--policy` holds from there on, the recording's own up to there. A program that asks something else before the end of the step did not get to the fork point: the run halts as diverged and this exits 2, and is never carried on live early. Otherwise the exit status is the program's.
 
+With `--rerun` and no command, for a run made by `tether launch`: the daemon starts the program again from the `[[agent]]` table the run was launched from, in `--config`, as a launch does, and this waits for the fork to end. Give the task again with `--task`; the fork records its own launch, which goes through its policy first. What the program prints is in `<fork>.log`. A run that was not launched has no table: give its command.
+
 Usage: tether fork [OPTIONS] --at <AT> <RUN> [-- <COMMAND>...]
 
 Arguments:
@@ -423,7 +425,17 @@ Options:
           Start the MCP servers the parent's recorded policy names. Needed to fork a run that used any, and only right for a trace you made: a stdio server is a command to run
 
       --rerun
-          Run the agent's program again as the fork: give its command after `--`. For a run whose tools Tether ran
+          Run the agent's program again as the fork: give its command after `--`, or none for a run that was launched, whose command is in its `[[agent]]` table. For a run whose tools Tether ran
+
+      --task <TASK>
+          With `--rerun` and no command: the task the parent was launched with, given to the program again as `TETHER_TASK`. The trace has its SHA-256 and not its text, so it is checked against that, and one that differs is refused
+          
+          [default: ""]
+
+      --config <CONFIG>
+          With `--rerun` and no command: the policy file that has the `[[agent]]` table the parent was launched from
+          
+          [default: tether.toml]
 
   -h, --help
           Print help (see a summary with '-h')

@@ -1536,6 +1536,8 @@ impl Engine {
             device: device.device_id.clone(),
             signature: fork.signature,
             signature_alg: device.signing_alg.clone(),
+            // The daemon's own loop carries the fork on, not the program.
+            ..proto::ForkRequest::default()
         };
         match self.projects[project].daemon.fork(request).await {
             Ok(summary) => {

@@ -514,6 +514,16 @@ it, under the recorded id. A recorded [launch](#launched-runs) is not: the
 program was started by whoever reran it, so the rerun has no
 `launched_from` and none of the launch's three events.
 
+The exception is a rerun whose program the daemon started from the same
+`[[agent]]` table: `Fork` with `rerun`, which is `tether fork --rerun` with
+no command. That program was launched again, so the run has a
+`launched_from` of its own: the same `agent`, `by` whoever asked for the
+fork, and `task_sha256` of the task given this time, which is the parent's
+or the hash of nothing. The launch's three events are where the recording
+has them, under the recorded id and time, with the decision made again by
+the policy the run starts under, before the program is started. With
+`device`, `signature` is the device's signature over the fork request.
+
 **Where the recording ends,** which is when every recorded response and
 result has been given and the program asks for more, the run goes on live.
 Events from there carry the time they were written and what the live model

@@ -240,7 +240,10 @@ class TetherServicer:
         or its halt. Takes the operator credential and nothing else. A run
         whose agent ran its own tools cannot be forked, and neither can a step
         that is still under way: both are FAILED_PRECONDITION, as is a daemon
-        with no key for the run's provider.
+        with no key for the run's provider. With `rerun` no loop of the
+        daemon's carries the fork on: the agent's own program is started again
+        from the `[[agent]]` table the parent was launched from, and drives
+        it. See ForkRequest.rerun.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

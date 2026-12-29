@@ -545,6 +545,87 @@ async fn the_program_gets_the_recorded_note_at_the_same_request() {
 }
 
 #[tokio::test]
+async fn a_rerun_that_is_launched_again_makes_the_launch_where_the_recording_has_it() {
+    let dir = dir("rerun_relaunched");
+    let how = Recorded {
+        launched: true,
+        ..Recorded::default()
+    };
+    let recorded = record(&dir, how).await;
+    let from = |agent: &str| tether_types::LaunchedFrom {
+        agent: agent.into(),
+        task_sha256: "abcd".into(),
+        by: "link:phone-1".into(),
+        device: Some("phone-1".into()),
+        signature: None,
+        signature_alg: None,
+    };
+    let prepared = || {
+        let recording = Recording::load(&recorded).expect("load");
+        Prepared::new(recording, None, false).expect("prepared")
+    };
+    // Only from the table the recording was launched from, and only a
+    // recording that was launched.
+    let other = prepared().launched(from("sweeper")).err().expect("refused");
+    assert!(
+        other.to_string().contains("\"fixer\", not \"sweeper\""),
+        "{other}"
+    );
+    let plain = record(&self::dir("rerun_relaunched_plain"), Recorded::default()).await;
+    let plain = Prepared::new(Recording::load(&plain).expect("load"), None, false)
+        .expect("prepared")
+        .launched(from("fixer"))
+        .err()
+        .expect("refused");
+    assert!(plain.to_string().contains("was not launched"), "{plain}");
+
+    let out = dir.join("rerun.jsonl");
+    let live = Arc::new(FakeAdapter::new([Completion::text("never said")]));
+    let with = RerunWith {
+        model: live.clone(),
+        answerer: Arc::new(Unattended),
+        clock: Arc::new(SystemClock),
+        start_servers: false,
+    };
+    let mut started = prepared()
+        .launched(from("fixer"))
+        .expect("launched")
+        .start(&out, RunId("rerun".into()), with)
+        .await
+        .expect("start");
+    // The launch is put to the policy before the program asks anything.
+    let launched = started.run.launch().await.expect("launch");
+    assert!(launched.allowed);
+    assert_eq!(launched.seq, 2);
+    let (answer, _) = program(&mut started.run, None).await.expect("the program");
+    started.run.finish(json!(answer)).await.expect("finish");
+
+    assert!(!started.state.left());
+    assert!(live.requests().is_empty());
+    let (before, after) = (read(&recorded), read(&out));
+    // Event for event the recording, with the launch made once, under the
+    // id and at the time it was recorded with, by whoever asked this time.
+    assert_eq!(before.len(), after.len());
+    assert_eq!(
+        json!(after[0])["data"]["launched_from"],
+        json!({"agent": "fixer", "task_sha256": "abcd", "by": "link:phone-1", "device": "phone-1"})
+    );
+    for (old, new) in before.iter().zip(&after).skip(1) {
+        assert_eq!(old.ts, new.ts);
+        assert_eq!(json!(old)["type"], json!(new)["type"]);
+    }
+    let call = |events: &[Event]| match &events[2].body {
+        EventType::ToolCall(call) => (call.id.clone(), call.name.clone()),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(call(&before), call(&after));
+    assert_eq!(call(&after).1, tether_types::LAUNCH);
+    let said = |events: &[Event]| json!(events[4])["data"]["content"].clone();
+    assert_eq!(said(&before), json!("fixer launched by operator"));
+    assert_eq!(said(&after), json!("fixer launched by link:phone-1"));
+}
+
+#[tokio::test]
 async fn a_launched_recording_is_rerun_without_its_launch() {
     let dir = dir("rerun_launched");
     let how = Recorded {

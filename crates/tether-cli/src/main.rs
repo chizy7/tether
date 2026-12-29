@@ -441,6 +441,14 @@ enum Cmd {
     /// something else before the end of the step did not get to the fork
     /// point: the run halts as diverged and this exits 2, and is never
     /// carried on live early. Otherwise the exit status is the program's.
+    ///
+    /// With `--rerun` and no command, for a run made by `tether launch`:
+    /// the daemon starts the program again from the `[[agent]]` table the
+    /// run was launched from, in `--config`, as a launch does, and this
+    /// waits for the fork to end. Give the task again with `--task`; the
+    /// fork records its own launch, which goes through its policy first.
+    /// What the program prints is in `<fork>.log`. A run that was not
+    /// launched has no table: give its command.
     Fork {
         /// Path of the `<run>.jsonl` to fork.
         run: PathBuf,
@@ -470,9 +478,20 @@ enum Cmd {
         #[arg(long)]
         trust_recorded_servers: bool,
         /// Run the agent's program again as the fork: give its command
-        /// after `--`. For a run whose tools Tether ran.
+        /// after `--`, or none for a run that was launched, whose command
+        /// is in its `[[agent]]` table. For a run whose tools Tether ran.
         #[arg(long)]
         rerun: bool,
+        /// With `--rerun` and no command: the task the parent was launched
+        /// with, given to the program again as `TETHER_TASK`. The trace
+        /// has its SHA-256 and not its text, so it is checked against
+        /// that, and one that differs is refused.
+        #[arg(long, default_value = "")]
+        task: String,
+        /// With `--rerun` and no command: the policy file that has the
+        /// `[[agent]]` table the parent was launched from.
+        #[arg(long, default_value = "tether.toml")]
+        config: PathBuf,
         /// With `--rerun`: the agent's program and its arguments.
         #[arg(last = true)]
         command: Vec<String>,
@@ -815,17 +834,45 @@ async fn main() -> anyhow::Result<()> {
             script,
             trust_recorded_servers,
             rerun,
+            task,
+            config,
             command,
         } => {
-            if rerun {
-                if command.is_empty() {
+            if rerun && command.is_empty() {
+                // No command: the daemon starts the one in the table the
+                // run was launched from. The table says what its model is.
+                if script.is_some() || trust_recorded_servers {
                     eprintln!(
-                        "Error: --rerun runs the agent's program again as the fork: give its \
-                         command after --, as in: tether fork run.jsonl --at 2 --rerun -- \
-                         python agent.py"
+                        "Error: --script and --trust-recorded-servers are for a fork whose \
+                         command is given after --"
                     );
                     std::process::exit(2)
                 }
+                let options = rerun::Launched {
+                    run,
+                    at,
+                    policy,
+                    note,
+                    task,
+                    config,
+                };
+                match rerun::fork_launched(options).await {
+                    Ok(rerun::Outcome::Ran(status)) => std::process::exit(status),
+                    Ok(rerun::Outcome::Diverged) => std::process::exit(2),
+                    Err(e) => {
+                        eprintln!("Error: {e:#}");
+                        std::process::exit(2)
+                    }
+                }
+            }
+            if !task.is_empty() {
+                eprintln!(
+                    "Error: --task is for a fork made by starting a launched run's program \
+                     again: --rerun, with no command after --"
+                );
+                std::process::exit(2)
+            }
+            if rerun {
                 // The daemon and the fork's trace are where the parent is,
                 // as a plain fork's trace is.
                 let dir = match run.parent() {
