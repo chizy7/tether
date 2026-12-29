@@ -45,7 +45,8 @@ use tether_types::{EventType, ForkParent, RunId, RunState, RERUN, TETHER_SERVER}
 
 use crate::replay::{Driver, Live, Recording, ReplayState};
 use crate::resume::{refused, settle_policy, ResumeError};
-use crate::run::{Run, RunConfig, RunDeps, SandboxRef, DIVERGED};
+use crate::run::{ForkAt, Run, RunConfig, RunDeps, SandboxRef, DIVERGED};
+use crate::steer::Note;
 use crate::{tools, Answerer, Clock};
 
 /// What a call to a tool of a server that was not started is told.
@@ -109,6 +110,24 @@ pub struct Prepared {
     rules: Option<RulePolicy>,
     changed: bool,
     live_after_divergence: bool,
+    /// The caller gave the policy the run is held to, the same text as
+    /// the recording's or not. A policy on a fork marker in the recording
+    /// is then never taken up: the caller's holds throughout.
+    policy_given: bool,
+    /// Set for a fork: where, and what happens there.
+    fork: Option<Fork>,
+}
+
+/// A rerun that is a fork: answered from its recording to the end of a
+/// step, and forked there.
+struct Fork {
+    /// What `run.created` names: the recording, the step, and the event
+    /// and chain hash the step ends on.
+    parent: ForkParent,
+    /// The policy the fork is held to from there, with its text, if it
+    /// was given one other than the recording's.
+    policy: Option<(RulePolicy, String)>,
+    note: Option<Note>,
 }
 
 /// What a rerun is started with: what answers once it has left its
@@ -153,7 +172,10 @@ impl Prepared {
                 "this run cannot be rerun: {why}"
             )));
         }
-        let (rules, changed) = match (recording.policy_toml(), policy) {
+        let policy_given = policy.is_some();
+        // The policy the recorded run started under: one it took up at a
+        // fork marker is taken up there again.
+        let (rules, changed) = match (recording.first_policy_toml(), policy) {
             (None, None) => (None, false),
             (in_force, given) => {
                 let (rules, changed) = settle_policy(in_force, given)?;
@@ -165,7 +187,85 @@ impl Prepared {
             rules,
             changed,
             live_after_divergence,
+            policy_given,
+            fork: None,
         })
+    }
+
+    /// Work out how a fork of `recording` at the end of `step` starts when
+    /// the agent's program is to be run again, or why it cannot.
+    ///
+    /// The program is answered from the recording up to the end of `step`,
+    /// held to the policy the recorded run was held to, so that part comes
+    /// out as it was recorded. There the run is forked: it takes up
+    /// `policy`, if one is given as the text of its file, `note` is
+    /// recorded for the agent's next reading of its notes, and the program
+    /// goes on against the live model and tools with what the recorded run
+    /// had used by then counted against it. A program that asks something
+    /// else before the end of `step` has not got to the fork point: the
+    /// run halts there as diverged, and is never carried on live early.
+    pub fn fork(
+        recording: Recording,
+        step: u64,
+        policy: Option<String>,
+        note: Option<Note>,
+    ) -> Result<Self, ResumeError> {
+        if let Some(why) = refusal(&recording) {
+            return Err(ResumeError::Refused(format!(
+                "this run cannot be rerun: {why}"
+            )));
+        }
+        let point = recording.rerun_point(step).map_err(|e| match e {
+            crate::replay::ReplayError::Invalid(why) => {
+                ResumeError::Refused(format!("this run cannot be forked there: {why}"))
+            }
+            other => other.into(),
+        })?;
+        let kept = point.kept;
+        if note.is_some() && !kept.steerable() {
+            return Err(ResumeError::Refused(
+                "the note would be read by nobody: the recorded run's program does not read \
+                 notes (its run was not made steerable), and the same program is run again"
+                    .into(),
+            ));
+        }
+        let in_force = kept.policy_toml();
+        let rules = match in_force {
+            Some(_) => Some(settle_policy(in_force, None)?.0),
+            None => None,
+        };
+        let given = match policy {
+            Some(text) => match settle_policy(in_force, Some(text))? {
+                (given, Some(text)) => Some((given, text)),
+                (_, None) => None,
+            },
+            None => None,
+        };
+        Ok(Self {
+            changed: given.is_some(),
+            recording: kept,
+            rules,
+            live_after_divergence: false,
+            // The fork's policy comes in at its own fork point.
+            policy_given: false,
+            fork: Some(Fork {
+                parent: point.parent,
+                policy: given,
+                note,
+            }),
+        })
+    }
+
+    /// The rules the run is held to once it is live: a fork's own policy
+    /// if it has one, or the recording's.
+    fn live_rules(&self) -> Option<&RulePolicy> {
+        match &self.fork {
+            Some(Fork {
+                policy: Some((rules, _)),
+                ..
+            }) => Some(rules),
+            _ => self.rules.as_ref(),
+        }
     }
 
     /// Whether the run is held to a policy other than the recording's.
@@ -179,8 +279,7 @@ impl Prepared {
     /// command, and without a policy file of the caller's these come out
     /// of a trace.
     pub fn servers(&self) -> &[McpServerConfig] {
-        self.rules
-            .as_ref()
+        self.live_rules()
             .map(|rules| rules.config().mcp_servers.as_slice())
             .unwrap_or_default()
     }
@@ -188,8 +287,7 @@ impl Prepared {
     /// How long the run may go without a call from its program before it
     /// is taken to be abandoned, if its policy says.
     pub fn idle_timeout(&self) -> Option<std::time::Duration> {
-        self.rules
-            .as_ref()
+        self.live_rules()
             .and_then(|rules| rules.config().budget.idle_timeout())
     }
 
@@ -201,7 +299,12 @@ impl Prepared {
 
     /// What the rerun's `run.created` will name as its `parent`: the
     /// recording, its last step, its last event and its chain hash there.
+    /// For a fork, the step it is forked at and the event that step ends
+    /// on.
     pub fn parent(&self) -> ForkParent {
+        if let Some(fork) = &self.fork {
+            return fork.parent.clone();
+        }
         // The trace's own numbering: the recording is no fork.
         let events = self.recording.events();
         let last = events.last();
@@ -236,11 +339,14 @@ impl Prepared {
             ));
         }
         let parent = self.parent();
+        let named: Vec<McpServerConfig> = self.servers().to_vec();
         let Self {
             recording,
             rules,
             changed: _,
             live_after_divergence,
+            policy_given,
+            fork,
         } = self;
 
         let workspace = trace.with_extension("workspace");
@@ -255,14 +361,10 @@ impl Prepared {
             .map_err(|e| refused("starting the sandbox", e))?;
         let builtin: Arc<dyn McpClient> =
             Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
-        let named: &[McpServerConfig] = rules
-            .as_ref()
-            .map(|rules| rules.config().mcp_servers.as_slice())
-            .unwrap_or_default();
         let live_tools = if with.start_servers {
             tools::Lazy::new(
                 Some((SERVER.to_owned(), builtin)),
-                tools::server_configs(named),
+                tools::server_configs(&named),
             )
         } else {
             tools::Lazy::new(Some((SERVER.to_owned(), builtin)), Vec::new())
@@ -286,6 +388,13 @@ impl Prepared {
             checkpoint_every: recording.checkpoint_every(),
             steerable: recording.steerable(),
             rerun_of: Some(parent),
+            policy_given,
+            fork: fork.map(|fork| ForkAt {
+                policy: fork
+                    .policy
+                    .map(|(rules, text)| (Arc::new(rules) as Arc<dyn Policy>, text)),
+                note: fork.note,
+            }),
             ..RunConfig::new(run, trace)
         };
         let deps = RunDeps {

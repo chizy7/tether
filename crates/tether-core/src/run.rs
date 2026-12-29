@@ -15,7 +15,7 @@ use serde_json::json;
 use tether_mcp::{McpClient, McpError, ToolSpec};
 use tether_models::{Block, Completion, CompletionRequest, ModelAdapter, ModelError};
 use tether_policy::budget::Field;
-use tether_policy::{budget, KillSwitch, OnTimeout, Policy, RunCtx, Verdict};
+use tether_policy::{budget, KillSwitch, OnTimeout, Policy, RulePolicy, RunCtx, Verdict};
 use tether_sandbox::{Handle, Sandbox, SandboxError};
 use tether_trace::{NewEvent, TraceError, TraceWriter};
 use tether_types::{
@@ -80,6 +80,39 @@ pub struct RunConfig {
     /// with `mode` set to `rerun`; left out of it otherwise. It names the
     /// recording and carries none of its events.
     pub rerun_of: Option<tether_types::ForkParent>,
+    /// The run is a fork made by running the agent's program again: once
+    /// it has been given everything its recording has, it is forked there.
+    /// See [`ForkAt`]. Only with a recording that ends at the fork point.
+    pub fork: Option<ForkAt>,
+    /// The caller chose the policy this run is held to, so a policy a
+    /// recording has on a fork marker is recorded again and not taken up.
+    pub policy_given: bool,
+}
+
+/// What happens where a rerun is forked: at the first of the program's
+/// calls after the recording has given all it has.
+///
+/// Trace: a `run.state` of `running` with the reason `forked`, carrying
+/// the policy's text if there is one, then a `budget.tick` with what has
+/// been used against the limits now in force, then the note's events as
+/// for any note. From there the run is live.
+#[derive(Clone)]
+pub struct ForkAt {
+    /// The policy the run is held to from there, and the text of its
+    /// file. `None` keeps the one it has, with the amends made under it.
+    pub policy: Option<(Arc<dyn Policy>, String)>,
+    /// A note for the agent, recorded at the fork point, so the first
+    /// reading of its notes after it has this one.
+    pub note: Option<Note>,
+}
+
+impl std::fmt::Debug for ForkAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForkAt")
+            .field("policy", &self.policy.as_ref().map(|(_, text)| text))
+            .field("note", &self.note)
+            .finish()
+    }
 }
 
 impl RunConfig {
@@ -94,6 +127,8 @@ impl RunConfig {
             steerable: false,
             launched_from: None,
             rerun_of: None,
+            fork: None,
+            policy_given: false,
         }
     }
 }
@@ -260,6 +295,10 @@ pub struct Run {
     /// Why its policy refused the launch, if it did. The run then ends
     /// with this as its reason and not as an agent that was done.
     launch_refused: Option<String>,
+    /// The fork still to be made, in a rerun that is one.
+    fork: Option<ForkAt>,
+    /// Whether a policy on a recorded fork marker is left alone.
+    policy_given: bool,
 }
 
 impl Run {
@@ -292,6 +331,8 @@ impl Run {
             notes: Vec::new(),
             launched_from: config.launched_from,
             launch_refused: None,
+            fork: config.fork,
+            policy_given: config.policy_given,
         };
         let mut created = run.created(config.model_only, config.steerable);
         if let Some(recording) = &config.rerun_of {
@@ -356,6 +397,8 @@ impl Run {
             notes: from.notes,
             launched_from: None,
             launch_refused: None,
+            fork: None,
+            policy_given: false,
         };
         let marker = EventType::RunStateChanged {
             state: RunState::Running,
@@ -425,6 +468,8 @@ impl Run {
             notes: from.notes,
             launched_from: None,
             launch_refused: None,
+            fork: None,
+            policy_given: false,
         };
         let mut created = run.created(config.model_only, config.steerable);
         created["parent"] = json!(parent);
@@ -482,6 +527,7 @@ impl Run {
     /// Tether puts it in no model request.
     pub async fn take_steers(&mut self) -> Result<Vec<Steer>, RunError> {
         self.ensure_running()?;
+        self.fork_due().await?;
         // A note posted a moment ago is recorded first and handed over
         // with the rest. A replay records only the postings its recording
         // has before this reading, so the reading is the one recorded.
@@ -517,6 +563,7 @@ impl Run {
         // a halt on the next two lines still leaves that step resumable.
         // An amend that was waiting comes before it, and a replay finds
         // one the recording has in this place.
+        self.fork_due().await?;
         self.posted_due(true).await?;
         self.checkpoint().await?;
         self.check_kill().await?;
@@ -556,6 +603,11 @@ impl Run {
             }
         }
 
+        self.fork_missed(format!(
+            "model request {} was made before the end of the step the run is forked at: the \
+             recording has a tool call there, and it was not made",
+            self.step
+        ));
         let asked_model = req.model.clone();
         let sent_ms = self.deps.clock.now_ms();
         let completion = match self.deps.model.complete(req).await {
@@ -750,6 +802,7 @@ impl Run {
     ) -> Result<(Event, Option<String>), RunError> {
         self.ensure_running()?;
         self.check_kill().await?;
+        self.fork_due().await?;
         self.posted_due(false).await?;
         self.check_budget().await?;
         let asked = self.emit(None, EventType::ToolCall(call.clone())).await?;
@@ -789,6 +842,10 @@ impl Run {
             Some(why) => failed(&call, why),
             None => {
                 self.budget.tool_calls_used += 1;
+                self.fork_missed(format!(
+                    "tool call {} {} is not in the recording",
+                    call.name, call.arguments
+                ));
                 let sent_ms = self.deps.clock.now_ms();
                 let outcome = self.deps.tools.call(&call).await;
                 if outcome.is_err() {
@@ -822,6 +879,7 @@ impl Run {
         self.ensure_running()?;
         // What is still waiting is applied and recorded: whoever asked is
         // told how it came out, and a replay finds it here.
+        self.fork_due().await?;
         self.posted_due(false).await?;
         self.ensure_running()?;
         self.amends.0.close();
@@ -1025,6 +1083,126 @@ impl Run {
         // machine's included, so it has to be on disk and not just written.
         self.trace.sync().await?;
         Ok(())
+    }
+
+    /// Fork the run here, if this is where it is forked. Called between
+    /// two of the agent's calls, never inside one.
+    ///
+    /// Two runs have a fork point. A rerun made to be a fork
+    /// ([`RunConfig::fork`]) has it where its recording has given all it
+    /// has: what the operator asked of the recorded run there is recorded
+    /// first, then the fork, and the run is live from that event on. And a
+    /// replay or rerun of such a run's trace has it where the recording
+    /// has the marker, which is written again as it was.
+    async fn fork_due(&mut self) -> Result<(), RunError> {
+        if !matches!(self.state, RunState::Running) {
+            return Ok(());
+        }
+        let Some(timeline) = self.replaying().cloned() else {
+            return Ok(());
+        };
+        // The marker a recording has before its next call.
+        let recorded = timeline
+            .events
+            .iter()
+            .skip(self.cursor)
+            .take_while(|event| {
+                !matches!(
+                    event.body,
+                    EventType::ModelRequest(_) | EventType::ToolCall(_)
+                )
+            })
+            .find(|event| tether_trace::resumed::is_fork(event));
+        if let Some(Event {
+            body: EventType::RunStateChanged { policy, .. },
+            ..
+        }) = recorded
+        {
+            let taken = match (policy, self.policy_given) {
+                (Some(text), false) => match RulePolicy::from_toml(text) {
+                    Ok(rules) => Some(Arc::new(rules) as Arc<dyn Policy>),
+                    Err(e) => {
+                        let why = format!("the policy on the recorded fork marker: {e}");
+                        return Err(self.halt(why).await);
+                    }
+                },
+                _ => None,
+            };
+            return self.forked(taken, policy.clone()).await;
+        }
+        if self.fork.is_none() || !timeline.state.spent() {
+            return Ok(());
+        }
+        // Every answer given is not yet the end of the step: a call the
+        // recording has with no result, one its policy refused, is still
+        // the program's to make, under the policy that refused it.
+        let more = timeline
+            .events
+            .iter()
+            .skip(self.cursor)
+            .any(|event| match &event.body {
+                EventType::ModelRequest(_) => true,
+                EventType::ToolCall(call) => call.server != TETHER_SERVER,
+                _ => false,
+            });
+        if more {
+            return Ok(());
+        }
+        self.posted_due(true).await?;
+        let Some(fork) = self.fork.take() else {
+            return Ok(());
+        };
+        // Everything from here is this run's own, at the time it happens.
+        timeline.state.end();
+        let (rules, text) = fork.policy.unzip();
+        self.forked(rules, text).await?;
+        if let Some(note) = fork.note {
+            self.steered += 1;
+            let id = format!("steer-{}-{}", self.deps.clock.now_ms(), self.steered);
+            self.post_note(note, id).await?;
+        }
+        Ok(())
+    }
+
+    /// A call is about to be answered with the fork still to be made. If
+    /// the recording has no answers left for it, the program has left the
+    /// recording short of the fork point, which is a divergence and never
+    /// the recording's end: nothing is answered live before the fork.
+    fn fork_missed(&self, why: String) {
+        if self.fork.is_none() {
+            return;
+        }
+        if let Some(timeline) = self.replaying() {
+            if timeline.state.spent() {
+                timeline.state.diverge(why);
+            }
+        }
+    }
+
+    /// Record the fork marker and its tick, and take up `rules` if the
+    /// fork brings a policy: its limits, with what has been used so far
+    /// against them, and none of the amends made under the one before.
+    async fn forked(
+        &mut self,
+        rules: Option<Arc<dyn Policy>>,
+        policy: Option<String>,
+    ) -> Result<(), RunError> {
+        let body = EventType::RunStateChanged {
+            state: RunState::Running,
+            reason: tether_trace::fork::FORKED.to_owned(),
+            policy,
+        };
+        let marker = self.emit(None, body).await?;
+        if let Some(rules) = rules {
+            let mut budget = rules.limits().fresh();
+            budget.tokens_used = self.budget.tokens_used;
+            budget.usd_used = self.budget.usd_used;
+            budget.wall_secs_used = self.budget.wall_secs_used;
+            budget.tool_calls_used = self.budget.tool_calls_used;
+            self.budget = budget;
+            self.deps.policy = rules;
+        }
+        self.tick(marker.seq, None).await
     }
 
     /// Do what the operator has posted and is due at this event boundary:

@@ -289,7 +289,9 @@ class TetherServicer:
         are brought back where they were. Takes the operator credential and
         nothing else. FAILED_PRECONDITION for a recording that cannot be
         rerun, which is one whose agent ran its own tools, a fork, and a run
-        that was resumed.
+        that was resumed. With `at_step` the run is a fork: answered from the
+        recording to the end of that step and forked there in its own trace,
+        with the note and the policy given taking hold at that point.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')

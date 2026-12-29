@@ -812,3 +812,426 @@ async fn a_recorded_yes_is_given_again_to_the_call_it_was_for() {
     assert_eq!(now.asked.load(Ordering::SeqCst), 0);
     assert!(!started.state.left());
 }
+
+// ---------- a fork with the program run again ----------
+
+fn note(text: &str) -> tether_core::Note {
+    tether_core::Note::new(text.into(), "operator".into(), Default::default()).expect("note")
+}
+
+/// Start a fork of `recorded` at the end of `step`, with `live` to answer
+/// from there.
+async fn start_fork(
+    recorded: &Path,
+    out: &Path,
+    live: &Arc<FakeAdapter>,
+    step: u64,
+    policy: Option<&str>,
+    with_note: Option<&str>,
+) -> Started {
+    let recording = Recording::load(recorded).expect("load");
+    let prepared = Prepared::fork(
+        recording,
+        step,
+        policy.map(str::to_owned),
+        with_note.map(note),
+    )
+    .expect("prepared");
+    let with = RerunWith {
+        model: live.clone(),
+        answerer: Arc::new(Unattended),
+        clock: Arc::new(SystemClock),
+        start_servers: false,
+    };
+    prepared
+        .start(out, RunId("fork".into()), with)
+        .await
+        .expect("start")
+}
+
+/// Where a trace has its fork marker, and the policy on it.
+fn fork_marker(events: &[Event]) -> Option<(u64, u64, Option<&str>)> {
+    events.iter().find_map(|event| match &event.body {
+        EventType::RunStateChanged {
+            state: RunState::Running,
+            reason,
+            policy,
+        } if reason == "forked" => Some((event.seq, event.step, policy.as_deref())),
+        _ => None,
+    })
+}
+
+/// The type of each event, as the trace spells it.
+fn names(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| json!(event)["type"].as_str().expect("type").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fork_is_answered_from_the_recording_to_its_step_and_the_program_has_the_note_after() {
+    let dir = dir("rerun_fork_note");
+    let recorded = record(
+        &dir,
+        Recorded {
+            steerable: true,
+            ..Recorded::default()
+        },
+    )
+    .await;
+    let out = dir.join("fork.jsonl");
+    let live = Arc::new(FakeAdapter::new([Completion::text("Said live.")]).priced(0.05));
+    let mut started = start_fork(&recorded, &out, &live, 1, None, Some("Stop there.")).await;
+
+    let (answer, notes) = program(&mut started.run, None).await.expect("the program");
+    started.run.finish(json!(answer)).await.expect("finish");
+
+    // Step 1 came from the recording. The note was there for the reading
+    // before the second request, which went to the live model.
+    assert_eq!(answer, "Said live.");
+    assert_eq!(notes, ["request 2: Stop there."]);
+    assert_eq!(live.requests().len(), 1);
+    assert!(started.state.left() && !started.state.diverged());
+    let (before, after) = (read(&recorded), read(&out));
+    let (at, step, policy) = fork_marker(&after).expect("a fork marker");
+    assert_eq!((step, policy), (1, None));
+    let at = at as usize;
+    // Up to the marker it is the recording again.
+    for (old, again) in before[1..at].iter().zip(&after[1..at]) {
+        assert_eq!((&old.body, old.ts), (&again.body, again.ts));
+    }
+    assert_eq!(
+        names(&after[at..at + 9]),
+        [
+            "run.state",
+            "budget.tick",
+            "tool.call",
+            "policy.decision",
+            "steer.note",
+            "tool.result",
+            "steer.read",
+            "checkpoint",
+            "model.request",
+        ]
+    );
+    assert_eq!(after[at + 8].step, 2);
+    // The marker is written when it happens, not at a recorded time.
+    assert!(after[at].ts > after[at - 1].ts);
+
+    // It names the recording, the step, and the event the step ends on.
+    let EventType::RunCreated(created) = &after[0].body else {
+        panic!("no run.created");
+    };
+    let parent = &created["parent"];
+    assert_eq!(parent["mode"], RERUN);
+    assert_eq!(parent["run_id"], "recorded");
+    assert_eq!(parent["step"], 1);
+    let end = parent["seq"].as_u64().expect("seq") as usize;
+    assert_eq!(before[end].step, 1);
+    assert_eq!(before[end + 1].step, 2);
+    assert_eq!(parent["hash"], json!(before[end].hash));
+
+    // The fork's trace is a recording like any other: the program run
+    // again against it is forked at the same place, with the same note,
+    // and nothing is asked live.
+    let again = dir.join("again.jsonl");
+    let never = Arc::new(FakeAdapter::new([Completion::text("never said")]));
+    let mut rerun = start(&out, &again, &never, false).await;
+    let (answer, notes) = program(&mut rerun.run, None).await.expect("the program");
+    rerun.run.finish(json!(answer)).await.expect("finish");
+    assert_eq!(answer, "Said live.");
+    assert_eq!(notes, ["request 2: Stop there."]);
+    assert_eq!(never.requests().len(), 0);
+    let twice = read(&again);
+    assert_eq!(names(&twice), names(&after));
+    for (old, new) in after[1..].iter().zip(&twice[1..]) {
+        assert_eq!((&old.body, old.ts), (&new.body, new.ts));
+    }
+}
+
+const ONE_TOOL_CALL: &str = r#"
+[budget]
+max_tool_calls = 1
+
+[[rule]]
+name = "all"
+action = "allow"
+"#;
+
+#[tokio::test]
+async fn a_forks_policy_holds_from_the_fork_point_and_not_before_it() {
+    let dir = dir("rerun_fork_policy");
+    let recorded = record(&dir, Recorded::default()).await;
+    let out = dir.join("fork.jsonl");
+    let live = Arc::new(FakeAdapter::new([Completion::text("never said")]));
+    // By the end of step 2 the recorded run had made two tool calls.
+    let mut started = start_fork(&recorded, &out, &live, 2, Some(ONE_TOOL_CALL), None).await;
+
+    let err = program(&mut started.run, None).await.expect_err("halted");
+
+    // Both went by untouched, under the recording's own policy. The limit
+    // came in at the fork point and halted the run before its first live
+    // request.
+    let why = "budget exceeded: max_tool_calls (2 of 1)";
+    assert!(
+        matches!(&err, RunError::Halted { reason } if reason == why),
+        "{err}"
+    );
+    assert_eq!(live.requests().len(), 0);
+    let after = read(&out);
+    let (at, step, policy) = fork_marker(&after).expect("a fork marker");
+    assert_eq!((step, policy), (2, Some(ONE_TOOL_CALL)));
+    let at = at as usize;
+    let EventType::BudgetTick { budget, price } = &after[at + 1].body else {
+        panic!("no tick after the marker");
+    };
+    assert_eq!(
+        (budget.tool_calls_used, budget.tool_calls_limit),
+        (2, Some(1))
+    );
+    assert!(price.is_none());
+    // The finished step is checkpointed first, as before any request.
+    assert_eq!(halted(&after), Some((at as u64 + 3, why)));
+    assert_eq!(asked(&after).len(), 4);
+    // A reader of the trace alone knows which policy held where.
+    let policies = tether_trace::resumed::policies(&after);
+    assert_eq!(policies.len(), 2);
+    assert_eq!(policies[1], (at as u64, ONE_TOOL_CALL));
+}
+
+#[tokio::test]
+async fn a_program_that_differs_before_the_step_is_halted_there_and_never_forked() {
+    let dir = dir("rerun_fork_diverged");
+    let recorded = record(
+        &dir,
+        Recorded {
+            steerable: true,
+            ..Recorded::default()
+        },
+    )
+    .await;
+    let out = dir.join("fork.jsonl");
+    let live = Arc::new(FakeAdapter::new([Completion::text("never said")]));
+    let mut started = start_fork(&recorded, &out, &live, 2, None, Some("Never read.")).await;
+
+    let err = program(&mut started.run, Some(2))
+        .await
+        .expect_err("halted");
+
+    assert!(
+        matches!(&err, RunError::Halted { reason } if reason.starts_with(DIVERGED)),
+        "{err}"
+    );
+    assert_eq!(live.requests().len(), 0);
+    let after = read(&out);
+    assert!(fork_marker(&after).is_none());
+    assert!(!names(&after).iter().any(|name| name == "steer.note"));
+    let (_, why) = halted(&after).expect("halted");
+    assert!(
+        why.contains("model request 2 has no recorded response"),
+        "{why}"
+    );
+    assert_eq!(after.last().expect("events").step, 2);
+}
+
+#[tokio::test]
+async fn a_fork_that_cannot_be_made_is_refused_before_anything_starts() {
+    let dir = dir("rerun_fork_refused");
+    let recorded = record(&dir, Recorded::default()).await;
+    let refused = |step: u64, with_note: Option<&str>| {
+        let recording = Recording::load(&recorded).expect("load");
+        match Prepared::fork(recording, step, None, with_note.map(note)) {
+            Err(ResumeError::Refused(why)) => why,
+            Err(other) => panic!("refused another way: {other}"),
+            Ok(_) => panic!("it was not refused"),
+        }
+    };
+
+    // No such step.
+    let why = refused(9, None);
+    assert!(
+        why.contains("it has no step 9 to fork at; its steps are 1 to 3"),
+        "{why}"
+    );
+    // A note for a program that reads none.
+    let why = refused(1, Some("Read by nobody."));
+    assert!(
+        why.contains("the recorded run's program does not read notes"),
+        "{why}"
+    );
+}
+
+const NO_WRITES: &str = r#"
+[[rule]]
+name = "no-writes"
+match = { tool = "sandbox.write_file" }
+action = "deny"
+reason = "nothing is written in this run"
+
+[[rule]]
+name = "rest"
+action = "allow"
+"#;
+
+#[tokio::test]
+async fn a_policy_the_caller_gives_holds_past_a_looser_one_on_a_recorded_fork_marker() {
+    let dir = dir("rerun_fork_policy_given");
+    // Recorded under a policy that refuses writes, then forked at step 1
+    // under one that allows everything: the fork's trace starts under the
+    // first and has the second on its marker.
+    let trace = dir.join("recorded.jsonl");
+    let config = RunConfig::new(RunId("recorded".into()), &trace);
+    let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
+    let spec = SandboxSpec::new(trace.with_extension("workspace"));
+    let handle = sandbox.start(&spec).await.expect("sandbox");
+    let builtin: Arc<dyn McpClient> = Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
+    let tools = tether_core::tools::connect(Some((SERVER.to_owned(), builtin)), &[])
+        .await
+        .expect("tools");
+    let again = || {
+        Completion::tool_use(
+            "call_9",
+            "write_file",
+            json!({"path": "late.txt", "content": "late\n"}),
+        )
+    };
+    let deps = RunDeps {
+        model: Arc::new(FakeAdapter::new([
+            replies().remove(0),
+            again(),
+            Completion::text("Done."),
+        ])),
+        tools: Arc::new(tools),
+        policy: Arc::new(RulePolicy::from_toml(NO_WRITES).expect("policy")),
+        sandbox: Some(SandboxRef { sandbox, handle }),
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: Arc::new(SystemClock),
+        replay: None,
+    };
+    let mut run = Run::start(config, deps).await.expect("start");
+    let (answer, _) = program(&mut run, None).await.expect("the program");
+    run.finish(json!(answer)).await.expect("finish");
+
+    let forked = dir.join("fork.jsonl");
+    let live = Arc::new(FakeAdapter::new([again(), Completion::text("Done.")]));
+    let mut started = start_fork(&trace, &forked, &live, 1, Some(POLICY), None).await;
+    let (answer, _) = program(&mut started.run, None).await.expect("the program");
+    started.run.finish(json!(answer)).await.expect("finish");
+    let fork = read(&forked);
+    assert_eq!(fork_marker(&fork).expect("a marker").2, Some(POLICY));
+    // In the fork, the write after the marker was allowed.
+    assert!(started.workspace.join("late.txt").exists());
+
+    // Rerun the fork's trace, giving the policy it started under by name.
+    // It is the caller's, so it holds to the end: the marker is written
+    // again and its looser policy is not taken up.
+    let out = dir.join("again.jsonl");
+    let recording = Recording::load(&forked).expect("load");
+    assert_eq!(recording.first_policy_toml(), Some(NO_WRITES));
+    let prepared = Prepared::new(recording, Some(NO_WRITES.to_owned()), true).expect("prepared");
+    assert!(!prepared.policy_changed());
+    let with = RerunWith {
+        model: Arc::new(FakeAdapter::new([Completion::text("Done.")])),
+        answerer: Arc::new(Unattended),
+        clock: Arc::new(SystemClock),
+        start_servers: false,
+    };
+    let mut rerun = prepared
+        .start(&out, RunId("again".into()), with)
+        .await
+        .expect("start");
+    let _ = program(&mut rerun.run, None).await;
+
+    let after = read(&out);
+    assert!(fork_marker(&after).is_some());
+    let denied = after
+        .iter()
+        .filter(|event| {
+            matches!(
+                &event.body,
+                EventType::PolicyDecision { rule: Some(rule), .. } if rule == "no-writes"
+            )
+        })
+        .count();
+    // Both writes, the one before the marker and the one after it.
+    assert_eq!(denied, 2, "{:?}", names(&after));
+    assert!(!rerun.workspace.join("late.txt").exists());
+}
+
+#[tokio::test]
+async fn a_step_that_ends_in_a_refused_call_is_forked_after_that_call_and_never_inside_it() {
+    let dir = dir("rerun_fork_refused_call");
+    // Step 1 of the recording ends with a write its policy refused, so
+    // the recording has no result of it to give.
+    let trace = dir.join("recorded.jsonl");
+    let sandbox: Arc<dyn Sandbox> = Arc::new(ProcessSandbox::new());
+    let spec = SandboxSpec::new(trace.with_extension("workspace"));
+    let handle = sandbox.start(&spec).await.expect("sandbox");
+    let builtin: Arc<dyn McpClient> = Arc::new(SandboxServer::new(sandbox.clone(), handle.clone()));
+    let tools = tether_core::tools::connect(Some((SERVER.to_owned(), builtin)), &[])
+        .await
+        .expect("tools");
+    let deps = RunDeps {
+        model: Arc::new(FakeAdapter::new([
+            replies().remove(0),
+            Completion::text("Done."),
+        ])),
+        tools: Arc::new(tools),
+        policy: Arc::new(RulePolicy::from_toml(NO_WRITES).expect("policy")),
+        sandbox: Some(SandboxRef { sandbox, handle }),
+        answerer: Arc::new(Unattended),
+        kill: KillSwitch::new(),
+        clock: Arc::new(SystemClock),
+        replay: None,
+    };
+    let config = RunConfig::new(RunId("recorded".into()), &trace);
+    let mut run = Run::start(config, deps).await.expect("start");
+    let (answer, _) = program(&mut run, None).await.expect("the program");
+    run.finish(json!(answer)).await.expect("finish");
+
+    // Forked at step 1 under a policy that allows the write. The write is
+    // in the kept step: it is refused again, by the recording's policy,
+    // and the fork is made after it.
+    let out = dir.join("fork.jsonl");
+    let live = Arc::new(FakeAdapter::new([Completion::text("Done, live.")]));
+    let mut started = start_fork(&trace, &out, &live, 1, Some(POLICY), None).await;
+    let (answer, _) = program(&mut started.run, None).await.expect("the program");
+    assert_eq!(answer, "Done, live.");
+    assert!(!started.workspace.join("hello.txt").exists());
+    let after = read(&out);
+    let (at, ..) = fork_marker(&after).expect("a marker");
+    let call = after
+        .iter()
+        .position(
+            |event| matches!(&event.body, EventType::ToolCall(call) if call.name == "write_file"),
+        )
+        .expect("the write");
+    assert!((call as u64) < at, "{:?}", names(&after));
+
+    // A program that skips that call and asks the model has left the
+    // recording short of the fork point: halted, and nothing asked live.
+    let out = dir.join("skipped.jsonl");
+    let live = Arc::new(FakeAdapter::new([Completion::text("never said")]));
+    let mut started = start_fork(&trace, &out, &live, 1, Some(POLICY), None).await;
+    let first = CompletionRequest {
+        model: "fake-1".into(),
+        messages: vec![
+            Message::text(Role::System, "Use the tools."),
+            Message::text(Role::User, "Write hello.txt, then show it to me."),
+        ],
+        tools: vec![],
+        params: json!({}),
+    };
+    let reply = started.run.complete(first.clone()).await.expect("recorded");
+    let mut second = first;
+    second.messages.push(reply.message);
+    let err = started.run.complete(second).await.expect_err("halted");
+    assert!(
+        matches!(&err, RunError::Halted { reason } if reason.starts_with(DIVERGED)),
+        "{err}"
+    );
+    assert_eq!(live.requests().len(), 0);
+    assert!(fork_marker(&read(&out)).is_none());
+}

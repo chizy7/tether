@@ -94,7 +94,9 @@ service Tether {
   // are brought back where they were. Takes the operator credential and
   // nothing else. FAILED_PRECONDITION for a recording that cannot be
   // rerun, which is one whose agent ran its own tools, a fork, and a run
-  // that was resumed.
+  // that was resumed. With `at_step` the run is a fork: answered from the
+  // recording to the end of that step and forked there in its own trace,
+  // with the note and the policy given taking hold at that point.
   rpc Rerun(RerunRequest) returns (Run);
 }
 
@@ -285,6 +287,8 @@ message ForkRequest {
   string signature_alg = 7;
 }
 
+// With `at_step` it is a fork: the program is answered from the recording
+// to the end of that step and the run is forked there, in its own trace.
 message RerunRequest {
   // The trace to answer from, as a path the daemon can read. It is only
   // read.
@@ -311,6 +315,20 @@ message RerunRequest {
   // the key this daemon holds. A daemon with no key still answers the
   // recorded part; the first live request then halts the run.
   string script_path = 7;
+  // Fork at the end of this step: the program is answered from the
+  // recording up to there, held to the recording's own policy, and then
+  // the run is forked, with a run.state of `running` and the reason
+  // `forked` in its trace. From there `policy` holds, if one is given,
+  // with what the recorded run had used by then counted against its
+  // limits, and the run is live. A request that differs before the end of
+  // the step halts the run as diverged whatever `live_after_divergence`
+  // says. 0: no fork, the whole recording.
+  uint64 at_step = 8;
+  // Only with `at_step`: a note for the agent, recorded at the fork point
+  // as a steer.note by `operator`, through the policy in force there. The
+  // program's next reading of its notes has it. FAILED_PRECONDITION if
+  // the recorded run was not steerable. Empty posts none.
+  string note = 9;
 }
 
 message LaunchRequest {

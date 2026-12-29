@@ -315,11 +315,13 @@ What it cannot do:
   is refused as a tool nothing listed. Changing the prompt or the model of
   such a recording shows where the run would part, and no further. The same
   goes for `tether resume`.
-- **Run the agent again against the recording.** The endpoint answers from
-  the real provider. Pointing the agent at a recording, so that its own
-  loop runs again with recorded answers, is not built. An agent like this
-  also rarely sends the same request twice: its prompts tend to carry the
-  date and the working directory.
+- **Run the agent again against the recording.** `tether rerun` and
+  `tether fork --rerun` do that for a run whose tools Tether ran (see
+  [Re-running the agent](#re-running-the-agent)). They refuse these runs:
+  the agent would run its own tools again for real while its model calls
+  were answered from the recording. An agent like this also rarely sends
+  the same request twice: its prompts tend to carry the date and the
+  working directory.
 - **Vouch for what a tool did.** A recorded result is what the agent's hook
   said the result was. Tether ran nothing and checked nothing. And a
   refusal is carried out by the hook: the trace shows that Tether said no,
@@ -397,22 +399,107 @@ step 2  exec {"argv":["rm","-rf","."]}
 
 What a fork is not:
 
-- **It is not the agent.** The live half is the plain loop that carries a
-  resumed run on: the model, the recorded tool list, and nothing of the
-  agent's own program. An agent that does more between calls than pass
-  results back will not be seen doing it. For the same reason a run whose
-  agent ran its own tools cannot be forked at all, and a `--note` is
-  recorded as the reason for the fork but is read to no model.
+- **It is not the agent, unless you say `--rerun`.** The live half of a
+  plain fork is the loop that carries a resumed run on: the model, the
+  recorded tool list, and nothing of the agent's own program. An agent
+  that does more between calls than pass results back will not be seen
+  doing it, and a `--note` is recorded as the reason for the fork but is
+  read to no model. `tether fork --rerun -- <command>` makes the fork out
+  of the agent's program instead: see
+  [Re-running the agent](#re-running-the-agent). Either way a run whose
+  agent ran its own tools cannot be forked at all.
 - **It is not exact.** Everything after the fork point is live. Fork the
   same run twice at the same step and the two forks can differ.
 - **It forks at the end of a step, not inside one.** To change what happens
   in step 3, fork at 2. A step the run is still in cannot be forked at.
-- **A fork cannot be replayed yet.** `tether replay` refuses a fork's trace.
-  `inspect`, `verify`, `diff`, `pack`, `resume` and a fork of the fork all
-  work. The viewer shows a fork's own events, not the ones it keeps.
+- **A plain fork cannot be replayed yet.** `tether replay` refuses its
+  trace, which is half a run. `inspect`, `verify`, `diff`, `pack`, `resume`
+  and a fork of the fork all work. The viewer shows a fork's own events,
+  not the ones it keeps. A `--rerun` fork's trace is the whole run and
+  replays like any other.
 
 The `parent` field and the events a fork opens with are in
 [TRACE_FORMAT.md](TRACE_FORMAT.md) under "Forks".
+
+## Re-running the agent
+
+Replay plays a trace back without the agent: it reads the requests out of
+the trace and makes them again. That answers "what does this run do under a
+change to the model, the prompt or the policy" and says nothing about a
+change to the agent's own code, which was never started. A rerun starts it.
+
+```
+$ tether rerun .tether/run_1798431317790_0.jsonl -- python agent.py
+reran .tether/run_1798431317790_0.jsonl to .tether/run_1798431330125_1.jsonl
+every request was answered from the recording, at no cost
+compare with: tether diff .tether/run_1798431317790_0.jsonl .tether/run_1798431330125_1.jsonl
+```
+
+The program is started as `tether run -- <command>` starts it, and its run
+is one the daemon answers from the recording. The pieces are the ones a
+replay is made of: the model that answers from recorded responses by the
+hashes of the request's messages, the tools that give recorded results by
+name and arguments, the recorded timings and prices. What is new is who
+asks. A replay's requests come out of the trace, so they match by
+construction. A program's requests are whatever today's code sends, and
+three things can happen.
+
+- **It asks what it asked before.** Each answer is the recorded one. No
+  provider is called, no tool runs, and no key is needed. The new trace is
+  the old one again, event for event, apart from `run.created`.
+- **The recording ends.** The program has been given every recorded
+  response and result and asks for more, as it does when the recorded run
+  was halted or cut short. From there the run is live, in a fresh workspace
+  brought to where the recording left its own. That is not a divergence.
+- **It diverges.** It asks something the recording has no answer to while
+  recorded answers are still not given. The request is recorded and the run
+  halts on it, and `tether rerun` exits 2:
+
+```
+left the recording and stopped: model request 3 has no recorded response: message 7 of 7 differs from the recording
+```
+
+  `--live-after-divergence` carries on live from there instead, which is
+  how you see what the changed agent does next.
+
+Policy is evaluated again, not played back, as in a replay. A recorded
+answer to an ask is given again only to the call it was given for, and a
+recorded yes only to a call the recording also answers. Anything else that
+asks, asks whoever is there now: a yes in a recording never lets a
+different call run.
+
+**A fork with the agent in it.** `tether fork <run> --at N --rerun --
+<command>` is a rerun to the end of step N and live from there. Steps 1 to
+N cost nothing; at the end of step N the run is forked in its own trace (a
+`run.state` of `running`, reason `forked`), a `--policy` comes into force,
+a `--note` is recorded, and the program's next `run.steer()` has it. The
+budgets go on from what the kept steps used. A program that diverges before
+the end of step N has not reached the fork point: it is halted there and
+the command exits 2, never carried on live from somewhere earlier. Because
+the program made every request itself, the fork's trace is the whole run:
+it verifies alone and replays.
+
+What a rerun needs, and where it stops:
+
+- **The program must ask the same questions in the same order.** That is
+  the cost of matching by content. The date in a prompt, a list in a
+  different order, a directory listing read by the program itself: each
+  makes a request the recording has no answer to. Reading such things
+  through a tool fixes it, since a tool's result is recorded. The SDK
+  READMEs list the usual causes.
+- **Only runs whose tools Tether ran.** A `model_only` run and a run through
+  the endpoint are refused before anything starts, for the reason above.
+  So are a plain fork and a resumed run: what carried those on was Tether's
+  loop, not the program.
+- **Matched is not the same as correct.** A rerun that matches all the way
+  says the program still asks what it asked. It does not say the answers
+  are still right today; nothing live was asked.
+- **Past the recording it is live,** and so not repeatable. Two reruns of
+  the same recording agree exactly up to where they leave it.
+
+The `parent` a rerun's `run.created` carries, and the events at a
+divergence and at a fork point, are in [TRACE_FORMAT.md](TRACE_FORMAT.md)
+under "Reruns".
 
 ## What it does not do
 

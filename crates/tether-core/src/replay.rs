@@ -129,7 +129,7 @@ impl ReplayState {
 
     /// The recording has nothing more to give and the run goes on without
     /// it. Not a divergence: there is no reason to keep.
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         self.left.store(true, Ordering::SeqCst);
     }
 
@@ -148,7 +148,7 @@ impl ReplayState {
     }
 
     /// Whether every recorded answer has been given.
-    fn spent(&self) -> bool {
+    pub(crate) fn spent(&self) -> bool {
         self.remaining.load(Ordering::SeqCst) == 0
     }
 
@@ -359,6 +359,18 @@ impl Recording {
     /// The reference names the trace that holds that event, which for a
     /// step this run itself carries by reference is an ancestor's.
     pub fn fork_point(&self, step: u64) -> Result<ForkPoint, ReplayError> {
+        self.point(step, true)
+    }
+
+    /// Where a fork whose agent's program is run again is made: as
+    /// [`Recording::fork_point`], for a fork that carries nothing by
+    /// reference. Its `parent` has `mode` set to `rerun`, and the trace
+    /// may have any name: nothing will look for it.
+    pub fn rerun_point(&self, step: u64) -> Result<ForkPoint, ReplayError> {
+        self.point(step, false)
+    }
+
+    fn point(&self, step: u64, by_reference: bool) -> Result<ForkPoint, ReplayError> {
         if self.model_only() {
             return Err(invalid(
                 "the run was model-only: its agent ran its own tools, which a fork would have \
@@ -421,7 +433,9 @@ impl Recording {
         // A fork finds its parent by name: `<run id>.jsonl`, beside it.
         let named = format!("{}.jsonl", stretch.run);
         let found = stretch.trace.file_name().and_then(|name| name.to_str());
-        if found != Some(named.as_str()) || !tether_trace::fork::is_plain_run_id(&stretch.run) {
+        let findable =
+            found == Some(named.as_str()) && tether_trace::fork::is_plain_run_id(&stretch.run);
+        if by_reference && !findable {
             return Err(invalid(format!(
                 "{} holds the run {:?}, and a fork looks for its parent's trace under the \
                  run's id; name the trace {named} first",
@@ -434,7 +448,7 @@ impl Recording {
             step,
             seq: end.seq - stretch.start,
             hash: end.hash.clone(),
-            mode: None,
+            mode: (!by_reference).then(|| tether_types::RERUN.to_owned()),
         };
         let kept = Self {
             events: self.events[..=end.seq as usize].to_vec(),
@@ -458,6 +472,12 @@ impl Recording {
             Some(EventType::RunCreated(data)) => data,
             _ => &Value::Null,
         }
+    }
+
+    /// The policy file the run started under, if it recorded one: the one
+    /// in its `run.created`, whatever a later marker changed it to.
+    pub fn first_policy_toml(&self) -> Option<&str> {
+        self.created()["policy"].as_str()
     }
 
     /// The policy file the run is held to, if it has one: the one it

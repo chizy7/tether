@@ -395,11 +395,16 @@ The fork gets a new run id and a trace of its own beside the parent's, which is 
 
 The fork starts with what the parent had used of its budgets by the end of the step, so a `--policy` with a limit below that halts it before its first call. `tether diff <run> <fork>` shows where the two part. A run whose agent ran its own tools cannot be forked. Exits 0 if the fork finished, 1 if it halted and 2 if it could not be made.
 
-Usage: tether fork [OPTIONS] --at <AT> <RUN>
+With `--rerun -- <command>` the fork is the agent's own program, run again: it is started as `tether rerun` starts it and answered from the recording to the end of the step, at no cost, and from the step after it is the program that asks, live. That fork's trace is complete on its own, so `tether replay` reads it, which it does not a plain fork's; it is forked where its trace has a `run.state` of `running` with the reason `forked`. A `--note` is there for the program's next reading of its notes, and a `--policy` holds from there on, the recording's own up to there. A program that asks something else before the end of the step did not get to the fork point: the run halts as diverged and this exits 2, and is never carried on live early. Otherwise the exit status is the program's.
+
+Usage: tether fork [OPTIONS] --at <AT> <RUN> [-- <COMMAND>...]
 
 Arguments:
   <RUN>
           Path of the `<run>.jsonl` to fork
+
+  [COMMAND]...
+          With `--rerun`: the agent's program and its arguments
 
 Options:
       --at <AT>
@@ -416,6 +421,9 @@ Options:
 
       --trust-recorded-servers
           Start the MCP servers the parent's recorded policy names. Needed to fork a run that used any, and only right for a trace you made: a stdio server is a command to run
+
+      --rerun
+          Run the agent's program again as the fork: give its command after `--`. For a run whose tools Tether ran
 
   -h, --help
           Print help (see a summary with '-h')

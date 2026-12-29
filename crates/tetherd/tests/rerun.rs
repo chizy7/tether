@@ -379,3 +379,92 @@ async fn a_rerun_is_the_operators_to_ask_for() {
 
     assert_eq!(refused.code(), Code::Unauthenticated);
 }
+
+// ---------- a fork with the program run again ----------
+
+#[tokio::test]
+async fn with_a_step_the_run_is_forked_there_and_live_from_the_step_after() {
+    let mut served = serve().await;
+    let recorded = record(&mut served, false).await;
+    let request = RerunRequest {
+        trace_path: recorded.clone(),
+        dir: served.text("runs"),
+        script_path: served.text("rest.json"),
+        at_step: 2,
+        note: "Say it plainly.".into(),
+        ..RerunRequest::default()
+    };
+    let request = tetherd::as_operator(request, &served.operator);
+    let made = served
+        .client
+        .rerun(request)
+        .await
+        .expect("fork")
+        .into_inner();
+    let run = attach(&mut served, &made).await;
+
+    // The same program: two steps from the recording, the third live.
+    let said = program(&mut served.client, &run, None).await.expect("run");
+
+    assert_eq!(said, "Said live.");
+    let (before, after) = (events(&recorded), events(&made.trace_path));
+    let parent = &after[0]["data"]["parent"];
+    assert_eq!(parent["mode"], "rerun");
+    assert_eq!(parent["step"], 2);
+    assert_eq!(parent["run_id"], before[0]["run"]);
+    let at = after
+        .iter()
+        .position(|event| event["data"]["reason"] == "forked")
+        .expect("a fork marker");
+    assert_eq!(after[at]["step"], 2);
+    // The note is recorded at the fork point, by the operator.
+    let (note,) = match of_type(&after, "steer.note")[..] {
+        [note] => (note,),
+        ref other => panic!("{other:?}"),
+    };
+    assert_eq!(note["data"]["text"], "Say it plainly.");
+    assert_eq!(note["data"]["by"], "operator");
+    assert_eq!(note["seq"], json!(at + 4));
+    // Two responses are the recording's, and the third is the live one.
+    let responses = of_type(&after, "model.response");
+    assert_eq!(responses.len(), 3);
+    assert_eq!(
+        responses[1]["data"],
+        of_type(&before, "model.response")[1]["data"]
+    );
+    assert!(responses[2]["seq"].as_u64() > note["seq"].as_u64());
+}
+
+#[tokio::test]
+async fn a_fork_that_cannot_be_made_is_refused_and_nothing_is_made() {
+    let mut served = serve().await;
+    let recorded = record(&mut served, false).await;
+    let forks = served.text("forks");
+    let ask = |at_step: u64, note: &str| RerunRequest {
+        trace_path: recorded.clone(),
+        dir: forks.clone(),
+        at_step,
+        note: note.to_owned(),
+        ..RerunRequest::default()
+    };
+
+    let no_step = tetherd::as_operator(ask(9, ""), &served.operator);
+    let refused = served.client.rerun(no_step).await.expect_err("no step 9");
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    assert!(
+        refused.message().contains("it has no step 9 to fork at"),
+        "{refused:?}"
+    );
+
+    // A note belongs to a fork point.
+    let no_fork = tetherd::as_operator(ask(0, "Read where?"), &served.operator);
+    let refused = served
+        .client
+        .rerun(no_fork)
+        .await
+        .expect_err("a note alone");
+    assert_eq!(refused.code(), Code::InvalidArgument);
+    assert!(refused.message().contains("give at_step"), "{refused:?}");
+
+    assert!(!served.path("forks").exists());
+}

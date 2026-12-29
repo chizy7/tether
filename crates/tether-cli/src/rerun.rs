@@ -31,6 +31,14 @@ pub struct Options {
     pub dir: PathBuf,
     /// The agent's program and its arguments.
     pub command: Vec<String>,
+    /// Fork the run at the end of a step: `tether fork --rerun`.
+    pub fork: Option<Fork>,
+}
+
+/// Where a rerun is forked, and the note left there.
+pub struct Fork {
+    pub at: u64,
+    pub note: Option<String>,
 }
 
 /// How a rerun came out, for the exit status.
@@ -100,7 +108,19 @@ pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
     // cannot be rerun is said to be so before a daemon or the program is
     // started for it.
     let load = || Recording::load(&recorded).with_context(|| format!("loading {}", options.run));
-    let prepared = Prepared::new(load()?, policy.clone(), options.live)?;
+    let prepared = match &options.fork {
+        None => Prepared::new(load()?, policy.clone(), options.live)?,
+        Some(fork) => {
+            let note = match &fork.note {
+                Some(text) => Some(
+                    tether_core::Note::new(text.clone(), "operator".to_owned(), Default::default())
+                        .map_err(|why| anyhow::anyhow!("--note: {why}"))?,
+                ),
+                None => None,
+            };
+            Prepared::fork(load()?, fork.at, policy.clone(), note)?
+        }
+    };
     let trusted = options.trust_recorded_servers || prepared.policy_changed();
     for server in prepared.servers() {
         let what = crate::replay::describe_server(server);
@@ -138,12 +158,25 @@ pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
         live_after_divergence: options.live,
         trust_recorded_servers: options.trust_recorded_servers,
         script_path: script.as_deref().map(text).unwrap_or_default(),
+        at_step: options.fork.as_ref().map_or(0, |fork| fork.at),
+        note: options
+            .fork
+            .as_ref()
+            .and_then(|fork| fork.note.clone())
+            .unwrap_or_default(),
     };
     let run = ask(&dir, &socket, request).await?;
-    eprintln!(
-        "tether: rerunning {} as {}, recording to {}",
-        named.run_id, run.run_id, run.trace_path
-    );
+    match &options.fork {
+        None => eprintln!(
+            "tether: rerunning {} as {}, recording to {}",
+            named.run_id, run.run_id, run.trace_path
+        ),
+        Some(fork) => eprintln!(
+            "tether: forking {} after step {} as {}, with the program run again, recording \
+             to {}",
+            named.run_id, fork.at, run.run_id, run.trace_path
+        ),
+    }
 
     // The program is given the run as a launched one is: the SDK that
     // finds TETHER_ATTACH takes this run and makes none of its own. It
@@ -175,11 +208,28 @@ pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
 
     let new = Recording::load(&run.trace_path)
         .with_context(|| format!("reading the new trace {}", run.trace_path))?;
-    let report = rerun::report(&load()?, &new);
     let ended = new.events().iter().rev().find_map(|e| match &e.body {
         EventType::RunStateChanged { state, reason, .. } => Some((*state, reason.as_str())),
         _ => None,
     });
+    // A fork is compared with what it kept: the recording to the end of
+    // the step, past which nothing was to be answered from it.
+    let basis = match &options.fork {
+        None => load()?,
+        Some(fork) => load()?.rerun_point(fork.at)?.kept,
+    };
+    let report = rerun::report(&basis, &new);
+    if let Some(fork) = &options.fork {
+        return Ok(forked(
+            &options.run,
+            &run.trace_path,
+            fork,
+            &new,
+            &report,
+            ended,
+            code,
+        ));
+    }
     println!("reran {} to {}", options.run, run.trace_path);
     if report.requests == 0 {
         // Nothing came through the run: whatever the program did, it did
@@ -229,4 +279,86 @@ pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
     } else {
         Outcome::Ran(code)
     })
+}
+
+/// Say how a fork made by running the program again came out.
+fn forked(
+    parent: &str,
+    trace: &str,
+    fork: &Fork,
+    new: &Recording,
+    report: &rerun::Report,
+    ended: Option<(RunState, &str)>,
+    code: i32,
+) -> Outcome {
+    let at = fork.at;
+    if report.requests == 0 {
+        println!(
+            "the program made no request through the run, so nothing was forked. `tether fork \
+             --rerun` is for a program that makes its run with the SDK's Run(), which attaches \
+             to this one"
+        );
+        return Outcome::Ran(code.max(1));
+    }
+    if report.stopped {
+        let why = report
+            .diverged
+            .as_deref()
+            .unwrap_or("it asked something else");
+        println!(
+            "not forked: the program did not get to the end of step {at} as the recording \
+             has it, and the run was stopped where it left it: {why}"
+        );
+        println!("trace: {trace}");
+        return Outcome::Diverged;
+    }
+    let made = new.events().iter().any(tether_trace::resumed::is_fork);
+    if !made {
+        // The program stopped asking before the recording had given all
+        // it had up to the step.
+        println!(
+            "not forked: the program ended before the end of step {at}, after {} of its model \
+             requests were answered from the recording",
+            report.matched
+        );
+        println!("trace: {trace}");
+        return Outcome::Ran(code.max(1));
+    }
+    println!("forked {parent} after step {at}, with the program run again");
+    println!("trace: {trace}");
+    println!(
+        "steps 1 to {at} were answered from the recording at no cost ({} model requests), and \
+         {} were made live",
+        report.matched,
+        report.requests - report.matched
+    );
+    if fork.note.is_some() {
+        // The fork's own note is the one after its marker: a note before
+        // it is the recorded run's, brought back.
+        let after = new
+            .events()
+            .iter()
+            .skip_while(|event| !tether_trace::resumed::is_fork(event));
+        let (mut note, mut read) = (None, false);
+        for event in after {
+            match &event.body {
+                EventType::SteerNote { id, .. } if note.is_none() => note = Some(id.clone()),
+                EventType::SteerRead { ids } => read |= note.iter().any(|id| ids.contains(id)),
+                _ => {}
+            }
+        }
+        match (note, read) {
+            (Some(id), true) => println!("note {id} recorded at the fork point and read"),
+            (Some(id), false) => println!(
+                "note {id} recorded at the fork point; the program did not ask for its notes \
+                 after it"
+            ),
+            (None, _) => println!("the note was refused by the policy; see the trace"),
+        }
+    }
+    if let Some((RunState::Halted, reason)) = ended {
+        println!("halted: {reason}");
+    }
+    println!("compare with: tether diff {parent} {trace}");
+    Outcome::Ran(code)
 }

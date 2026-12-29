@@ -1685,11 +1685,27 @@ impl Tether for Daemon {
             )));
         }
         let upstream = Self::live_model(&recording, &req.script_path)?;
-        let prepared = tether_core::rerun::Prepared::new(
-            recording,
-            text(req.policy),
-            req.live_after_divergence,
-        )
+        let prepared = if req.at_step == 0 {
+            if !req.note.is_empty() {
+                return Err(Status::invalid_argument(
+                    "a note is recorded where a run is forked: give at_step with it",
+                ));
+            }
+            tether_core::rerun::Prepared::new(
+                recording,
+                text(req.policy),
+                req.live_after_divergence,
+            )
+        } else {
+            let note = match text(req.note) {
+                Some(note) => Some(
+                    tether_core::Note::new(note, "operator".to_owned(), Default::default())
+                        .map_err(Status::invalid_argument)?,
+                ),
+                None => None,
+            };
+            tether_core::rerun::Prepared::fork(recording, req.at_step, text(req.policy), note)
+        }
         .map_err(resume_error)?;
         let steerable = prepared.steerable();
         let idle_timeout = prepared.idle_timeout();
