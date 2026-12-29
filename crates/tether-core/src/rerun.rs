@@ -41,7 +41,7 @@ use tether_policy::config::McpServerConfig;
 use tether_policy::{KillSwitch, Policy, RulePolicy};
 use tether_sandbox::process::ProcessSandbox;
 use tether_sandbox::{Sandbox, SandboxSpec};
-use tether_types::{EventType, ForkParent, RunId, RunState, RERUN, TETHER_SERVER};
+use tether_types::{EventType, ForkParent, LaunchedFrom, RunId, RunState, RERUN, TETHER_SERVER};
 
 use crate::replay::{Driver, Live, Recording, ReplayState};
 use crate::resume::{refused, settle_policy, ResumeError};
@@ -116,6 +116,9 @@ pub struct Prepared {
     policy_given: bool,
     /// Set for a fork: where, and what happens there.
     fork: Option<Fork>,
+    /// Set when the program is started for this run from the `[[agent]]`
+    /// table the recorded run was launched from. See [`Prepared::launched`].
+    launched_from: Option<LaunchedFrom>,
 }
 
 /// A rerun that is a fork: answered from its recording to the end of a
@@ -189,6 +192,7 @@ impl Prepared {
             live_after_divergence,
             policy_given,
             fork: None,
+            launched_from: None,
         })
     }
 
@@ -253,7 +257,36 @@ impl Prepared {
                 policy: given,
                 note,
             }),
+            launched_from: None,
         })
+    }
+
+    /// Say that the program is started for this run from the `[[agent]]`
+    /// table the recorded run was launched from, and by whom: `from` goes
+    /// into the new run's `run.created`, with the hash of the task given
+    /// this time. The run then makes the launch again where the recording
+    /// has it, through its policy: call [`Run::launch`] before starting the
+    /// program, and start it only if that allows it.
+    ///
+    /// Refused for a recording that was not launched, or was launched from
+    /// another table: there is no launch in it to make again.
+    pub fn launched(mut self, from: LaunchedFrom) -> Result<Self, ResumeError> {
+        match self.recording.launched_from() {
+            Some(recorded) if recorded.agent == from.agent => {}
+            Some(recorded) => {
+                return Err(ResumeError::Refused(format!(
+                    "the recorded run was launched from [[agent]] {:?}, not {:?}",
+                    recorded.agent, from.agent
+                )));
+            }
+            None => {
+                return Err(ResumeError::Refused(
+                    "the recorded run was not launched from an [[agent]] table".into(),
+                ));
+            }
+        }
+        self.launched_from = Some(from);
+        Ok(self)
     }
 
     /// The rules the run is held to once it is live: a fork's own policy
@@ -347,6 +380,7 @@ impl Prepared {
             live_after_divergence,
             policy_given,
             fork,
+            launched_from,
         } = self;
 
         let workspace = trace.with_extension("workspace");
@@ -377,6 +411,7 @@ impl Prepared {
         };
         let driver = Driver::Attached {
             live_after_divergence,
+            launched: launched_from.is_some(),
         };
         let parts = recording.parts_for(live, driver)?;
         let policy: Arc<dyn Policy> = match rules {
@@ -388,6 +423,7 @@ impl Prepared {
             checkpoint_every: recording.checkpoint_every(),
             steerable: recording.steerable(),
             rerun_of: Some(parent),
+            launched_from,
             policy_given,
             fork: fork.map(|fork| ForkAt {
                 policy: fork

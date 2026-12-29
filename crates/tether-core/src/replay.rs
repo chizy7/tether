@@ -67,7 +67,15 @@ pub enum Driver {
     /// answered live, which is no divergence. A request with no recorded
     /// answer before that is one, and stops the run unless
     /// `live_after_divergence`.
-    Attached { live_after_divergence: bool },
+    ///
+    /// `launched` says the program was started for this run from the
+    /// `[[agent]]` table the recorded run was launched from: the recorded
+    /// launch is then this run's to make again, where the recording has
+    /// it. Without it the launch was the recorded run's and is left out.
+    Attached {
+        live_after_divergence: bool,
+        launched: bool,
+    },
 }
 
 impl Driver {
@@ -97,10 +105,13 @@ impl ReplayState {
     fn new(driver: Driver, remaining: usize) -> Self {
         Self {
             remaining: AtomicUsize::new(remaining),
-            stops: driver
-                == Driver::Attached {
+            stops: matches!(
+                driver,
+                Driver::Attached {
                     live_after_divergence: false,
-                },
+                    ..
+                }
+            ),
             ..Self::default()
         }
     }
@@ -820,8 +831,11 @@ impl Recording {
                 .count();
         let state = Arc::new(ReplayState::new(driver, answers_to_give));
         // A program that is run again was not launched by what launched the
-        // recording: the launch is not its to make, and is left out.
-        let launch: HashSet<u64> = if driver.attached() {
+        // recording: the launch is not its to make, and is left out. One
+        // the daemon starts from the same table is launched again, and
+        // makes it where the recording has it.
+        let relaunched = matches!(driver, Driver::Attached { launched: true, .. });
+        let launch: HashSet<u64> = if driver.attached() && !relaunched {
             self.events
                 .iter()
                 .filter(|event| {

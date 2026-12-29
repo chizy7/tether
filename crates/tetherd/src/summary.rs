@@ -107,7 +107,16 @@ pub(crate) fn of_trace(path: &Path) -> Option<proto::RunSummary> {
         live: false,
         parent_run_id: text(&made["parent"]["run_id"]),
         parent_step: made["parent"]["step"].as_u64().unwrap_or(0),
+        rerunnable: made["launched_from"].is_object() && rerunnable(path),
     })
+}
+
+/// Whether nothing refuses a rerun of the launched run at `path`. Asked
+/// of what a rerun itself asks, so the two cannot disagree; only a
+/// launched run's trace is read a second time for it.
+fn rerunnable(path: &Path) -> bool {
+    tether_core::Recording::load(path)
+        .is_ok_and(|recording| tether_core::rerun::refusal(&recording).is_none())
 }
 
 /// The traces in `dir`: every `*.jsonl` file directly inside it.

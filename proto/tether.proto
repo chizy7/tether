@@ -60,7 +60,10 @@ service Tether {
   // or its halt. Takes the operator credential and nothing else. A run
   // whose agent ran its own tools cannot be forked, and neither can a step
   // that is still under way: both are FAILED_PRECONDITION, as is a daemon
-  // with no key for the run's provider.
+  // with no key for the run's provider. With `rerun` no loop of the
+  // daemon's carries the fork on: the agent's own program is started again
+  // from the `[[agent]]` table the parent was launched from, and drives
+  // it. See ForkRequest.rerun.
   rpc Fork(ForkRequest) returns (RunSummary);
   // Start a program that an `[[agent]]` table names, as a new run. The
   // daemon makes the run, puts the launch to the run's policy as the call
@@ -285,6 +288,32 @@ message ForkRequest {
   string device = 5;
   bytes signature = 6;
   string signature_alg = 7;
+  // Make the fork by running the agent's program again: the daemon starts
+  // the command of the `[[agent]]` table the parent was launched from, as
+  // Launch starts it, and the program is answered from the parent's trace
+  // to the end of `step` and is live from there, as with
+  // RerunRequest.at_step. The fork's trace is whole and is its own run of
+  // the program: its `run.created` has `parent` with `mode` "rerun" and a
+  // `launched_from` of its own, and the launch is put to the policy the
+  // run starts under before the program is started. A `note` is then for
+  // the agent, which reads it at its next reading of its notes; a `device`
+  // and its signature are recorded in `launched_from` as well.
+  // FAILED_PRECONDITION, with nothing made, if the parent was not launched
+  // (its `run.created` has no `launched_from`), if `config_path` no longer
+  // has the table, or if the parent cannot be rerun at all: it was
+  // model-only, or its agent ran tools of its own.
+  bool rerun = 8;
+  // Only with `rerun`: what the program is to do, given to it as
+  // TETHER_TASK. The parent's trace has the SHA-256 of its task and not
+  // the text, so the task is given again or not at all: one whose hash is
+  // not the parent's is refused with FAILED_PRECONDITION. Empty starts the
+  // program with an empty task, as a launch with none; if the parent had
+  // one, the program will most likely ask something else at once and the
+  // fork halts there as diverged.
+  string task = 9;
+  // Only with `rerun`: the policy file that has the `[[agent]]` table, as
+  // LaunchRequest.config_path. A trace names the table and not the file.
+  string config_path = 10;
 }
 
 // With `at_step` it is a fork: the program is answered from the recording
@@ -476,6 +505,11 @@ message RunSummary {
   // it, from run.created. Empty and 0 for a run that is no fork.
   string parent_run_id = 15;
   uint64 parent_step = 16;
+  // A Fork of it with `rerun` has a program to start: the run was launched
+  // from an `[[agent]]` table and its tools were run by Tether, so nothing
+  // refuses a rerun of it. This is read from the trace alone; whether the
+  // table is still in the file is found out by the Fork.
+  bool rerunnable = 17;
 }
 
 // A limit that is unset is no limit, as null is in the trace.

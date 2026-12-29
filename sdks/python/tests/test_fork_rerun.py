@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,65 @@ def test_a_plain_fork_is_what_it_was(where):
     refused = run(where, "tether", "fork", str(recorded), "--at", "2", "--", "touch", "started")
     assert refused.returncode == 2 and "add --rerun" in refused.stderr
     assert not (where / "started").exists()
+
+
+# An `[[agent]]` table for the example: what `tether launch notes` starts.
+TABLE = f"""
+[[agent]]
+name = "notes"
+command = {json.dumps(sys.executable)}
+args = ["agent.py", "--pace", "0"]
+provider = "fake"
+script = "script.json"
+reports_tools = true
+steerable = true
+"""
+
+
+def test_a_launched_run_is_forked_with_no_command_and_one_that_was_not_wants_it(where):
+    where, by_hand = where
+    with (where / "tether.toml").open("a") as config:
+        config.write(TABLE)
+    launched = run(where, "tether", "launch", "notes", "--task", "the release notes")
+    assert launched.returncode == 0, launched.stdout + launched.stderr
+    (parent,) = set((where / ".tether").glob("run_*.jsonl")) - {by_hand}
+    for _ in range(400):
+        if events(parent)[-1]["data"].get("state") == "halted":
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail(f"the launched run never halted: {parent.with_suffix('.log').read_text()}")
+    before = set((where / ".tether").glob("run_*.jsonl"))
+
+    def fork(of: Path, *flags: str):
+        return run(where, "tether", "fork", str(of), "--at", "2", "--rerun", "--note", NOTE, *flags)
+
+    # Another task than the one it was launched with is refused, and a run
+    # nothing launched has no table: its command is to be given.
+    wrong = fork(parent, "--task", "something else")
+    assert wrong.returncode == 2 and "is not the one" in wrong.stderr, wrong.stderr
+    own = fork(by_hand)
+    assert own.returncode == 2 and "give its command after --" in own.stderr, own.stderr
+    assert set((where / ".tether").glob("run_*.jsonl")) == before
+
+    done = fork(parent, "--task", "the release notes")
+
+    out = done.stdout + done.stderr
+    # Forked, whether the live half then finishes or halts on its budget.
+    assert done.returncode in (0, 1), out
+    assert "with [[agent]] notes started again" in out
+    assert "steps 1 to 2 were answered from the recording at no cost (2 model requests)" in out
+    assert "recorded at the fork point and read" in out
+    (new,) = set((where / ".tether").glob("run_*.jsonl")) - before
+    # The daemon started the table's command, and at step 3 it had the note.
+    log = new.with_suffix(".log").read_text()
+    assert f"step 3: read a note from operator: {NOTE}" in log, log
+    after = events(new)
+    created = after[0]["data"]
+    assert created["parent"]["mode"] == "rerun" and created["parent"]["step"] == 2
+    assert created["parent"]["run_id"] == events(parent)[0]["run"]
+    # Its own launch, with the hash of the task it was given, put to its
+    # policy before the program was started.
+    assert created["launched_from"] == events(parent)[0]["data"]["launched_from"]
+    assert (after[2]["type"], after[2]["data"]["name"]) == ("tool.call", "launch")
+    assert marker(after)["step"] == 2
