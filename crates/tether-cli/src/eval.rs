@@ -571,6 +571,22 @@ pub async fn eval(options: Options) -> anyhow::Result<bool> {
         );
     }
     let out = out_dir(&options)?;
+    if options.rerun.is_some() {
+        // The daemon the programs talk to serves from the output
+        // directory, on a socket whose path the system limits. Said once,
+        // here, and not by every task.
+        let socket = out.canonicalize()?.join("tetherd.sock");
+        let length = socket.as_os_str().len();
+        if length > tetherd::MAX_SOCKET_PATH {
+            bail!(
+                "--rerun serves the programs from a socket in the output directory, and its \
+                 path is {length} bytes where the system allows {}: {}\n\
+                 Give --out a directory with a shorter path.",
+                tetherd::MAX_SOCKET_PATH,
+                socket.display()
+            );
+        }
+    }
 
     // One Ctrl-C ends the whole suite, not just the task under way.
     tokio::spawn(async {

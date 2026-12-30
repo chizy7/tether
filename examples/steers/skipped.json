@@ -1,0 +1,8 @@
+{
+  "usd_per_call": 0.10,
+  "replies": [
+    [{"type": "tool_use", "id": "call_3", "name": "write_file",
+      "arguments": {"path": "notes.md", "content": "# 0.8\n\n- fork a run from any step\n- steer it with a note\n- amend its budget\n- launch it by name\n"}}],
+    [{"type": "text", "text": "Release notes are in notes.md. The check was skipped, as asked."}]
+  ]
+}

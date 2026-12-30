@@ -8,12 +8,18 @@ It is the run in the recording on
 
 - `agent.py` is the raw loop of [raw-loop-py](../raw-loop-py), with a pause
   before each step so that there is time to act on it. It creates its run
-  `steerable` and asks for its notes before every model call.
+  `steerable` and asks for its notes before every model call. At its fourth
+  step it asks the model to look over one file, which is the line of it the
+  rerun below changes.
 - `script.json` is the model, played by the `fake` adapter, so no API key
   is needed. Each reply costs ten cents (`usd_per_call`) and the run needs
   six of them. The tools are real and run in the sandbox.
 - `tether.toml` allows the file tools and a few read-only commands, and
   gives the run $0.35. Left alone it halts at its fourth step.
+- `whole.toml` is the same rules with $1, room for all six replies: the
+  policy a run is recorded under to be [run again](#run-it-again).
+  `skipped.json` is what the scripted model says to a fork made at step 2
+  with a note to skip the check.
 - `half.toml` is the policy the fork is tried under: the same rules and
   $0.50. `rest.json` is the scripted model's replies from step 4 on, which
   is what a fork at step 3 still has to ask for.
@@ -92,6 +98,75 @@ The fork's live half is Tether's plain loop and not `agent.py`: there is no
 pause between its steps and nothing in it reads notes, which is why the
 `--note` is recorded and not delivered. `--script` is only there because
 the model is scripted; with a real model a fork asks the real model.
+
+## Run it again
+
+The fork above is carried on by Tether's loop. `--rerun` makes one out of
+`agent.py` itself, and `tether rerun` puts a changed agent to a recording.
+Both need a run that got to its end, so record one with room for all six
+replies:
+
+```
+rm -rf .tether
+python agent.py --pace 0 --policy whole.toml
+RUN=$(ls .tether/run_*.jsonl)
+```
+
+`agent.py` has one line that is the agent's own and not the model's: at its
+fourth step it asks the model to look over `REVIEW`. Change it, and run the
+program again on the recording:
+
+```
+sed -i.orig 's/^REVIEW = "notes.md"/REVIEW = "changes.txt"/' agent.py
+tether rerun $RUN --dir .tether -- python agent.py --pace 0
+```
+
+```
+step 1: write_file changes.txt
+step 2: write_file notes.md
+step 3: exec
+halted: run halted: diverged: model request 4 has no recorded response: message 9 of 9 differs from the recording
+3 of 4 model requests answered from the recording at no cost
+left the recording and stopped: model request 4 has no recorded response: message 9 of 9 differs from the recording
+```
+
+Three steps came from the recording, with no model call and no tool run,
+and the fourth is the one the changed line touches. Now a fork with the
+agent in it, from the end of step 2, with a note:
+
+```
+tether fork $RUN --at 2 --rerun --note "skip the tests" --script skipped.json \
+    -- python agent.py --pace 0
+```
+
+```
+step 1: write_file changes.txt
+step 2: write_file notes.md
+step 3: read a note from operator: skip the tests
+step 3: write_file notes.md
+Release notes are in notes.md. The check was skipped, as asked.
+```
+
+The agent read the note at its third step, which is its first live one.
+`skipped.json` is what the scripted model says from there; a real model
+would be asked. Both new traces name the recording in their first event:
+
+```
+tether inspect $(ls -t .tether/*.jsonl | head -1) | head -1
+```
+
+```
+0  step 0  main  run.created  run run_1798673894889_0, 4 tools, a rerun answered from run_1798673857395_0 (parent.mode = "rerun"; ...
+```
+
+Put `agent.py` back with `mv agent.py.orig agent.py`.
+
+![One line of an agent is changed. tether rerun plays three steps from the recording and stops at the fourth with the message that differs, tether fork with rerun starts the agent again and it reads a note at step 3, tether inspect shows both traces name the recording as a rerun, and tether eval with rerun shows which of twenty tasks still ask what they asked](../../docs/media/reruns.gif)
+
+`reruns.tape` renders that recording. It works in copies of this example
+and of [replays](../replays) under `/tmp/tether-reruns`, so that it can
+change a line of each agent and leave the checkout alone; its last part is
+`tether eval --rerun` over the twenty recordings of the replays example.
 
 ## Try a refusal
 

@@ -158,6 +158,52 @@ The [OpenAI Agents SDK example](https://github.com/chizy7/tether/tree/master/exa
 shows the same two call sites inside a framework that exposes them: its
 `Model` interface and function tools, about forty lines.
 
+### Making an agent rerunnable
+
+`tether rerun <run>.jsonl -- python agent.py` starts your program again and
+answers it from a recording of an earlier run of it; `tether fork --rerun`
+and `tether eval --rerun` are built on the same thing. Nothing is added to
+the program for it. The first `Run` it makes is the run that is answered
+from the recording, whatever arguments it is given, and `complete`,
+`call_tool` and `steer` return what they returned then, with no provider
+called and no tool run.
+
+That holds for as long as the program asks what it asked before. A request
+is matched to its recorded response by the content of its messages, and a
+tool call to its recorded result by name and arguments. One thing asked
+differently, before the recording has given all it has, is a divergence:
+the run halts and `tether rerun` names the request and the message. So a
+program that is to be rerun has one rule to keep: **ask the same questions
+in the same order.** Three things break it, and each has a fix.
+
+- **Time and randomness.** A date in a prompt, a random id in a file name,
+  a shuffled list: the second run sends another one. The SDK has no clock
+  or random source of its own to hand you a recorded value, so keep both
+  out of what goes to the model, or get them through a tool. `exec` with
+  `date` is a tool call, its result is in the trace, and a rerun gives the
+  recorded date back. Anything unordered, a `set`, results from threads as
+  they finish, is sorted before it goes into a message.
+- **The world read by the program itself.** `os.listdir`, a hostname, a
+  temporary path, a file read with `open`: these read today's machine. Read
+  them through the run's tools (`list_dir`, `read_file`, `exec`), which
+  return what was recorded. A directory listing is the usual one: taken
+  with `list_dir` it comes back as it was, in the order it was.
+- **Order.** Two tool calls swapped still match, since each is matched by
+  what it asks. But their results then go back to the model in another
+  order, and the next request differs. Run the calls of a reply in the
+  order the reply has them.
+
+A change you made on purpose is a divergence too, and that is the use of
+it: the rerun plays every step before your change at no cost and stops at
+the first request the change touches. `--live-after-divergence` carries on
+from there against the model.
+
+A rerun is for a program whose tools Tether runs, which is every program on
+this route. A Route 1 run is refused: that program runs its own tools, and
+run again it would run them again for real while its model calls were
+answered from the recording. [How replay works](REPLAY.md#re-running-the-agent)
+has what a rerun does at the end of a recording and at a fork.
+
 ## Route 3: Rust, in process
 
 `tether_core::Run` is what the daemon wraps, `run.take_steers()` for notes

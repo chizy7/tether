@@ -335,7 +335,11 @@ to end against a stand-in phone, is the link's side: see
 
 The [steers example](https://github.com/chizy7/tether/tree/master/examples/steers)
 is the run in the recording: a slow scripted agent with a budget it runs
-into, to steer, amend and fork by hand. No API key.
+into, to steer, amend and fork by hand. No API key. Its "Run it again"
+section makes the other kind of fork, with the agent's program in it and a
+note the program reads, and reruns the agent with one line changed:
+
+![One line of an agent is changed. tether rerun plays three steps from the recording and stops at the fourth with the message that differs, tether fork with rerun starts the agent again and it reads a note at step 3, tether inspect shows both traces name the recording as a rerun, and tether eval with rerun shows which of twenty tasks still ask what they asked](media/reruns.gif)
 
 What each of these writes to the trace, field by field, is in the
 [trace format](TRACE_FORMAT.md): [budget amends](TRACE_FORMAT.md#budget-amends),
