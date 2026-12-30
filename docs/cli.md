@@ -128,10 +128,11 @@ Options:
 ```text
 Replay every recorded task in a suite and check each against the assertions in the suite's `eval.toml`. With `--system` or `--model` each task is asked again under the change, live from the first request that differs, so this makes real, billed model calls. Exits 0 if every task passes, 1 if any fails and 2 if the suite cannot be run
 
-Usage: tether eval [OPTIONS] <SUITE>
+Usage: tether eval [OPTIONS] <SUITE> [-- <COMMAND>...]
 
 Arguments:
-  <SUITE>  A directory of recorded traces (`.jsonl` or packed `.tar`) and an `eval.toml`
+  <SUITE>       A directory of recorded traces (`.jsonl` or packed `.tar`) and an `eval.toml`
+  [COMMAND]...  With `--rerun`: the agent's program and its arguments
 
 Options:
       --json                    Print one JSON report when the suite finishes
@@ -141,6 +142,8 @@ Options:
       --out <OUT>               Where the new traces go. Default: `<suite>/.eval`, replaced on each run
       --scripts <SCRIPTS>       A directory of scripts, `<task>.json` each, to stand in for the live model, as in `tether run --script`. For tests and demos
       --trust-recorded-servers  For tasks asked again live, start the MCP servers named by each recording's own policy. Without this only the servers in a `--policy` file are started
+      --rerun                   Run the agent's program again on each task, answered from the task's recording as `tether rerun` answers it, and check the new trace. Give the program after `--`. It is told which task it is on in `TETHER_EVAL_TASK`, the name of the task's trace file, and what it prints goes to `<task>.log` beside the new trace. For recordings whose tools Tether ran: a task that is not is failed with the reason and its program is not started
+      --live-after-divergence   With `--rerun`: carry a task that leaves its recording on against the live model and tools, so its assertions are checked on a whole run. Without this such a task is stopped there and reported as `diverged`, neither passed nor failed
   -h, --help                    Print help
 ```
 

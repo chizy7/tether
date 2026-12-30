@@ -150,9 +150,12 @@ async fn ended(trace: &str) -> Vec<Value> {
     for _ in 0..600 {
         let events = events(trace);
         let over = events.iter().rev().find(|e| e["type"] == "run.state");
+        // A finished run's last event is its outcome, written after the
+        // state: a trace read between the two is not yet whole.
+        let closed = events.last().is_some_and(|e| e["type"] == "run.finished");
         if over.is_some_and(|state| {
             let state = &state["data"]["state"];
-            state == "finished" || state == "halted"
+            (state == "finished" && closed) || state == "halted"
         }) {
             return events;
         }

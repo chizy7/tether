@@ -86,6 +86,13 @@ to report. A failure has a stable `check` (an `eval.toml` key or one of
 Costs use the unrounded trace values and can include recorded charges on
 replayed model calls.
 
+With `--rerun` each task also has `matched_through`, the last step answered
+from the recording, and `diverged_at`, which is `null` or an object such as
+`{"step": 2, "message": "model request 2 has no recorded response: message
+4 of 4 differs from the recording"}`. `status` can then be `diverged`, for a
+task stopped where its program left the recording, `totals` has a `diverged`
+count, and a task that could not be rerun has the check `rerun_error`.
+
 Tether exits 0 when all tasks pass, 1 when any task fails, or 2 when the suite
 cannot run. Exit 2 leaves stdout empty and prints the error on stderr. Enable
 your shell's `pipefail` option when piping to `jq` in a CI step that gates on

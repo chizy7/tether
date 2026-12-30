@@ -794,6 +794,28 @@ fails and 2 when the suite cannot be run. A task that cannot be replayed
 fails; the others still run. `--scripts <dir>` gives each task a scripted
 stand-in for the live model, for tests and demos.
 
+`tether eval <suite> --rerun -- <command>` checks the agent's code in place
+of a prompt or a model. No task is replayed: the command is started once
+for each recording and answered from it, as `tether rerun` does it, with
+the name of the task's trace file in `TETHER_EVAL_TASK` so one program can
+serve a suite, and what it prints in `<task>.log` beside the new trace. The
+tasks run one after another against one daemon in the output directory. The
+assertions are the same and are read from the new trace. The row has two
+columns in place of the first divergence: `matched through`, the last step
+the recording answered whole, and `diverged at`, the step where the program
+asked something the recording has no answer to and which message of the
+request differs. A program that leaves its recording is stopped there, and
+its task is `diverged`: neither passed nor failed, since half a run cannot
+be held to what is asserted of a whole one, and a changed agent is meant to
+ask differently somewhere. It does not change the exit code. With
+`--live-after-divergence` such a task carries on against the model and is
+judged like any other, and a failure is printed with where the task left
+its recording beside it, so a regression can be told from a rewrite. A
+recording whose tools Tether did not run (`--endpoint` without the tool
+hook) cannot be rerun: its task fails with that reason and the program is
+not started for it. `--system` and `--model` are not for `--rerun`: the
+program says what is asked.
+
 ### OpenTelemetry export
 
 `tether export otlp <run>` turns a trace into OpenTelemetry spans and sends

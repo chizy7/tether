@@ -33,6 +33,12 @@ pub struct Options {
     pub command: Vec<String>,
     /// Fork the run at the end of a step: `tether fork --rerun`.
     pub fork: Option<Fork>,
+    /// What the program is given in its environment besides the run.
+    pub env: Vec<(String, String)>,
+    /// A file for what the program prints, in place of this terminal, and
+    /// nothing said here on the way: `tether eval --rerun`, whose own
+    /// output is a table.
+    pub output: Option<PathBuf>,
 }
 
 /// Where a rerun is forked, and the note left there.
@@ -101,153 +107,35 @@ async fn ask(dir: &Path, socket: &Path, request: RerunRequest) -> anyhow::Result
     .await
 }
 
+/// A rerun that is over.
+pub struct Ran {
+    /// The new trace.
+    pub trace: String,
+    pub new: Recording,
+    pub report: rerun::Report,
+    /// The program's exit status.
+    pub code: i32,
+}
+
+impl Ran {
+    /// The run's last state, and the reason for it.
+    pub fn ended(&self) -> Option<(RunState, &str)> {
+        self.new.events().iter().rev().find_map(|e| match &e.body {
+            EventType::RunStateChanged { state, reason, .. } => Some((*state, reason.as_str())),
+            _ => None,
+        })
+    }
+}
+
 /// Rerun, wait for the program, and say what happened.
 pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
-    let Some((program, args)) = options.command.split_first() else {
-        bail!(
-            "give the agent's command after --, as in: tether rerun run.jsonl -- python agent.py"
-        );
-    };
-    // A packed trace is read from a scratch copy, kept until this returns.
-    let opened = crate::pack::open(&options.run)?;
-    let recorded = Path::new(opened.path())
-        .canonicalize()
-        .with_context(|| format!("loading {}", options.run))?;
-    let policy = match &options.policy {
-        Some(path) => Some(
-            std::fs::read_to_string(path)
-                .with_context(|| format!("reading policy {}", path.display()))?,
-        ),
-        None => None,
-    };
-
-    // Everything that can refuse is asked here first, so a recording that
-    // cannot be rerun is said to be so before a daemon or the program is
-    // started for it.
-    let load = || Recording::load(&recorded).with_context(|| format!("loading {}", options.run));
-    let prepared = match &options.fork {
-        None => Prepared::new(load()?, policy.clone(), options.live)?,
-        Some(fork) => {
-            let note = match &fork.note {
-                Some(text) => Some(
-                    tether_core::Note::new(text.clone(), "operator".to_owned(), Default::default())
-                        .map_err(|why| anyhow::anyhow!("--note: {why}"))?,
-                ),
-                None => None,
-            };
-            Prepared::fork(load()?, fork.at, policy.clone(), note)?
-        }
-    };
-    let trusted = options.trust_recorded_servers || prepared.policy_changed();
-    for server in prepared.servers() {
-        let what = crate::replay::describe_server(server);
-        if trusted {
-            eprintln!("if the run goes live, the trace's MCP server {what}");
-        } else {
-            eprintln!("not starting MCP server {what}");
-        }
-    }
-    if !trusted && !prepared.servers().is_empty() {
-        eprintln!("(--trust-recorded-servers starts the servers a trace names)");
-    }
-    let named = prepared.parent();
-    drop(prepared);
-
-    let text = |path: &Path| path.to_string_lossy().into_owned();
-    let script = match &options.script {
-        Some(script) => Some(
-            script
-                .canonicalize()
-                .with_context(|| format!("script {}", script.display()))?,
-        ),
-        None => None,
-    };
-    let out = match &options.out {
-        Some(out) => Some(std::path::absolute(out).with_context(|| format!("{}", out.display()))?),
-        None => None,
-    };
-    let (dir, socket) = crate::run::daemon_up(&options.dir).await?;
-    let request = RerunRequest {
-        trace_path: text(&recorded),
-        policy: policy.unwrap_or_default(),
-        out_path: out.as_deref().map(text).unwrap_or_default(),
-        dir: text(&dir),
-        live_after_divergence: options.live,
-        trust_recorded_servers: options.trust_recorded_servers,
-        script_path: script.as_deref().map(text).unwrap_or_default(),
-        at_step: options.fork.as_ref().map_or(0, |fork| fork.at),
-        note: options
-            .fork
-            .as_ref()
-            .and_then(|fork| fork.note.clone())
-            .unwrap_or_default(),
-    };
-    let run = ask(&dir, &socket, request).await?;
-    match &options.fork {
-        None => eprintln!(
-            "tether: rerunning {} as {}, recording to {}",
-            named.run_id, run.run_id, run.trace_path
-        ),
-        Some(fork) => eprintln!(
-            "tether: forking {} after step {} as {}, with the program run again, recording \
-             to {}",
-            named.run_id, fork.at, run.run_id, run.trace_path
-        ),
-    }
-
-    // The program is given the run as a launched one is: the SDK that
-    // finds TETHER_ATTACH takes this run and makes none of its own. It
-    // keeps this terminal, and whatever key is in this environment, as
-    // with `tether run -- <command>`.
-    let status = tokio::process::Command::new(program)
-        .args(args)
-        .env("TETHER_SOCKET", &socket)
-        .env("TETHER_DIR", &dir)
-        .env("TETHER_RUN", &run.run_id)
-        .env("TETHER_RUN_TOKEN", &run.token)
-        .env("TETHER_TRACE", &run.trace_path)
-        .env("TETHER_ATTACH", &run.run_id)
-        .status()
-        .await;
-    let code = status
-        .as_ref()
-        .map_or(1, |status| status.code().unwrap_or(1));
-    // The program is done, however it went, and so is the run. One the
-    // program finished itself, or that halted on the way, is left as it
-    // is: its trace already says how it ended.
-    let finish = FinishRequest {
-        run_id: run.run_id.clone(),
-        outcome_json: serde_json::json!({ "exit_code": code }).to_string(),
-    };
-    let mut daemon = tetherd::connect(&socket).await?;
-    let _ = daemon.finish(tetherd::for_run(finish, &run.token)).await;
-    status.with_context(|| format!("running {program}"))?;
-
-    let new = Recording::load(&run.trace_path)
-        .with_context(|| format!("reading the new trace {}", run.trace_path))?;
-    let ended = new.events().iter().rev().find_map(|e| match &e.body {
-        EventType::RunStateChanged { state, reason, .. } => Some((*state, reason.as_str())),
-        _ => None,
-    });
-    // A fork is compared with what it kept: the recording to the end of
-    // the step, past which nothing was to be answered from it.
-    let basis = match &options.fork {
-        None => load()?,
-        Some(fork) => load()?.rerun_point(fork.at)?.kept,
-    };
-    let report = rerun::report(&basis, &new);
+    let done = ran(&options).await?;
+    let (trace, new, report, code) = (done.trace.as_str(), &done.new, &done.report, done.code);
+    let ended = done.ended();
     if let Some(fork) = &options.fork {
-        return Ok(forked(
-            &options.run,
-            &run.trace_path,
-            fork,
-            &new,
-            &report,
-            ended,
-            code,
-        ));
+        return Ok(forked(&options.run, trace, fork, new, report, ended, code));
     }
-    println!("reran {} to {}", options.run, run.trace_path);
+    println!("reran {} to {trace}", options.run);
     if report.requests == 0 {
         // Nothing came through the run: whatever the program did, it did
         // somewhere Tether was not.
@@ -287,14 +175,162 @@ pub async fn rerun(options: Options) -> anyhow::Result<Outcome> {
             println!("halted: {reason}");
         }
     }
-    println!(
-        "compare with: tether diff {} {}",
-        options.run, run.trace_path
-    );
+    println!("compare with: tether diff {} {trace}", options.run);
     Ok(if report.stopped {
         Outcome::Diverged
     } else {
         Outcome::Ran(code)
+    })
+}
+
+/// Rerun and wait for the program.
+pub async fn ran(options: &Options) -> anyhow::Result<Ran> {
+    let quiet = options.output.is_some();
+    let Some((program, args)) = options.command.split_first() else {
+        bail!(
+            "give the agent's command after --, as in: tether rerun run.jsonl -- python agent.py"
+        );
+    };
+    // A packed trace is read from a scratch copy, kept until this returns.
+    let opened = crate::pack::open(&options.run)?;
+    let recorded = Path::new(opened.path())
+        .canonicalize()
+        .with_context(|| format!("loading {}", options.run))?;
+    let policy = match &options.policy {
+        Some(path) => Some(
+            std::fs::read_to_string(path)
+                .with_context(|| format!("reading policy {}", path.display()))?,
+        ),
+        None => None,
+    };
+
+    // Everything that can refuse is asked here first, so a recording that
+    // cannot be rerun is said to be so before a daemon or the program is
+    // started for it.
+    let load = || Recording::load(&recorded).with_context(|| format!("loading {}", options.run));
+    let prepared = match &options.fork {
+        None => Prepared::new(load()?, policy.clone(), options.live)?,
+        Some(fork) => {
+            let note = match &fork.note {
+                Some(text) => Some(
+                    tether_core::Note::new(text.clone(), "operator".to_owned(), Default::default())
+                        .map_err(|why| anyhow::anyhow!("--note: {why}"))?,
+                ),
+                None => None,
+            };
+            Prepared::fork(load()?, fork.at, policy.clone(), note)?
+        }
+    };
+    let trusted = options.trust_recorded_servers || prepared.policy_changed();
+    for server in prepared.servers().iter().filter(|_| !quiet) {
+        let what = crate::replay::describe_server(server);
+        if trusted {
+            eprintln!("if the run goes live, the trace's MCP server {what}");
+        } else {
+            eprintln!("not starting MCP server {what}");
+        }
+    }
+    if !quiet && !trusted && !prepared.servers().is_empty() {
+        eprintln!("(--trust-recorded-servers starts the servers a trace names)");
+    }
+    let named = prepared.parent();
+    drop(prepared);
+
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let script = match &options.script {
+        Some(script) => Some(
+            script
+                .canonicalize()
+                .with_context(|| format!("script {}", script.display()))?,
+        ),
+        None => None,
+    };
+    let out = match &options.out {
+        Some(out) => Some(std::path::absolute(out).with_context(|| format!("{}", out.display()))?),
+        None => None,
+    };
+    let (dir, socket) = crate::run::daemon_up(&options.dir).await?;
+    let request = RerunRequest {
+        trace_path: text(&recorded),
+        policy: policy.unwrap_or_default(),
+        out_path: out.as_deref().map(text).unwrap_or_default(),
+        dir: text(&dir),
+        live_after_divergence: options.live,
+        trust_recorded_servers: options.trust_recorded_servers,
+        script_path: script.as_deref().map(text).unwrap_or_default(),
+        at_step: options.fork.as_ref().map_or(0, |fork| fork.at),
+        note: options
+            .fork
+            .as_ref()
+            .and_then(|fork| fork.note.clone())
+            .unwrap_or_default(),
+    };
+    let run = ask(&dir, &socket, request).await?;
+    match &options.fork {
+        _ if quiet => {}
+        None => eprintln!(
+            "tether: rerunning {} as {}, recording to {}",
+            named.run_id, run.run_id, run.trace_path
+        ),
+        Some(fork) => eprintln!(
+            "tether: forking {} after step {} as {}, with the program run again, recording \
+             to {}",
+            named.run_id, fork.at, run.run_id, run.trace_path
+        ),
+    }
+
+    // The program is given the run as a launched one is: the SDK that
+    // finds TETHER_ATTACH takes this run and makes none of its own. It
+    // keeps this terminal, and whatever key is in this environment, as
+    // with `tether run -- <command>`.
+    let mut command = tokio::process::Command::new(program);
+    if let Some(output) = &options.output {
+        let log = std::fs::File::create(output)
+            .with_context(|| format!("creating {}", output.display()))?;
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+    }
+    let status = command
+        .args(args)
+        .envs(options.env.iter().map(|(name, value)| (name, value)))
+        .env("TETHER_SOCKET", &socket)
+        .env("TETHER_DIR", &dir)
+        .env("TETHER_RUN", &run.run_id)
+        .env("TETHER_RUN_TOKEN", &run.token)
+        .env("TETHER_TRACE", &run.trace_path)
+        .env("TETHER_ATTACH", &run.run_id)
+        .status()
+        .await;
+    let code = status
+        .as_ref()
+        .map_or(1, |status| status.code().unwrap_or(1));
+    // The program is done, however it went, and so is the run. One the
+    // program finished itself, or that halted on the way, is left as it
+    // is: its trace already says how it ended.
+    let finish = FinishRequest {
+        run_id: run.run_id.clone(),
+        outcome_json: serde_json::json!({ "exit_code": code }).to_string(),
+    };
+    let mut daemon = tetherd::connect(&socket).await?;
+    let _ = daemon.finish(tetherd::for_run(finish, &run.token)).await;
+    status.with_context(|| format!("running {program}"))?;
+
+    let new = Recording::load(&run.trace_path)
+        .with_context(|| format!("reading the new trace {}", run.trace_path))?;
+    // A fork is compared with what it kept: the recording to the end of
+    // the step, past which nothing was to be answered from it.
+    let basis = match &options.fork {
+        None => load()?,
+        Some(fork) => load()?.rerun_point(fork.at)?.kept,
+    };
+    let report = rerun::report(&basis, &new);
+    Ok(Ran {
+        trace: run.trace_path,
+        new,
+        report,
+        code,
     })
 }
 

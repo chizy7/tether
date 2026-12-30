@@ -120,6 +120,13 @@ def same(a: Path, b: Path) -> bool:
     return done.returncode == 0
 
 
+def keep(recorded: Path, suite: Path, task: dict) -> None:
+    """Put a recording in the suite, packed, under its task's name."""
+    done = tether_cli("pack", str(recorded), "--out", str(suite / f"{task['id']}.tar"))
+    if done.returncode != 0:
+        sys.exit(f"tether pack {recorded.name} failed:\n{done.stderr}")
+
+
 def summary(trace: Path) -> dict:
     """What a run came to, read from its trace."""
     events = [json.loads(line) for line in trace.read_text().splitlines()]
@@ -153,6 +160,12 @@ def main() -> int:
     tasks = json.loads((HERE / "tasks.json").read_text())[: args.tasks]
     out = HERE / ".tether" / f"demo-{int(time.time())}"
     out.mkdir(parents=True)
+    # The recordings again as a suite for `tether eval`, each named by its
+    # task. Every one of them finished without a refusal, and that is all
+    # the suite asserts.
+    suite = out / "suite"
+    suite.mkdir()
+    (suite / "eval.toml").write_text("[defaults]\nno_deny = true\n")
     model = ANTHROPIC["model"] if real else "a scripted stand-in"
     print(f"model: {model}   tasks: {len(tasks)}   traces: {out}\n")
 
@@ -161,6 +174,7 @@ def main() -> int:
         if sys.stdout.isatty():
             print(f"\r{number:>2}/{len(tasks)} {task['id']:<12}", end="", flush=True)
         recorded = record(task, out, real)
+        keep(recorded, suite, task)
 
         # The trace as it is: nothing live, nothing spent.
         unchanged = recorded.with_suffix(".replay.jsonl")
@@ -220,6 +234,9 @@ def main() -> int:
     )
     print(f"with the new prompt: {diverged} of {len(rows)} diverged, {more} made more tool calls")
     print(f"spent: ${recorded_usd:.4f} recording, ${new_usd:.4f} on the new prompt")
+    again = "agent.py --model anthropic" if real else "agent.py"
+    print("\nrun the agent's code again on these recordings, at no cost:")
+    print(f"  tether eval {suite} --rerun -- python {HERE / again}")
 
     # A replay of an unchanged trace that diverges is a bug in Tether.
     return 0 if identical == len(rows) else 1

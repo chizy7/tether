@@ -6,6 +6,10 @@
 //! prompt or model if one is given, and then judged by what its new trace
 //! says and nothing else: no workspace is looked at and no model is asked
 //! whether the answer is good.
+//!
+//! With `--rerun` a task is not replayed: the agent's program is started
+//! again and answered from the task's recording, as `tether rerun` does it,
+//! so what is under test is the program as it is today.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use tether_trace::{diff, effective, TraceReader};
 use tether_types::{Decision, Event, EventType, RunState};
 
-use crate::{clip, pack, replay};
+use crate::{clip, pack, replay, rerun};
 
 pub struct Options {
     pub suite: PathBuf,
@@ -29,7 +33,19 @@ pub struct Options {
     pub scripts: Option<PathBuf>,
     /// As `tether replay --trust-recorded-servers`, for every task.
     pub trust_recorded_servers: bool,
+    /// Run the agent's program again on each task, in place of a replay.
+    pub rerun: Option<Rerun>,
 }
+
+/// `--rerun`: the program, and what a task that leaves its recording does.
+pub struct Rerun {
+    pub command: Vec<String>,
+    /// Carry on live after a divergence.
+    pub live: bool,
+}
+
+/// What the program is told the task is: the name of its trace file.
+pub const TASK_VAR: &str = "TETHER_EVAL_TASK";
 
 /// The assertions on one task. Every field is optional; one left out is
 /// not checked.
@@ -117,7 +133,9 @@ impl Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.check {
-            "run_incomplete" | "replay_stopped" | "replay_error" => f.write_str(&self.reason),
+            "run_incomplete" | "replay_stopped" | "replay_error" | "rerun_error" => {
+                f.write_str(&self.reason)
+            }
             check => write!(f, "{check}: {}", self.reason),
         }
     }
@@ -331,11 +349,55 @@ struct Row {
     task: String,
     summary: Summary,
     first_divergence: Option<FirstDivergence>,
+    /// With `--rerun`: how far the recording answered the program.
+    rerun: Option<Reran>,
 }
 
 impl Row {
-    fn passed(&self) -> bool {
-        self.summary.failures.is_empty()
+    /// `pass`, `fail`, or `diverged` for a task that was stopped where its
+    /// program left the recording: its run is half a run, and what is
+    /// asserted of a whole one was not checked.
+    fn status(&self) -> &'static str {
+        match &self.rerun {
+            Some(reran) if reran.stopped => "diverged",
+            _ if self.summary.failures.is_empty() => "pass",
+            _ => "fail",
+        }
+    }
+
+    /// A row for a task that could not be run at all.
+    fn error(task: &str, check: &'static str, reason: String) -> Self {
+        Row {
+            task: task.to_owned(),
+            summary: Summary {
+                failures: vec![Failure::new(check, reason)],
+                ..Summary::default()
+            },
+            first_divergence: None,
+            rerun: None,
+        }
+    }
+}
+
+/// How far a recording answered the program run again on it.
+struct Reran {
+    /// The last step answered from the recording whole.
+    matched_through: u64,
+    diverged_at: Option<DivergedAt>,
+    /// Whether the run was stopped at the divergence.
+    stopped: bool,
+}
+
+/// Where a program left its recording, and what it asked there.
+#[derive(Serialize)]
+struct DivergedAt {
+    step: u64,
+    message: String,
+}
+
+impl fmt::Display for DivergedAt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "step {}: {}", self.step, self.message)
     }
 }
 
@@ -343,6 +405,67 @@ impl Row {
 struct FirstDivergence {
     step: u64,
     event: &'static str,
+}
+
+/// Run the agent's program again on one task and judge its new trace.
+async fn rerun_task(
+    name: &str,
+    trace: &Path,
+    out: &Path,
+    options: &Options,
+    again: &Rerun,
+    asserted: &Assertions,
+) -> anyhow::Result<Row> {
+    let script = match &options.scripts {
+        Some(dir) => Some(dir.join(format!("{name}.json"))).filter(|script| script.is_file()),
+        None => None,
+    };
+    let done = rerun::ran(&rerun::Options {
+        run: trace.to_string_lossy().into_owned(),
+        policy: options.policy.clone(),
+        live: again.live,
+        out: Some(out.join(format!("{name}.jsonl"))),
+        script,
+        trust_recorded_servers: options.trust_recorded_servers,
+        dir: out.to_owned(),
+        command: again.command.clone(),
+        fork: None,
+        env: vec![(TASK_VAR.to_owned(), name.to_owned())],
+        output: Some(out.join(format!("{name}.log"))),
+    })
+    .await?;
+    if done.report.requests == 0 {
+        bail!(
+            "the program made no request through the run: --rerun is for a program that \
+             makes its run with the SDK's Run(), which attaches to the one it is given"
+        );
+    }
+    let recorded = pack::open(&trace.to_string_lossy())?;
+    let (old, new) = (read(recorded.path())?, read(&done.trace)?);
+    let mut summary = check(&effective(&new), asserted);
+    let report = done.report;
+    let reran = Reran {
+        matched_through: report.matched_through,
+        diverged_at: report.diverged.map(|message| DivergedAt {
+            step: report.diverged_at.unwrap_or(report.matched_through + 1),
+            message,
+        }),
+        stopped: report.stopped,
+    };
+    if reran.stopped {
+        // Half a run: nothing asserted of a whole one is said of it.
+        summary.failures.clear();
+    }
+    let first_divergence = diff(&old, &new).first().map(|first| FirstDivergence {
+        step: first.step,
+        event: first.what.name(),
+    });
+    Ok(Row {
+        task: name.to_owned(),
+        summary,
+        first_divergence,
+        rerun: Some(reran),
+    })
 }
 
 /// Replay one task and judge its new trace.
@@ -403,6 +526,7 @@ async fn run_task(
         task: name.to_owned(),
         summary,
         first_divergence,
+        rerun: None,
     })
 }
 
@@ -461,6 +585,7 @@ pub async fn eval(options: Options) -> anyhow::Result<bool> {
     let mut stdout = io::stdout();
     if !options.json {
         let changed = match (&options.system, &options.model) {
+            _ if options.rerun.is_some() => "the program run again".to_owned(),
             (Some(_), Some(model)) => format!("a new system prompt and model {model}"),
             (Some(_), None) => "a new system prompt".to_owned(),
             (None, Some(model)) => format!("model {model}"),
@@ -472,11 +597,19 @@ pub async fn eval(options: Options) -> anyhow::Result<bool> {
             options.suite.display(),
             tasks.len()
         )?;
-        writeln!(
-            stdout,
-            "{:<width$}  result  steps       usd  first divergence",
-            "task"
-        )?;
+        if options.rerun.is_some() {
+            writeln!(
+                stdout,
+                "{:<width$}  result    steps       usd  matched through  diverged at",
+                "task"
+            )?;
+        } else {
+            writeln!(
+                stdout,
+                "{:<width$}  result  steps       usd  first divergence",
+                "task"
+            )?;
+        }
     }
 
     let mut rows = Vec::new();
@@ -486,71 +619,114 @@ pub async fn eval(options: Options) -> anyhow::Result<bool> {
             .remove(name)
             .unwrap_or_default()
             .over(&config.defaults);
-        let row = match run_task(name, trace, &out, &options, &asserted).await {
-            Ok(row) => row,
-            // A task that could not be replayed at all fails; the rest go on.
-            Err(e) => Row {
-                task: name.clone(),
-                summary: Summary {
-                    failures: vec![Failure::new(
+        let row = match &options.rerun {
+            Some(again) => rerun_task(name, trace, &out, &options, again, &asserted)
+                .await
+                // A task that could not be rerun fails; the rest go on.
+                .unwrap_or_else(|e| {
+                    Row::error(name, "rerun_error", format!("could not be rerun: {e:#}"))
+                }),
+            None => run_task(name, trace, &out, &options, &asserted)
+                .await
+                // A task that could not be replayed at all fails; the rest go on.
+                .unwrap_or_else(|e| {
+                    Row::error(
+                        name,
                         "replay_error",
                         format!("could not be replayed: {e:#}"),
-                    )],
-                    ..Summary::default()
-                },
-                first_divergence: None,
-            },
+                    )
+                }),
         };
         if !options.json {
-            let divergence = match &row.first_divergence {
-                Some(first) => format!("step {}, {}", first.step, first.event),
-                None if row
-                    .summary
+            let errored = |row: &Row| {
+                let errors = ["replay_error", "rerun_error"];
+                row.summary
                     .failures
                     .iter()
-                    .any(|f| f.check == "replay_error") =>
-                {
-                    "-".to_owned()
-                }
-                None => "none".to_owned(),
+                    .any(|f| errors.contains(&f.check))
             };
-            writeln!(
-                stdout,
-                "{:<width$}  {:<6}  {:>5}  {:>8.4}  {divergence}",
-                row.task,
-                if row.passed() { "pass" } else { "FAIL" },
-                row.summary.steps,
-                row.summary.usd,
-            )?;
+            if options.rerun.is_some() {
+                let (through, at) = match &row.rerun {
+                    Some(reran) => (
+                        reran.matched_through.to_string(),
+                        match &reran.diverged_at {
+                            Some(at) => at.to_string(),
+                            None => "-".to_owned(),
+                        },
+                    ),
+                    None => ("-".to_owned(), "-".to_owned()),
+                };
+                writeln!(
+                    stdout,
+                    "{:<width$}  {:<8}  {:>5}  {:>8.4}  {through:>15}  {at}",
+                    row.task,
+                    match row.status() {
+                        "fail" => "FAIL",
+                        other => other,
+                    },
+                    row.summary.steps,
+                    row.summary.usd,
+                )?;
+            } else {
+                let divergence = match &row.first_divergence {
+                    Some(first) => format!("step {}, {}", first.step, first.event),
+                    None if errored(&row) => "-".to_owned(),
+                    None => "none".to_owned(),
+                };
+                writeln!(
+                    stdout,
+                    "{:<width$}  {:<6}  {:>5}  {:>8.4}  {divergence}",
+                    row.task,
+                    if row.status() == "pass" {
+                        "pass"
+                    } else {
+                        "FAIL"
+                    },
+                    row.summary.steps,
+                    row.summary.usd,
+                )?;
+            }
             // Rows appear as tasks finish; a live suite takes minutes.
             stdout.flush()?;
         }
         rows.push(row);
     }
 
-    let failed: Vec<_> = rows.iter().filter(|row| !row.passed()).collect();
-    let passed = rows.len() - failed.len();
+    let failed: Vec<_> = rows.iter().filter(|row| row.status() == "fail").collect();
+    let diverged = rows.iter().filter(|row| row.status() == "diverged").count();
+    let passed = rows.len() - failed.len() - diverged;
     let cost_usd = rows.iter().map(|row| row.summary.usd).sum::<f64>();
     if options.json {
         let tasks: Vec<_> = rows
             .iter()
             .map(|row| {
-                serde_json::json!({
+                let mut task = serde_json::json!({
                     "name": row.task,
-                    "status": if row.passed() { "pass" } else { "fail" },
+                    "status": row.status(),
                     "steps": row.summary.steps,
                     "cost_usd": row.summary.usd,
                     "failures": row.summary.failures,
                     "first_divergence": row.first_divergence,
-                })
+                });
+                if options.rerun.is_some() {
+                    let reran = row.rerun.as_ref();
+                    task["matched_through"] =
+                        serde_json::json!(reran.map(|reran| reran.matched_through));
+                    task["diverged_at"] =
+                        serde_json::json!(reran.and_then(|reran| reran.diverged_at.as_ref()));
+                }
+                task
             })
             .collect();
-        let report = serde_json::json!({
+        let mut report = serde_json::json!({
             "report_version": 1,
             "tasks": tasks,
             "totals": { "passed": passed, "failed": failed.len(), "cost_usd": cost_usd },
             "traces_dir": out.to_string_lossy(),
         });
+        if options.rerun.is_some() {
+            report["totals"]["diverged"] = serde_json::json!(diverged);
+        }
         writeln!(stdout, "{report}")?;
         stdout.flush()?;
     } else {
@@ -559,12 +735,32 @@ pub async fn eval(options: Options) -> anyhow::Result<bool> {
             for failure in &row.summary.failures {
                 writeln!(stdout, "  {failure}")?;
             }
+            // A failure after the program left its recording may be the
+            // change it was given, and not a regression: say where it left.
+            if let Some(at) = row.rerun.as_ref().and_then(|r| r.diverged_at.as_ref()) {
+                writeln!(stdout, "  after it left the recording at {at}")?;
+            }
         }
-        writeln!(
-            stdout,
-            "\n{passed} passed, {} failed, ${cost_usd:.4} in all",
-            failed.len()
-        )?;
+        if options.rerun.is_some() {
+            writeln!(
+                stdout,
+                "\n{passed} passed, {} failed, {diverged} diverged, ${cost_usd:.4} in all",
+                failed.len()
+            )?;
+            if diverged > 0 {
+                writeln!(
+                    stdout,
+                    "a diverged task was stopped where its program left the recording, and \
+                     its assertions were not checked; --live-after-divergence runs it on"
+                )?;
+            }
+        } else {
+            writeln!(
+                stdout,
+                "\n{passed} passed, {} failed, ${cost_usd:.4} in all",
+                failed.len()
+            )?;
+        }
         writeln!(stdout, "new traces: {}", out.display())?;
     }
     Ok(failed.is_empty())

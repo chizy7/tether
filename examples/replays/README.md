@@ -36,7 +36,28 @@ python examples/replays/demo.py --model anthropic   # Claude Opus 5.5
 
 `--tasks N` runs only the first N. Traces go to
 `examples/replays/.tether/demo-<time>/`, three per task: `<run>.jsonl`,
-`<run>.replay.jsonl` and `<run>.newprompt.jsonl`.
+`<run>.replay.jsonl` and `<run>.newprompt.jsonl`. The recordings are also
+left packed in `suite/` there, each named by its task, as a suite for
+`tether eval`.
+
+## Run the agent's code again
+
+`tether replay` plays a recording back whatever the agent's code does today.
+To check the code, run it again on the same twenty recordings:
+
+```
+tether eval examples/replays/.tether/demo-<time>/suite --rerun -- python examples/replays/agent.py
+```
+
+`demo.py` prints this line with the directory filled in. `agent.py` is the
+demo's agent on its own: it is started once for each recording, told which
+task it is on in `TETHER_EVAL_TASK`, and answered from that task's
+recording, with no model call and no cost. Unchanged, every row is `pass`
+and `matched through` is the task's last step. Change `PROMPT` or the loop
+in `demo.py` and each row says `diverged` and at which step and message the
+agent stopped asking what it asked when it was recorded;
+`--live-after-divergence` carries those on against the model. For a suite
+recorded with `--model anthropic`, give `agent.py` the same flag.
 
 With `--model anthropic` this makes real, billed API calls: about three per
 task to record and about four per task again under the new prompt, which

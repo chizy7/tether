@@ -468,3 +468,453 @@ fn suite_with_one_script() -> PathBuf {
     fs::remove_file(suite.join("scripts/tidy.json")).expect("remove");
     suite
 }
+
+// ---------- --rerun ----------
+
+/// The name of the test below, which is the agent's program.
+const AGENT: &str = "the_agent_is_a_tool_loop_on_the_task_it_is_told";
+
+/// What the scripted model does for the task `name`: write a file, read it
+/// back, say so.
+fn agent_script(name: &str) -> String {
+    json!({"replies": [
+        [{"type": "tool_use", "id": "call_1", "name": "write_file",
+          "arguments": {"path": format!("{name}.txt"), "content": format!("{name}\n")}}],
+        [{"type": "tool_use", "id": "call_2", "name": "read_file",
+          "arguments": {"path": format!("{name}.txt")}}],
+        [{"type": "text", "text": format!("Wrote {name}.txt and read it back.")}],
+    ]})
+    .to_string()
+}
+
+const AGENT_POLICY: &str = r#"
+[[rule]]
+name = "files"
+match = { tool = "sandbox.write_file" }
+action = "allow"
+
+[[rule]]
+name = "reads"
+match = { tool = "sandbox.read_file" }
+action = "allow"
+"#;
+
+/// Not a test of its own: the agent's program, which is this test binary
+/// run again with `EVAL_AGENT` set. Under `tether run -- <this>` it makes
+/// its run, as an SDK's `Run()` does, and under a rerun it takes the run it
+/// is given in `TETHER_ATTACH`. It is a tool loop on the task it is told,
+/// by `AGENT_TASK` when recording and `TETHER_EVAL_TASK` under `eval
+/// --rerun`. With `AGENT_CHANGED` it asks for something more from its
+/// second request on, which is the program changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agent_is_a_tool_loop_on_the_task_it_is_told() {
+    use tetherd::proto::{
+        CreateRunRequest, FinishRequest, ModelRequest, RunRef, ToolCall, ToolCallRequest,
+    };
+    if std::env::var("EVAL_AGENT").is_err() {
+        return;
+    }
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let mut daemon = tetherd::connect(Path::new(&var("TETHER_SOCKET")))
+        .await
+        .expect("connect");
+    let (run, task) = match std::env::var("TETHER_ATTACH") {
+        Ok(run_id) => {
+            let run = tetherd::for_run(RunRef { run_id }, &var("TETHER_RUN_TOKEN"));
+            let run = daemon.attach(run).await.expect("attach").into_inner();
+            (run, var("TETHER_EVAL_TASK"))
+        }
+        Err(_) => {
+            let create = CreateRunRequest {
+                policy_path: var("AGENT_POLICY"),
+                provider: "fake".into(),
+                script_path: var("AGENT_SCRIPT"),
+                dir: var("TETHER_DIR"),
+                ..CreateRunRequest::default()
+            };
+            let run = daemon
+                .create_run(create)
+                .await
+                .expect("create")
+                .into_inner();
+            (run, var("AGENT_TASK"))
+        }
+    };
+    println!("on task {task}");
+    let user = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+    let mut messages = vec![user(&format!("Write {task}.txt, then show it to me."))];
+    for request in 1.. {
+        if request == 2 && std::env::var("AGENT_CHANGED").is_ok() {
+            messages.push(user("And say it in French."));
+        }
+        let ask = ModelRequest {
+            run_id: run.run_id.clone(),
+            model: "fake-1".into(),
+            messages_json: Value::Array(messages.clone()).to_string(),
+            tools: run.tools.iter().map(|tool| tool.name.clone()).collect(),
+            params_json: String::new(),
+        };
+        // A run halted under the program ends the program.
+        let Ok(reply) = daemon.complete(tetherd::for_run(ask, &run.token)).await else {
+            return;
+        };
+        let reply = reply.into_inner();
+        let message: Value = serde_json::from_str(&reply.message_json).expect("message");
+        messages.push(message.clone());
+        if reply.tool_calls.is_empty() {
+            let finish = FinishRequest {
+                run_id: run.run_id.clone(),
+                outcome_json: message["content"][0]["text"].to_string(),
+            };
+            let finish = tetherd::for_run(finish, &run.token);
+            daemon.finish(finish).await.expect("finish");
+            return;
+        }
+        let mut results = Vec::new();
+        for call in reply.tool_calls {
+            let asked = ToolCallRequest {
+                run_id: run.run_id.clone(),
+                call: Some(ToolCall {
+                    id: call.id.clone(),
+                    name: call.name,
+                    arguments_json: call.arguments_json,
+                }),
+            };
+            let Ok(result) = daemon.call_tool(tetherd::for_run(asked, &run.token)).await else {
+                return;
+            };
+            let result = result.into_inner();
+            let content: Value = serde_json::from_str(&result.content_json).expect("content");
+            results.push(json!({
+                "type": "tool_result", "id": call.id, "content": content,
+                "is_error": result.is_error,
+            }));
+        }
+        messages.push(json!({"role": "tool", "content": results}));
+    }
+}
+
+/// The agent's command line: this binary, running the one test above.
+fn agent_command() -> Vec<String> {
+    let this = std::env::current_exe().expect("this test binary");
+    vec![
+        path(&this).to_owned(),
+        "--exact".to_owned(),
+        AGENT.to_owned(),
+        "--nocapture".to_owned(),
+    ]
+}
+
+/// A suite of three recordings of the agent, `one`, `three` and `two`,
+/// each three steps, with `eval_toml`.
+fn agent_suite(test: &str, eval_toml: &str) -> PathBuf {
+    let suite = fresh(test);
+    for name in ["one", "two", "three"] {
+        let work = suite.join(format!("recording-{name}"));
+        fs::create_dir_all(&work).expect("create work dir");
+        fs::write(work.join("script.json"), agent_script(name)).expect("write script");
+        fs::write(work.join("tether.toml"), AGENT_POLICY).expect("write policy");
+        let recorded = Command::new(env!("CARGO_BIN_EXE_tether"))
+            .args(["run", "--dir", path(&work.join("out")), "--"])
+            .args(agent_command())
+            .env("EVAL_AGENT", "1")
+            .env("AGENT_TASK", name)
+            .env("AGENT_SCRIPT", work.join("script.json"))
+            .env("AGENT_POLICY", work.join("tether.toml"))
+            .env("TETHER_IDLE_SECS", "1")
+            .output()
+            .expect("run tether");
+        assert!(recorded.status.success(), "{recorded:?}");
+        let trace = fs::read_dir(work.join("out"))
+            .expect("read out dir")
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+            .expect("a trace");
+        let tar = suite.join(format!("{name}.tar"));
+        let out = tether(&["pack", path(&trace), "--out", path(&tar)], "");
+        assert!(out.status.success(), "{out:?}");
+        fs::remove_dir_all(&work).expect("remove work dir");
+    }
+    fs::write(suite.join("eval.toml"), eval_toml).expect("write eval.toml");
+    suite
+}
+
+/// `tether eval <suite> <args> --rerun -- <the agent>`, with no key and a
+/// daemon that leaves soon after. `changed` is the program changed.
+fn eval_rerun(suite: &Path, args: &[&str], changed: bool) -> (Option<i32>, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tether"));
+    command
+        .args(["eval", path(suite), "--rerun"])
+        .args(args)
+        .arg("--")
+        .args(agent_command())
+        .env("EVAL_AGENT", "1")
+        .env("TETHER_IDLE_SECS", "1")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .stdin(Stdio::null());
+    if changed {
+        command.env("AGENT_CHANGED", "1");
+    }
+    let out = command.output().expect("run tether");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+const AGENT_ASSERTIONS: &str = r#"
+[defaults]
+outcome = "read it back"
+max_steps = 3
+no_deny = true
+tool_called = ["write_file", "read_file"]
+"#;
+
+/// The rows of a `--rerun` table: task, result, steps, usd, matched
+/// through, and the rest of the line as where it diverged.
+fn rerun_rows(out: &str) -> Vec<Vec<String>> {
+    out.lines()
+        .filter(|line| {
+            ["one ", "two ", "three "]
+                .iter()
+                .any(|task| line.starts_with(task))
+        })
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let mut row: Vec<String> = words.by_ref().take(5).map(str::to_owned).collect();
+            row.push(words.collect::<Vec<_>>().join(" "));
+            row
+        })
+        .collect()
+}
+
+#[test]
+fn the_unchanged_program_is_answered_from_each_recording_to_its_last_step() {
+    let suite = agent_suite("eval_rerun_unchanged", AGENT_ASSERTIONS);
+    let (code, out, err) = eval_rerun(&suite, &[], false);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("3 tasks, the program run again"), "{out}");
+    assert!(
+        out.contains("result    steps       usd  matched through  diverged at"),
+        "{out}"
+    );
+    // Every task is three steps, and the recording answered all three.
+    assert_eq!(
+        rerun_rows(&out),
+        [
+            ["one", "pass", "3", "0.0000", "3", "-"],
+            ["three", "pass", "3", "0.0000", "3", "-"],
+            ["two", "pass", "3", "0.0000", "3", "-"],
+        ],
+        "{out}"
+    );
+    assert!(out.contains("3 passed, 0 failed, 0 diverged"), "{out}");
+
+    for task in ["one", "two", "three"] {
+        // Each new trace is sound and names its recording as a rerun.
+        let trace = suite.join(".eval").join(format!("{task}.jsonl"));
+        let verified = tether(&["verify", path(&trace)], "");
+        assert!(verified.status.success(), "{verified:?}");
+        let first: Value = serde_json::from_str(
+            fs::read_to_string(&trace)
+                .expect("read trace")
+                .lines()
+                .next()
+                .expect("a first event"),
+        )
+        .expect("an event");
+        assert_eq!(first["data"]["parent"]["mode"], "rerun");
+        // The program was told its task, and what it printed is kept.
+        let log = fs::read_to_string(suite.join(".eval").join(format!("{task}.log")))
+            .expect("the program's output");
+        assert!(log.contains(&format!("on task {task}")), "{log}");
+    }
+
+    // The JSON has both fields on every task.
+    let (code, out, err) = eval_rerun(&suite, &["--json"], false);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let report: Value = serde_json::from_str(&out).expect("one JSON report");
+    assert_eq!(
+        report["totals"],
+        json!({"passed": 3, "failed": 0, "diverged": 0, "cost_usd": 0.0}),
+    );
+    for task in report["tasks"].as_array().expect("tasks") {
+        assert_eq!(task["status"], "pass", "{task}");
+        assert_eq!(task["matched_through"], 3, "{task}");
+        assert_eq!(task["diverged_at"], Value::Null, "{task}");
+    }
+}
+
+#[test]
+fn the_program_changed_at_its_second_request_diverges_at_step_2_in_every_task() {
+    let suite = agent_suite("eval_rerun_changed", AGENT_ASSERTIONS);
+    let (code, out, err) = eval_rerun(&suite, &[], true);
+    // A task that left its recording is not a failed one.
+    assert_eq!(code, Some(0), "{out}{err}");
+    let message = "step 2: model request 2 has no recorded response: message 4 of 4 differs \
+                   from the recording";
+    assert_eq!(
+        rerun_rows(&out),
+        [
+            ["one", "diverged", "2", "0.0000", "1", message],
+            ["three", "diverged", "2", "0.0000", "1", message],
+            ["two", "diverged", "2", "0.0000", "1", message],
+        ],
+        "{out}"
+    );
+    assert!(out.contains("0 passed, 0 failed, 3 diverged"), "{out}");
+    assert!(out.contains("--live-after-divergence runs it on"), "{out}");
+
+    let (code, out, err) = eval_rerun(&suite, &["--json"], true);
+    assert_eq!(code, Some(0), "{out}{err}");
+    let report: Value = serde_json::from_str(&out).expect("one JSON report");
+    assert_eq!(
+        report["totals"],
+        json!({"passed": 0, "failed": 0, "diverged": 3, "cost_usd": 0.0}),
+    );
+    for task in report["tasks"].as_array().expect("tasks") {
+        assert_eq!(task["status"], "diverged", "{task}");
+        assert_eq!(task["matched_through"], 1, "{task}");
+        assert_eq!(task["diverged_at"]["step"], 2, "{task}");
+        assert_eq!(
+            task["diverged_at"]["message"],
+            "model request 2 has no recorded response: message 4 of 4 differs from the \
+             recording",
+            "{task}"
+        );
+        assert_eq!(task["failures"], json!([]), "{task}");
+    }
+}
+
+#[test]
+fn carried_on_live_a_changed_program_is_judged_and_a_failure_names_the_divergence() {
+    let suite = agent_suite("eval_rerun_live", AGENT_ASSERTIONS);
+    // What the model says to the changed program from its second request:
+    // `one` and `two` go on as recorded, `three` never reads the file back.
+    let scripts = suite.join("live-scripts");
+    fs::create_dir_all(&scripts).expect("create scripts dir");
+    for name in ["one", "two"] {
+        let said = json!({"replies": [
+            [{"type": "tool_use", "id": "call_2", "name": "read_file",
+              "arguments": {"path": format!("{name}.txt")}}],
+            [{"type": "text", "text": format!("J'ai écrit {name}.txt and read it back.")}],
+        ]});
+        fs::write(scripts.join(format!("{name}.json")), said.to_string()).expect("write script");
+    }
+    let said = json!({"replies": [[{"type": "text", "text": "C'est fait."}]]});
+    fs::write(scripts.join("three.json"), said.to_string()).expect("write script");
+
+    let args = ["--live-after-divergence", "--scripts", path(&scripts)];
+    let (code, out, err) = eval_rerun(&suite, &args, true);
+    assert_eq!(code, Some(1), "{out}{err}");
+    let rows = rerun_rows(&out);
+    let results: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|row| (row[0].as_str(), row[1].as_str(), row[4].as_str()))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("one", "pass", "1"),
+            ("three", "FAIL", "1"),
+            ("two", "pass", "1")
+        ],
+        "{out}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row[5].starts_with("step 2: model request 2")),
+        "{out}"
+    );
+    // The failed task's assertions, with where it left the recording
+    // beside them: the reader can tell a rewrite from a regression.
+    let failed = out
+        .split("\nthree:")
+        .nth(1)
+        .expect("the failed task's block");
+    assert!(
+        failed.contains("outcome: wanted it to contain \"read it back\""),
+        "{out}"
+    );
+    assert!(
+        failed.contains("tool_called: read_file was never called"),
+        "{out}"
+    );
+    assert!(
+        failed.contains("after it left the recording at step 2: model request 2"),
+        "{out}"
+    );
+    assert!(out.contains("2 passed, 1 failed, 0 diverged"), "{out}");
+}
+
+#[test]
+fn a_recording_whose_tools_tether_did_not_run_is_failed_and_its_program_is_not_started() {
+    let suite = fresh("eval_rerun_refused");
+    fs::write(
+        suite.join("script.json"),
+        r#"{"replies": [[{"type": "text", "text": "Done."}]]}"#,
+    )
+    .expect("write script");
+    // Through the endpoint with no tool hook: a program that runs its own
+    // tools and tells Tether of none.
+    let recorded = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args([
+            "run",
+            "--endpoint",
+            "--script",
+            path(&suite.join("script.json")),
+        ])
+        .args(["--dir", path(&suite.join("out")), "--", "true"])
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    assert!(recorded.status.success(), "{recorded:?}");
+    let trace = fs::read_dir(suite.join("out"))
+        .expect("read out dir")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .expect("a trace");
+    fs::rename(&trace, suite.join("watched.jsonl")).expect("move trace");
+    fs::write(suite.join("eval.toml"), "").expect("write eval.toml");
+
+    let started = suite.join("started");
+    let out = Command::new(env!("CARGO_BIN_EXE_tether"))
+        .args([
+            "eval",
+            path(&suite),
+            "--rerun",
+            "--",
+            "touch",
+            path(&started),
+        ])
+        .env("TETHER_IDLE_SECS", "1")
+        .output()
+        .expect("run tether");
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(said.contains("watched  FAIL"), "{said}");
+    assert!(
+        said.contains(
+            "could not be rerun: this run cannot be rerun: the run was model-only: its agent \
+             ran its own tools, and run again it would run them again for real"
+        ),
+        "{said}"
+    );
+    assert!(!started.exists());
+}
+
+#[test]
+fn rerun_wants_the_command_and_a_command_wants_rerun() {
+    let suite = fresh("eval_rerun_usage");
+    let (code, _, err) = eval(&suite, &["--rerun"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("give its command after --"), "{err}");
+    let (code, _, err) = eval(&suite, &["--", "true"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("add --rerun"), "{err}");
+    let (code, _, err) = eval(&suite, &["--rerun", "--system", "x", "--", "true"]);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("cannot be used with"), "{err}");
+}
