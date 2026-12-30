@@ -385,6 +385,7 @@ All three re-run the core loop while feeding it recorded answers.
 - **Checkpoint:** every N steps (default 1) a `checkpoint` event with the step and, if supported, a sandbox `SnapshotId`. The trace up to that seq is the checkpoint. See "Checkpoints" below.
 - **Resume:** go back to the last checkpoint, restore the snapshot (or replay writes into a fresh sandbox), rebuild message history from `model.*` and `tool.*` events, and continue live in the same trace after a `run.state` of `running` with reason `resumed`. See "Resume" below.
 - **Replay:** run a trace again, answered from the recording: requests matched to recorded responses by message hash, recorded tool results and human answers given back, timings restored; no network, no cost. Policy is re-evaluated live, which is how a policy change is tested against old runs. See "Replay" below.
+- **Rerun:** start the agent's own program again and answer what it asks from a recording, for as long as it asks what it asked before; halt at the first request the recording has no answer to, or go live there. A fork made this way is the program, and takes notes. See "Rerun" below.
 - **Diff:** align two traces by step and report where model requests, tool calls or policy decisions diverge. See "Diff" below.
 
 Where determinism breaks: a changed prompt stops replay at the divergence
@@ -455,6 +456,50 @@ it) and real tools in a fresh workspace beside the new trace, never the
 recorded run's. Without it the replay stops where it diverged and exits 1.
 Request headers are not in a trace, so the one beta header the Anthropic
 adapter needs for a recorded `fallbacks` field is added back by name.
+
+### Rerun
+
+A replay never starts the agent: its requests are read out of the trace.
+`tether rerun <run> -- <command>` starts the program, so a change to the
+agent's code is something a recording can be put to.
+
+It is a replay with another driver. The daemon makes a run (`Rerun`) whose
+model, tools and answerer are the ones `ReplayParts` builds, with the live
+half built too, and starts nothing itself. The command is started with the
+run in `TETHER_ATTACH`, as a launched program is, so the first run the
+program makes is this one. What it asks is matched as a replay matches: a
+model request by the hashes of its messages, a tool call by name and
+arguments, timings and prices restored. The run's `run.created` names the
+recording in `parent` with `mode: "rerun"`, and its trace is whole: nothing
+is kept by reference.
+
+Three things can happen to a request. The recording has its answer, and
+gives it. The recording has given everything it had, and the run is live
+from there in a fresh workspace rebuilt from the recorded writes, which is
+not a divergence. Or the recording has answers left and none for this: the
+request is recorded, and the run halts with the reason `diverged`, naming
+the request and the first message that differs. With
+`--live-after-divergence` it goes live there instead. While a run is on its
+recording it takes no note and no budget amend: either would be something
+the recording did not have.
+
+`tether fork <run> --at N --rerun -- <command>` is a rerun to the end of
+step N and live from there whatever the recording still holds. The fork
+point is in the fork's own trace, as a `run.state` of `running` with the
+reason `forked`; a `--policy` and a `--note` take effect there, and the
+program's next `steer()` has the note. A program that diverges before the
+end of step N never reached the fork point and is halted. For a run made by
+`Launch` the command can be left out: the daemon starts the `[[agent]]`
+table the run was launched from, with the task given again and checked
+against the recorded hash, and records a launch of its own. `Fork` with
+`rerun` on the daemon and on the phone is that.
+
+A rerun is refused, before a daemon or a program is started, for a run
+whose tools Tether did not run: a `model_only` run and a run through the
+endpoint. That program runs its own tools, and started again it would run
+them for real while its model calls came from the recording. A plain fork
+and a resumed run are refused too, since Tether's loop and not the program
+carried those on. `tether eval --rerun` is this over a suite; see "Eval".
 
 ### Checkpoints
 

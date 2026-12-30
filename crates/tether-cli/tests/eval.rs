@@ -914,6 +914,18 @@ fn rerun_wants_the_command_and_a_command_wants_rerun() {
     let (code, _, err) = eval(&suite, &["--", "true"]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("add --rerun"), "{err}");
+    // The daemon's socket is in the output directory: a path too long for
+    // one is said once, before any task, with the flag that shortens it.
+    fs::write(suite.join("eval.toml"), "").expect("write eval.toml");
+    fs::write(suite.join("task.jsonl"), "").expect("write a trace");
+    let deep = suite.join("o".repeat(120));
+    let (code, out, err) = eval(&suite, &["--rerun", "--out", path(&deep), "--", "true"]);
+    assert_eq!(code, Some(2), "{out}{err}");
+    assert!(out.is_empty(), "{out}");
+    assert!(
+        err.contains("Give --out a directory with a shorter path"),
+        "{err}"
+    );
     let (code, _, err) = eval(&suite, &["--rerun", "--system", "x", "--", "true"]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("cannot be used with"), "{err}");

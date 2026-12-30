@@ -486,14 +486,30 @@ again as `--task` and checked against the hash the trace has. That fork
 records a launch of its own. A run that was not launched, or whose table
 is gone from the file, is refused and says which.
 
+**A suite of them.** `tether eval <suite> --rerun -- <command>` starts the
+program once for each recording in a suite and reads the suite's assertions
+from each new trace. Its table says how far each recording answered the
+program and where the program left it:
+
+```
+task       result    steps       usd  matched through  diverged at
+colors     pass          2    0.0000                2  -
+copy       diverged      1    0.0000                0  step 1: model request 1 has no recorded response: message 2 of 2 differs from the recording
+```
+
+A task that left its recording was stopped there and is neither passed nor
+failed; `--live-after-divergence` runs it on and it is judged. That is a
+regression test for the agent's code that needs no key.
+
 What a rerun needs, and where it stops:
 
 - **The program must ask the same questions in the same order.** That is
   the cost of matching by content. The date in a prompt, a list in a
   different order, a directory listing read by the program itself: each
   makes a request the recording has no answer to. Reading such things
-  through a tool fixes it, since a tool's result is recorded. The SDK
-  READMEs list the usual causes.
+  through a tool fixes it, since a tool's result is recorded.
+  [Making an agent rerunnable](wrapping-your-agent.md#making-an-agent-rerunnable)
+  has the usual causes and the fix for each.
 - **Only runs whose tools Tether ran.** A `model_only` run and a run through
   the endpoint are refused before anything starts, for the reason above.
   So are a plain fork and a resumed run: what carried those on was Tether's

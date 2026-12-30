@@ -251,6 +251,7 @@ And what a trace then lets you do:
 | `tether inspect` | Print a trace in readable form |
 | `tether verify` | Check a trace's hash chain and that every stored payload is present |
 | `tether replay` | Run a trace again from the recording: no network, no cost. Under a changed policy, it shows what that policy would have decided |
+| `tether rerun` | Start the agent's own program again and answer it from a recording until it asks something new. `tether fork --rerun` and `tether eval --rerun` are built on it |
 | `tether diff` | Show where two runs diverge. With `--decisions`, every policy decision that differs, with the rule on each side |
 | `tether policy test` | Put a policy file to every tool call in a recording, without running anything, and show which decisions it changes |
 | `tether eval` | Replay a suite of recorded tasks under a new prompt or model and check each against assertions |
@@ -301,6 +302,15 @@ budget, and `tether diff` of the two. Typed at a terminal, with a scripted
 model. [Steering a run](docs/steering.md) has the rest.
 
 ![Above, a scripted agent works through six steps. Below, tether steer posts a note the agent reads, tether budget amend raises max_usd before the run would have halted, tether inspect shows both in the trace, and tether fork starts the run again from step 3 under half the budget](docs/media/steers.gif)
+
+The same example with one line of its agent changed. `tether rerun` starts
+the program again and answers it from the recording, at no cost, until the
+fourth step, where the changed line asks something the recording has no
+answer to. `tether fork --rerun` makes a fork out of the program itself, so
+the note left at the fork point is read. And `tether eval --rerun` does it
+for a suite of twenty recordings, with where each task parts from its own.
+
+![One line of an agent is changed. tether rerun plays three steps from the recording and stops at the fourth with the message that differs, tether fork with rerun starts the agent again and it reads a note at step 3, tether inspect shows both traces name the recording as a rerun, and tether eval with rerun shows which of twenty tasks still ask what they asked](docs/media/reruns.gif)
 
 The [refuses example](examples/refuses): an agent tries `rm -rf .`, the
 `no-rm` rule denies it, and `tether inspect` shows the call, the decision and

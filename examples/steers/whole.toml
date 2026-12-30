@@ -1,0 +1,18 @@
+# The steers example with room for the whole run: the same rules as
+# tether.toml and $1, so the six replies at ten cents each fit. This is the
+# policy the run is recorded under to be rerun.
+
+[budget]
+max_usd = 1.00
+max_tool_calls = 20
+ask_timeout_secs = 5
+
+[[rule]]
+name = "files"
+match = { tool = ["sandbox.write_file", "sandbox.read_file", "sandbox.list_dir"] }
+action = "allow"
+
+[[rule]]
+name = "read-only-commands"
+match = { tool = "sandbox.exec", argv0 = ["cat", "ls", "head", "wc"] }
+action = "allow"
