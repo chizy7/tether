@@ -525,11 +525,26 @@ fn derive_all(
     let mut costs: Vec<i64> = Vec::new();
     let mut out = Vec::new();
     // Where a fork came from, until the first step of its own says so.
-    let mut forked = events
+    let created = events
         .iter()
-        .find(|event| matches!(event.body, EventType::RunCreated(_)))
+        .find(|event| matches!(event.body, EventType::RunCreated(_)));
+    let mut forked = created
         .and_then(tether_trace::fork::parent_of)
         .map(|parent| format!("from {} after step {}", parent.run_id, parent.step));
+    // A fork made by running the agent's program again holds the steps it
+    // kept as its own, answered from its parent's trace. Its first step of
+    // its own is the one after where its trace says it was forked. One
+    // that left the recording before that was never forked, and has none.
+    let mut live_after = None;
+    if let Some(parent) = created.and_then(tether_trace::fork::rerun_of) {
+        if let Some(at) = events.iter().find(|e| tether_trace::resumed::is_fork(e)) {
+            forked = Some(format!(
+                "from {} after step {}, with the program run again",
+                parent.run_id, at.step
+            ));
+            live_after = Some(at.step);
+        }
+    }
     for step in by_step(events) {
         // A fork opens with a tick: what its parent had spent by the step
         // it keeps up to. That is where its own steps count from, so none
@@ -541,7 +556,8 @@ fn derive_all(
             continue;
         }
         let mut derived = derive(&step, &before, &costs, blobs, diverged);
-        if let Some(from) = forked.take() {
+        let own = live_after.is_none_or(|kept| step.number > kept);
+        if let Some(from) = forked.take_if(|_| own) {
             let markers = &mut derived.summary.markers;
             markers.insert(0, marker(marker::Kind::Forked, from));
         }

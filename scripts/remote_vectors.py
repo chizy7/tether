@@ -112,6 +112,16 @@ def signed_bytes(kind, fields):
     if kind == "fork":
         # `step` is a uint32 on the wire and 8 bytes here, as every integer is.
         return head + string(fields["run_id"]) + u64(fields["step"]) + string(fields["note"]) + tail
+    if kind == "fork_rerun":
+        # A Fork with `rerun`: a kind of its own, with the task in it.
+        return (
+            head
+            + string(fields["run_id"])
+            + u64(fields["step"])
+            + string(fields["note"])
+            + string(fields["task"])
+            + tail
+        )
     if kind == "launch":
         return (
             head
@@ -323,6 +333,35 @@ def build():
                 "nonce": bytes(range(0xA0, 0xB0)).hex(),
             },
         ),
+        # A Fork with `rerun` set. The same run, step and note as "fork"
+        # would sign to other bytes: the kind differs and the task is in.
+        vector(
+            "fork_rerun",
+            "fork_rerun",
+            {
+                "run_id": run,
+                "step": 3,
+                "note": "run the tests first this time",
+                "task": "Fix the failing test in parser.",
+                "device_id": device,
+                "issued_at_unix": 1798243350,
+                "nonce": bytes(range(0xC0, 0xD0)).hex(),
+            },
+        ),
+        # With no note and no task: both are still there, as empty strings.
+        vector(
+            "fork_rerun_no_note_no_task",
+            "fork_rerun",
+            {
+                "run_id": run,
+                "step": 1,
+                "note": "",
+                "task": "",
+                "device_id": device,
+                "issued_at_unix": 1798243355,
+                "nonce": bytes(range(0xD0, 0xE0)).hex(),
+            },
+        ),
         # The task is signed whole: here with a quote, a newline and a `;`,
         # which nothing splices into a command line.
         vector(
@@ -340,11 +379,11 @@ def build():
     ]
     return {
         "about": (
-            "Test vectors for SignedBytes in proto/remote.proto 0.4.0, written by "
+            "Test vectors for SignedBytes in proto/remote.proto 0.5.0, written by "
             "scripts/remote_vectors.py. The specification is docs/REMOTE.md, "
             "'Signed bytes'. Every value that is bytes is lowercase hex."
         ),
-        "protocol_version": "0.4.0",
+        "protocol_version": "0.5.0",
         "prefix": PREFIX.decode(),
         "encoding": {
             "string": "4-byte big-endian length, then UTF-8",
@@ -377,6 +416,15 @@ def build():
                 "run_id",
                 "step: uint64, though the message has it as uint32",
                 "note",
+                "device_id",
+                "issued_at_unix",
+                "nonce",
+            ],
+            "fork_rerun": [
+                "run_id",
+                "step: uint64, though the message has it as uint32",
+                "note",
+                "task",
                 "device_id",
                 "issued_at_unix",
                 "nonce",
@@ -425,7 +473,7 @@ def check():
         except InvalidSignature:
             sys.exit(f"{name}: a signature does not verify")
     kinds = {case["kind"] for case in file["vectors"]}
-    wanted = {"answer", "halt", "resume", "steer", "amend", "fork", "launch"}
+    wanted = {"answer", "halt", "resume", "steer", "amend", "fork", "fork_rerun", "launch"}
     if kinds != wanted:
         sys.exit(f"vectors cover {sorted(kinds)}, not {sorted(wanted)}")
     print(f"{out.name}: {len(file['vectors'])} vectors, bytes, hashes and signatures hold")

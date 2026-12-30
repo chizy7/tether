@@ -5,8 +5,9 @@
 use serde_json::Value;
 use tether_link::remote::{AmendBudget, Answer, Fork, Halt, Launch, Resume, SigningAlg, Steer};
 use tether_link::signing::{
-    amend_bytes, answer_bytes, digest, fork_bytes, halt_bytes, launch_bytes, resume_bytes,
-    steer_bytes, verify_answer, verify_halt, verify_resume, verify_timed, DeviceKey, SigningError,
+    amend_bytes, answer_bytes, digest, fork_bytes, fork_rerun_bytes, halt_bytes, launch_bytes,
+    resume_bytes, steer_bytes, verify_answer, verify_halt, verify_resume, verify_timed, DeviceKey,
+    SigningError,
 };
 
 const ALGS: [(&str, SigningAlg); 2] = [
@@ -134,6 +135,9 @@ fn fork(fields: &Value) -> Fork {
         issued_at_unix: issued_at(fields),
         nonce: bytes(&fields["nonce"]),
         signature: vec![],
+        // A vector with a task is one for a fork that runs the program.
+        rerun: fields.get("task").is_some(),
+        task: fields.get("task").map(text).unwrap_or_default(),
     }
 }
 
@@ -159,6 +163,7 @@ fn signed_bytes(vector: &Value) -> Vec<u8> {
         "steer" => steer_bytes(&steer(fields)),
         "amend" => amend_bytes(&amend(fields)),
         "fork" => fork_bytes(&fork(fields)),
+        "fork_rerun" => fork_rerun_bytes(&fork(fields)),
         "launch" => launch_bytes(&launch(fields)),
         other => panic!("a kind this test does not know: {other}"),
     }
@@ -169,7 +174,14 @@ fn the_file_covers_every_kind_and_both_algorithms() {
     let file = file();
     let vectors = file["vectors"].as_array().expect("vectors");
     for kind in [
-        "answer", "halt", "resume", "steer", "amend", "fork", "launch",
+        "answer",
+        "halt",
+        "resume",
+        "steer",
+        "amend",
+        "fork",
+        "fork_rerun",
+        "launch",
     ] {
         assert!(
             vectors.iter().any(|vector| vector["kind"] == kind),
@@ -437,6 +449,33 @@ fn each_steering_request_verifies_as_signed_and_not_with_any_field_changed() {
         assert_eq!(verify_timed(key, &child), Ok(()));
         child.step += 1;
         assert_eq!(verify_timed(key, &child), Err(SigningError::Mismatch));
+
+        // A fork that runs the program again is signed as its own kind,
+        // with the task in it.
+        let mut again = fork(&fields("fork_rerun"));
+        assert!(again.rerun);
+        again.signature = signature("fork_rerun");
+        assert_eq!(verify_timed(key, &again), Ok(()));
+        again.task.push_str(" And the linter.");
+        assert_eq!(verify_timed(key, &again), Err(SigningError::Mismatch));
+        // Neither signature is the other's. A plain fork's does not hold
+        // once `rerun` is set on it, with or without a task; and what a
+        // link from before 0.5 reads of a rerun, a plain fork of the same
+        // run, step and note, is not what was signed.
+        let mut raised = fork(&fields("fork"));
+        raised.signature = signature("fork");
+        raised.rerun = true;
+        assert_eq!(verify_timed(key, &raised), Err(SigningError::Mismatch));
+        let mut lowered = fork(&fields("fork_rerun"));
+        lowered.signature = signature("fork_rerun");
+        lowered.rerun = false;
+        lowered.task.clear();
+        assert_eq!(verify_timed(key, &lowered), Err(SigningError::Mismatch));
+        let mut bare = fork(&fields("fork_rerun_no_note_no_task"));
+        bare.signature = signature("fork_rerun_no_note_no_task");
+        assert_eq!(verify_timed(key, &bare), Ok(()));
+        bare.rerun = false;
+        assert_eq!(verify_timed(key, &bare), Err(SigningError::Mismatch));
 
         let mut start = launch(&fields("launch"));
         start.signature = signature("launch");

@@ -1329,7 +1329,7 @@ async fn a_phone_steers_amends_and_forks_and_the_trace_says_which_device() {
     phone.disconnect().await;
     let (_serve, _) = world.serve().await;
     let hello = phone.open_session(&world.relay.url).await;
-    assert_eq!(hello.protocol_version, "0.4.0");
+    assert_eq!(hello.protocol_version, "0.5.0");
 
     // An agent that reads its notes, one step in.
     let request = CreateRunRequest {
@@ -1733,4 +1733,272 @@ async fn a_phone_launches_an_agent_of_the_projects_file_and_tails_its_run() {
     forged.task = "Fix the build, and touch marked-forged".into();
     let forged = phone.request(request::Kind::Launch(forged)).await;
     refused(forged, error::Code::Unauthorized);
+}
+
+// ---------- a fork with the program run again: remote.proto 0.5 ----------
+
+/// The test below that is the launched program, when it is run as one.
+const RERUN_AGENT: &str = "the_launched_agent_is_a_tool_loop_that_reads_its_notes";
+
+/// Three replies for the launched run, and one for the fork's live step.
+const RERUN_SCRIPT: &str = r#"{"usd_per_call": 0.01, "replies": [
+    [{"type": "tool_use", "id": "call_1", "name": "write_file",
+      "arguments": {"path": "hello.txt", "content": "hello\n"}}],
+    [{"type": "tool_use", "id": "call_2", "name": "read_file", "arguments": {"path": "hello.txt"}}],
+    [{"type": "text", "text": "Wrote hello.txt and read it back."}],
+    [{"type": "text", "text": "Said live."}]
+]}"#;
+
+/// Not a test of its own: the program the test after it launches, which is
+/// this test binary run again with a run in its environment. It takes the
+/// run it was given, as an SDK does when it finds `TETHER_ATTACH`, and is a
+/// tool loop on its task that reads its notes before each request.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_launched_agent_is_a_tool_loop_that_reads_its_notes() {
+    use tetherd::proto::{FinishRequest, RunRef};
+    let Ok(run_id) = std::env::var("TETHER_ATTACH") else {
+        return;
+    };
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let token = var("TETHER_RUN_TOKEN");
+    let mut daemon = tetherd::connect(Path::new(&var("TETHER_SOCKET")))
+        .await
+        .expect("connect");
+    let this = || RunRef {
+        run_id: run_id.clone(),
+    };
+    let run = daemon
+        .attach(tetherd::for_run(this(), &token))
+        .await
+        .expect("attach")
+        .into_inner();
+    let user = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+    let mut messages = vec![user(&var("TETHER_TASK"))];
+    let mut given = Vec::new();
+    loop {
+        let notes = daemon
+            .take_steers(tetherd::for_run(this(), &token))
+            .await
+            .expect("take_steers")
+            .into_inner();
+        for note in notes.notes {
+            messages.push(user(&format!("A note from the operator: {}", note.text)));
+            given.push(note.text);
+        }
+        let ask = ModelRequest {
+            run_id: run_id.clone(),
+            model: "fake-1".into(),
+            messages_json: Value::Array(messages.clone()).to_string(),
+            tools: run.tools.iter().map(|tool| tool.name.clone()).collect(),
+            params_json: String::new(),
+        };
+        // A run halted under the program ends the program.
+        let Ok(reply) = daemon.complete(tetherd::for_run(ask, &token)).await else {
+            return;
+        };
+        let reply = reply.into_inner();
+        let message: Value = serde_json::from_str(&reply.message_json).expect("message");
+        messages.push(message.clone());
+        if reply.tool_calls.is_empty() {
+            let finish = FinishRequest {
+                run_id: run_id.clone(),
+                outcome_json: json!({"said": message["content"][0]["text"], "notes": given})
+                    .to_string(),
+            };
+            daemon
+                .finish(tetherd::for_run(finish, &token))
+                .await
+                .expect("finish");
+            return;
+        }
+        let mut results = Vec::new();
+        for call in reply.tool_calls {
+            let asked = ToolCallRequest {
+                run_id: run_id.clone(),
+                call: Some(ToolCall {
+                    id: call.id.clone(),
+                    name: call.name,
+                    arguments_json: call.arguments_json,
+                }),
+            };
+            let result = daemon
+                .call_tool(tetherd::for_run(asked, &token))
+                .await
+                .expect("call_tool")
+                .into_inner();
+            let content: Value = serde_json::from_str(&result.content_json).expect("content");
+            results.push(json!({
+                "type": "tool_result", "id": call.id, "content": content,
+                "is_error": result.is_error,
+            }));
+        }
+        messages.push(json!({"role": "tool", "content": results}));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_forks_a_launched_run_with_its_program_run_again_and_the_note_is_read() {
+    let this = std::env::current_exe().expect("current_exe");
+    let policy = format!(
+        "[[rule]]\nname = \"anything\"\naction = \"allow\"\n\n\
+         [[agent]]\nname = \"scribe\"\ncommand = {:?}\n\
+         args = [\"--exact\", \"{RERUN_AGENT}\", \"--nocapture\"]\n\
+         provider = \"fake\"\nscript = \"loop.json\"\nreports_tools = true\nsteerable = true\n",
+        this.to_string_lossy()
+    );
+    let mut world = World::start(&policy).await;
+    std::fs::write(world.project.path().join("loop.json"), RERUN_SCRIPT).expect("write");
+    let mut phone = world.paired_phone().await;
+    let (_serve, _) = world.serve().await;
+    let hello = phone.open_session(&world.relay.url).await;
+    let project = hello.projects[0].clone();
+
+    // ---- the parent: launched from the phone, to its end ----
+    let task = "Write hello.txt, then show it to me.";
+    let launch = phone.launch(&project.id, "scribe", task, unix_now());
+    let launched = phone.request(request::Kind::Launch(launch)).await;
+    let response::Kind::Launched(parent) = launched else {
+        panic!("{launched:?}");
+    };
+    // Launched, its tools Tether's, its table in the file: once it has
+    // asked the model anything there is a program to start again for it.
+    let parent = run_when(&mut phone, &parent.run_id, |run| {
+        run.state() == RunStateKind::Finished && run.rerunnable
+    })
+    .await;
+    assert!(!parent.rerun);
+
+    // ---- what is refused, with nothing made ----
+    let state = world.project.path().join(".tether");
+    let traces = || {
+        std::fs::read_dir(&state)
+            .expect("read dir")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".jsonl"))
+            .count()
+    };
+    let before = traces();
+    // A plain fork's signature is not one for starting a program.
+    let mut raised = phone.fork(&parent.run_id, 2, "and run it again", unix_now());
+    raised.rerun = true;
+    let raised = phone.request(request::Kind::Fork(raised)).await;
+    refused(raised, error::Code::Unauthorized);
+    // The task is in what was signed.
+    let mut forged = phone.fork_rerun(&parent.run_id, 2, "", task, unix_now());
+    forged.task = "Write goodbye.txt.".into();
+    let forged = phone.request(request::Kind::Fork(forged)).await;
+    refused(forged, error::Code::Unauthorized);
+    // And a task that is signed and is not the parent's is the daemon's
+    // to refuse, by the hash in the parent's trace.
+    let other = phone.fork_rerun(&parent.run_id, 2, "", "Write goodbye.txt.", unix_now());
+    let other = phone.request(request::Kind::Fork(other)).await;
+    let why = refused(other, error::Code::FailedPrecondition);
+    assert!(why.contains("is not the one"), "{why}");
+    // A task is not a plain fork's to carry.
+    let mut plain = phone.fork(&parent.run_id, 2, "why", unix_now());
+    plain.task = task.into();
+    let plain = phone.request(request::Kind::Fork(plain)).await;
+    refused(plain, error::Code::FailedPrecondition);
+    // A run nothing launched has no program this link could name.
+    let own = world.create_run().await;
+    run_when(&mut phone, &own.run_id, |_| true).await;
+    let unlaunched = phone.fork_rerun(&own.run_id, 1, "", "", unix_now());
+    let unlaunched = phone.request(request::Kind::Fork(unlaunched)).await;
+    let why = refused(unlaunched, error::Code::FailedPrecondition);
+    assert!(
+        why.contains("was not launched from an [[agent]] table"),
+        "{why}"
+    );
+    assert_eq!(traces(), before + 1, "only the run made by hand");
+
+    // ---- the fork: signed as its own kind, with the task ----
+    let note = "Say it plainly.";
+    let asked = phone.fork_rerun(&parent.run_id, 2, note, task, unix_now());
+    let forked = phone.request(request::Kind::Fork(asked.clone())).await;
+    let response::Kind::Forked(fork) = forked else {
+        panic!("{forked:?}");
+    };
+    assert_eq!(
+        (fork.parent_run_id.as_str(), fork.parent_step),
+        (parent.run_id.as_str(), 2)
+    );
+    assert!(fork.rerun);
+    // Itself launched from the table, so it can be forked this way too.
+    let over = run_when(&mut phone, &fork.run_id, |run| {
+        run.state() == RunStateKind::Finished && run.rerunnable
+    })
+    .await;
+    assert!(over.rerun);
+
+    // ---- the tail: to the step where the note is read ----
+    let tail = phone
+        .request(request::Kind::Tail(Tail {
+            run_id: fork.run_id.clone(),
+            from_seq: 0,
+            max_steps: 0,
+        }))
+        .await;
+    let response::Kind::TailAck(tail) = tail else {
+        panic!("{tail:?}");
+    };
+    let forked_at: Vec<(u32, Vec<String>)> = tail
+        .steps
+        .iter()
+        .map(|step| {
+            let marks = step.markers.iter();
+            let forked = marks.filter(|mark| mark.kind() == marker::Kind::Forked);
+            (step.step, forked.map(|mark| mark.note.clone()).collect())
+        })
+        .collect();
+    // Steps 1 and 2 are the parent's, answered again. The third is the
+    // fork's first of its own, and is marked as where it was forked.
+    let from = format!(
+        "from {} after step 2, with the program run again",
+        parent.run_id
+    );
+    assert_eq!(
+        forked_at,
+        [(1, vec![]), (2, vec![]), (3, vec![from])],
+        "{:?}",
+        tail.steps
+    );
+
+    // ---- the trace: who asked, what for, and the note read ----
+    let events = events(&world.path(&format!(".tether/{}.jsonl", fork.run_id)));
+    let created = &events[0]["data"];
+    assert_eq!(created["parent"]["mode"], "rerun");
+    assert_eq!(created["parent"]["step"], 2);
+    let launched_from = &created["launched_from"];
+    assert_eq!(launched_from["agent"], "scribe");
+    assert_signed(
+        launched_from,
+        &tether_link::signing::fork_rerun_bytes(&asked),
+    );
+    assert!(
+        !events[0].to_string().contains("hello.txt"),
+        "{}",
+        events[0]
+    );
+    let at = events
+        .iter()
+        .position(|event| event["data"]["reason"] == "forked")
+        .expect("a fork marker");
+    let recorded = of_type(&events, "steer.note")[0];
+    assert_eq!(recorded["data"]["text"], note);
+    assert_signed(
+        &recorded["data"],
+        &tether_link::signing::fork_rerun_bytes(&asked),
+    );
+    let read = of_type(&events, "steer.read")[0];
+    assert_eq!(read["data"]["ids"], json!([recorded["data"]["id"]]));
+    assert!(at < recorded["seq"].as_u64().expect("seq") as usize);
+    assert!(recorded["seq"].as_u64() < read["seq"].as_u64());
+    assert_eq!(read["step"], 2);
+    let third = of_type(&events, "model.request")[2];
+    assert_eq!(third["step"], 3);
+    assert!(read["seq"].as_u64() < third["seq"].as_u64());
+    assert_eq!(
+        events.last().expect("events")["data"]["outcome"],
+        json!({"said": "Said live.", "notes": [note]})
+    );
 }

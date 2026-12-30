@@ -1,6 +1,6 @@
 {
-  "about": "Test vectors for SignedBytes in proto/remote.proto 0.4.0, written by scripts/remote_vectors.py. The specification is docs/REMOTE.md, 'Signed bytes'. Every value that is bytes is lowercase hex.",
-  "protocol_version": "0.4.0",
+  "about": "Test vectors for SignedBytes in proto/remote.proto 0.5.0, written by scripts/remote_vectors.py. The specification is docs/REMOTE.md, 'Signed bytes'. Every value that is bytes is lowercase hex.",
+  "protocol_version": "0.5.0",
   "prefix": "tether-remote-v1/",
   "encoding": {
     "string": "4-byte big-endian length, then UTF-8",
@@ -52,6 +52,15 @@
       "run_id",
       "step: uint64, though the message has it as uint32",
       "note",
+      "device_id",
+      "issued_at_unix",
+      "nonce"
+    ],
+    "fork_rerun": [
+      "run_id",
+      "step: uint64, though the message has it as uint32",
+      "note",
+      "task",
       "device_id",
       "issued_at_unix",
       "nonce"
@@ -272,6 +281,44 @@
       "signatures": {
         "ECDSA_P256_SHA256": "3045022100bad84a8997e3253f6f3cca6cf5b518b7e71e15c711aaf06a2411dff72456ea3702203f742199bf829d29236b846411f150eaa28e258d7e71d34cc1da8708d02e3416",
         "ED25519": "e241b3cb026a3e8c1fb7ba087b1d1b17abc51a644f046a4f6f606efa2d9d2411216e8e82dd0daea22093f617c1cf65c09586e70f2c4bfe1a2ef90cb92bc4420b"
+      }
+    },
+    {
+      "name": "fork_rerun",
+      "kind": "fork_rerun",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "step": 3,
+        "note": "run the tests first this time",
+        "task": "Fix the failing test in parser.",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243350,
+        "nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f666f726b5f726572756e000000001372756e5f313739363531353230303030305f3000000000000000030000001d72756e2074686520746573747320666972737420746869732074696d650000001f46697820746865206661696c696e67207465737420696e207061727365722e0000000b746573742d646576696365000000006b2f041600000010c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+      "sha256": "dfd921a5d8393b9ecb438ae5e529c1a446a8d64d26a16e9c56af82b4cd69aabb",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100c968cd25718b19d1cc10168e33923b78f8a20746765d736dd68abf662985029402204ceb8cef3019017ce26da95e626153bbd79802dd064dc9640cb5975a6aa6891b",
+        "ED25519": "797fa7f373c52394fabc1e9325eaa9bc63f8619bab20e441d06475577b1a99ab7d8e74ec25b48403ff879e782d29217fa27de4a2b80498814bbf842eb94fe909"
+      }
+    },
+    {
+      "name": "fork_rerun_no_note_no_task",
+      "kind": "fork_rerun",
+      "fields": {
+        "run_id": "run_1796515200000_0",
+        "step": 1,
+        "note": "",
+        "task": "",
+        "device_id": "test-device",
+        "issued_at_unix": 1798243355,
+        "nonce": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
+      },
+      "signed_bytes": "7465746865722d72656d6f74652d76312f666f726b5f726572756e000000001372756e5f313739363531353230303030305f30000000000000000100000000000000000000000b746573742d646576696365000000006b2f041b00000010d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+      "sha256": "5d1e1e6b983a65bb6ab78233db5719a0b9666a7a14612f24462904f984c544dc",
+      "signatures": {
+        "ECDSA_P256_SHA256": "3045022100ff87d101e0b59857164574d483e083dee1069919deb558666e1f876855745d5502200105db015e3cb641eb1afe503e4124f538795b09358bcfabed900f393fd31bd8",
+        "ED25519": "243d4385fe031e22072fe21603f407e1a88277163f0cb594b8b7017ac5d94398bea54022e61753fabc8c658dd19d5802867a2001c8b88d76014efe80ef715902"
       }
     },
     {

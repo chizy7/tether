@@ -643,3 +643,43 @@ fn each_request_added_in_0_3_is_read_whole_and_its_signature_holds() {
     seen.sort_unstable();
     assert_eq!(seen, [20, 21, 22, 23]);
 }
+
+#[test]
+fn a_fork_with_rerun_is_read_whole_and_to_a_link_without_the_fields_is_not_signed() {
+    // What 0.5.0 added to `Fork`, as a phone newer than the link sends it.
+    use tether_link::signing::{verify_timed, DeviceKey, SigningError};
+    let file = file();
+    let signed: Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/../../proto/remote-vectors.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("remote-vectors.json"),
+    )
+    .expect("JSON");
+    let public = bytes(&signed["keys"]["ECDSA_P256_SHA256"]["public_key"]);
+    let key = DeviceKey {
+        alg: SigningAlg::EcdsaP256Sha256,
+        public_key: &public,
+    };
+    let (fields, plain) = unknown_value(&file, "request_fork_rerun", "remote.Request");
+    let request = tether_link::remote::Request::decode(plain.as_slice()).expect("a Request");
+    let Some(request::Kind::Fork(fork)) = &request.kind else {
+        panic!("{request:?}");
+    };
+    assert!(fork.rerun);
+    assert_eq!(fork.task, text(&fields["task"]));
+    assert_eq!(fork.note, text(&fields["note"]));
+    assert_eq!(verify_timed(key, fork), Ok(()));
+    assert_eq!(request.encode_to_vec(), plain);
+
+    // A link from 0.3 or 0.4 has neither field, so what it reads is this:
+    // a plain fork, whose signature it checks as one. It does not hold, so
+    // that link refuses and makes no plain fork in the rerun's place.
+    let older = tether_link::remote::Fork {
+        rerun: false,
+        task: String::new(),
+        ..fork.clone()
+    };
+    assert_eq!(verify_timed(key, &older), Err(SigningError::Mismatch));
+}

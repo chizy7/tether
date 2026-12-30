@@ -54,7 +54,7 @@ SDKs and `tether run -- <command>` are daemon runs and are covered.
 The link holds one daemon connection per project directory it is
 configured with. `RunSummary.project_id` is how the phone groups runs.
 
-## remote.proto 0.4.0
+## remote.proto 0.5.0
 
 Phone to link. Frames on one relayed stream, not a gRPC service: the relay
 is a message router and the app wants one connection with request ids and
@@ -68,7 +68,7 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.4.0, also in Hello. Additive changes bump the minor;
+// Protocol version 0.5.0, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
@@ -253,6 +253,8 @@ message RunSummary {
   bool resumable = 19;           // HALTED with a checkpoint the link can resume from
   bool steerable = 20;           // its agent reads notes and is there to read one now; Steer is refused otherwise
   bool forkable = 21;            // Fork can start from a step of it; never for a run whose agent ran its own tools
+  bool rerunnable = 22;          // Fork with rerun has a program to start: launched from an [[agent]] table the project's file still has, with its tools run by Tether
+  bool rerun = 23;               // the agent's program run again, answered from parent_run_id up to parent_step; such a fork holds all its events itself
 }
 
 message BudgetState {
@@ -512,14 +514,23 @@ message AmendResult {
 // Start a new run from the end of a step of another, under the same policy
 // and from what the parent had used of its budgets. The parent is left as
 // it is. There is no policy field: no request from a phone edits policy.
+//
+// With `rerun` the fork is the agent's own program, started again from the
+// [[agent]] table the parent was launched from: it is answered from the
+// parent's trace to the end of `step` and asks live from the step after.
+// Only for a run whose RunSummary.rerunnable is set. Such a request is
+// signed as another kind, which covers `task`, so the signature of a plain
+// fork is never the signature of one that starts a program.
 message Fork {
   string run_id = 1;             // the parent
   uint32 step = 2;               // the last step the fork keeps; it goes live at the step after
-  string note = 3;               // why; not empty. Recorded on the fork as a steer.note, which is the event that says which device made it
+  string note = 3;               // why. Without rerun: not empty, recorded on the fork as a steer.note, which is the event that says which device made it. With rerun: for the agent, which reads it at the step after; may be empty, and is refused for a run that was not steerable
   string device_id = 4;
   int64 issued_at_unix = 5;
   bytes nonce = 6;
-  bytes signature = 7;           // over SignedBytes("fork", ...)
+  bytes signature = 7;           // over SignedBytes("fork", ...); with rerun, over SignedBytes("fork_rerun", ...)
+  bool rerun = 8;                // from 0.5.0
+  string task = 9;               // only with rerun: the task the parent was launched with, given again as TETHER_TASK. Checked against the SHA-256 in the parent's trace; another task is refused. Empty starts the program with none
 }
 
 // Start a run of an agent the project's tether.toml names. The command
@@ -614,6 +625,7 @@ The result is hashed with SHA-256 and the hash is signed. For
 | `steer` | `run_id`, `text`, `device_id`, `issued_at_unix`, `nonce` |
 | `amend` | `run_id`, `field`, `to`, `note`, `device_id`, `issued_at_unix`, `nonce` |
 | `fork` | `run_id`, `step`, `note`, `device_id`, `issued_at_unix`, `nonce` |
+| `fork_rerun` | `run_id`, `step`, `note`, `task`, `device_id`, `issued_at_unix`, `nonce` |
 | `launch` | `project_id`, `name`, `task`, `device_id`, `issued_at_unix`, `nonce` |
 
 Two of the fields are integers that need a word. `AmendBudget.to` is an
@@ -621,6 +633,13 @@ Two of the fields are integers that need a word. `AmendBudget.to` is an
 amount in this protocol is, so what is signed is a whole number and never a
 float. `Fork.step` is a `uint32` in the message and 8 bytes here, as every
 integer in `SignedBytes` is.
+
+A `Fork` is signed as one of two kinds, by its `rerun`: `fork` without it,
+`fork_rerun` with it. `rerun` itself is not a field of either, since the
+kind says it. So the signature of a plain fork is never the signature of a
+request that starts a program, and the task such a request carries is in
+what was signed, as a launch's is. `fork` is byte for byte what it was in
+0.3.0: 0.5.0 changed no signed bytes that existed, and added a kind.
 
 `proto/remote-vectors.json` holds test vectors: for each kind, the input
 fields, the exact bytes as hex, the SHA-256, and a signature with a fixed
@@ -747,6 +766,16 @@ Two more rules that follow from it:
   typed by hand. A link from before it sends no `agents`, which a phone
   reads as a project with nothing to launch: from a link of 0.3.0 that is
   also true, since that link answers every `Launch` with `UNSUPPORTED`.
+- 0.5.0 added two fields to `Fork`, `rerun` and `task`, two to
+  `RunSummary`, `rerunnable` and `rerun`, and the signed kind `fork_rerun`.
+  A phone from before it sends neither field, signs `fork` as it always
+  did, and is served as before. A link from before it does not have the
+  fields, so it reads a `Fork` with `rerun` as a plain one and checks its
+  signature as `fork`: that does not hold, it answers `UNAUTHORIZED`, and
+  no plain fork is made where a rerun was asked for. The session vectors
+  carry that request as `request_fork_rerun`. The phone can tell
+  beforehand: such a link sets `rerunnable` on no run, so the control is
+  never offered.
 - A phone from before 0.3 meets three new things from a 0.3 link. The
   markers `AMENDED` and `FORKED` are left out, as any unknown marker is.
   `RunSummary.steerable` and `forkable` are fields it does not have and
@@ -780,7 +809,8 @@ Three numbers, and they are not the same number:
   `remote.proto` 0.2.1 with `relay.proto` 0.2.1, and `remote-proto/v0.2.6`
   is `remote.proto` 0.3.0 with the same `relay.proto`, and
   `remote-proto/v0.2.7` is `remote.proto` 0.4.0, still with that
-  `relay.proto`.
+  `relay.proto`, and `remote-proto/v0.2.8` is `remote.proto` 0.5.0 with
+  it.
 
 `remote.proto` 0.2.1 and `relay.proto` 0.1.1 each added to the wire and
 bumped the third number. That was before this rule was written down, and
@@ -1281,14 +1311,15 @@ to its parent's; a `Launch` names a table in the project's file.
 What a phone can do to a run beyond answering it and halting it. Designed
 2026-12-05 and shipped in v0.8.0 on 2026-12-27; decisions 25 to 29 below
 settle what the designs left open. `remote.proto` 0.3.0 is the
-phone's side of all of it, and 0.4.0 adds the list of what a project can
-launch.
+phone's side of all of it, 0.4.0 adds the list of what a project can
+launch, and 0.5.0, in v0.9, lets a fork be the agent's program run again.
 
 | Request | The daemon's RPC | Goes through policy as | Recorded as | Answer |
 | --- | --- | --- | --- | --- |
 | `Steer` | `Steer` | `tether.steer` `{text}` | `steer.note`, then `steer.read` when the agent takes it | `SteerResult` |
 | `AmendBudget` | `AmendBudget` | `tether.budget.amend` `{field, to}` | `budget.amend` | `AmendResult` |
 | `Fork` | `Fork` | the note, as `tether.steer` on the fork | a new run whose `run.created` has `parent`, and a `steer.note` on it | `RunSummary` (`forked`) |
+| `Fork` with `rerun` | `Fork` with `rerun` | `tether.launch` `{name}`, then the note as `tether.steer`, both by the fork's policy | a new run whose `run.created` has `parent` with `mode: "rerun"` and `launched_from` | `RunSummary` (`forked`, with `rerun`) |
 | `Launch` | `Launch` | `tether.launch` `{name}`, by the new run's own policy | a new run whose `run.created` has `launched_from` | `RunSummary` (`launched`) |
 
 Each is signed by the device, checked by the link as a `Halt` is, and
@@ -1319,6 +1350,30 @@ a person is already doing by hand.
   and not by the agent's program, so it is not `steerable`, and a run whose
   agent ran its own tools is not `forkable` (decision 7). A fork from a
   phone has no policy of its own and always has a note (decision 28).
+- **Fork with the program run again** (0.5.0, v0.9): `Fork.rerun`. The
+  daemon starts the program of the `[[agent]]` table the parent was
+  launched from, as a launch does, answers it from the parent's trace to
+  the end of `step`, and it asks live from the step after. The link names
+  the project's own `tether.toml` as where the table is; a phone names no
+  file. `Fork.task` is the task the parent was launched with, given again:
+  the parent's trace has its SHA-256 and not its text, the daemon checks
+  the one against the other, and a task that differs is
+  `FAILED_PRECONDITION`. It travels inside the session, so the relay never
+  sees it, and it is in what the device signs (decision 31). The fork's
+  `run.created` has a `launched_from` of its own with the device and its
+  signature, and the launch goes through the fork's policy as
+  `tether.launch` before the program is started. A note is for the agent,
+  which reads it at the step after, and may be left out; one for a run
+  that was not steerable is `FAILED_PRECONDITION`. `RunSummary.rerunnable`
+  says which runs take it: launched, the table still in the file, and
+  nothing refusing a rerun of the trace, which a `model_only` run and one
+  whose agent ran its own tools do. A request for any other run is
+  `FAILED_PRECONDITION` and says which of those it is. `RunSummary.rerun`
+  is set on the fork, whose `parent_run_id` and `parent_step` say what it
+  was answered from, and its first live step carries the `FORKED` marker.
+  A fork that left its parent's trace before `step` was never forked: it
+  is `HALTED` with a `state_reason` that starts `diverged`, and has no
+  marker.
 - **Decision markers**: derived only, in the link. No `ext.*` writer.
   `AMENDED` and `FORKED` are the two this phase added.
 - **Launch**: `[[agent]]` tables in the project's `tether.toml` (`name`,
@@ -1377,4 +1432,5 @@ a person is already doing by hand.
 | 27 | Order and the first cut | `budget.amend`, steer, fork, the proto, launch, docs. Launch is the first cut if the phase runs long; the demo does not use it | 2026-12-21 |
 | 28 | What a phone's `Fork`, `AmendBudget` and `Launch` carry | `Fork` has no policy field: the daemon's RPC takes a policy file's text, and a phone that could send one would be a phone that edits policy, which the link has no request for; a fork under other limits is `tether fork --policy` at the terminal, or a `Fork` and then an `AmendBudget` on it. `Fork.note` is required from a phone, because the note is the one event of a fork that records who made it and a fork with no device on it would break "the trace says which device". `AmendBudget.to` is an `int64`, millionths of a dollar for `max_usd`, so that what is signed is never a float. The four are answered by outcome: policy saying no is a result (`SteerResult.posted`, `AmendResult.amended` false, with the rule and the reason), a run that cannot take the request is the new `FAILED_PRECONDITION` with the daemon's words, and only a failed check of who is asking is `UNAUTHORIZED`. `Launch` before the link serves it is `UNSUPPORTED`, the code that already means "this link cannot do that", and not a code added to be taken away | 2026-12-26 |
 | 29 | How a launch is built | The daemon makes the run and the program does not: the launch has to be put to the run's policy before anything is started, `run.created` has to say what the run was launched from, and the phone has to be told which run it started, so `Launch` is `tether run --endpoint` with the table's flags and not plain `tether run -- <command>`. The program is given the run it was launched for; a program written with an SDK takes it with the `Attach` RPC, which the SDKs call when they find `TETHER_ATTACH`, and makes no second run. With no rule `tether.launch` is allowed, like every call on `tether`: it comes from the operator credential, and writing the `[[agent]]` table is the opt-in. A rule that says `ask` refuses it. A refused launch is a finished run that says so, and the answer to the phone is that run's summary either way (`launched`), so 0.3.0's arm is kept and no result message is added. The table has three keys beyond the six first written down: `script` for the `fake` provider, `reports_tools` and `steerable`, which are what `tether run` takes as flags or an SDK program says for itself. `launched_from` records who launched it, with the device and its signature, beside the table's name and the task's hash. The program is given no provider key the daemon holds. The link starts no daemon: a project whose daemon is down answers `DAEMON_OFFLINE`. `Project.agents` is a field added to the wire, so the file is 0.4.0 by the rule in [Versions and tags](#versions-and-tags) | 2026-12-27 |
-| 30 | A rerun fork from the phone | `Fork.rerun` and `Fork.task`, `remote.proto` 0.5.0, in v0.9. Served only for a run with `launched_from` whose `[[agent]]` table still exists and whose tools Tether ran; the task is checked against the recorded hash and never seen by the relay. The signed bytes do not change: `SignedBytes("fork", ...)` covers the whole message. A plain `Fork` is unchanged | 2026-12-27 |
+| 30 | A rerun fork from the phone | `Fork.rerun` and `Fork.task`, `remote.proto` 0.5.0, in v0.9. Served only for a run with `launched_from` whose `[[agent]]` table still exists and whose tools Tether ran; the task is checked against the recorded hash and never seen by the relay. How it is signed is decision 31. A plain `Fork` is unchanged | 2026-12-27 |
+| 31 | How a rerun fork is signed | As a kind of its own, `fork_rerun`: `run_id`, `step`, `note`, `task`, `device_id`, `issued_at_unix`, `nonce`. Decision 30 first said the signed bytes need not change because `SignedBytes("fork", ...)` covered the whole message. It does not: it is a list of six fields, so `rerun` and `task` would have been outside the signature, a plain fork's signature would have held for a request that starts a program, and a link from before 0.5 would have made a plain fork of a rerun. With its own kind none of the three is so. `fork` is byte for byte what it was, and its vectors did not change. A rerun's note may be empty: the device is recorded in the fork's `launched_from`, and the note is for the agent | 2026-12-28 |

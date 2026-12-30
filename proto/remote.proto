@@ -3,7 +3,7 @@ syntax = "proto3";
 package tether.remote.v1;
 
 // Phone <-> tether-link, carried by the relay as ciphertext.
-// Protocol version 0.4.0, also in Hello. Additive changes bump the minor;
+// Protocol version 0.5.0, also in Hello. Additive changes bump the minor;
 // a break is package v2.
 
 // ---------- transport ----------
@@ -188,6 +188,8 @@ message RunSummary {
   bool resumable = 19;           // HALTED with a checkpoint the link can resume from
   bool steerable = 20;           // its agent reads notes and is there to read one now; Steer is refused otherwise
   bool forkable = 21;            // Fork can start from a step of it; never for a run whose agent ran its own tools
+  bool rerunnable = 22;          // Fork with rerun has a program to start: launched from an [[agent]] table the project's file still has, with its tools run by Tether
+  bool rerun = 23;               // the agent's program run again, answered from parent_run_id up to parent_step; such a fork holds all its events itself
 }
 
 message BudgetState {
@@ -447,14 +449,23 @@ message AmendResult {
 // Start a new run from the end of a step of another, under the same policy
 // and from what the parent had used of its budgets. The parent is left as
 // it is. There is no policy field: no request from a phone edits policy.
+//
+// With `rerun` the fork is the agent's own program, started again from the
+// [[agent]] table the parent was launched from: it is answered from the
+// parent's trace to the end of `step` and asks live from the step after.
+// Only for a run whose RunSummary.rerunnable is set. Such a request is
+// signed as another kind, which covers `task`, so the signature of a plain
+// fork is never the signature of one that starts a program.
 message Fork {
   string run_id = 1;             // the parent
   uint32 step = 2;               // the last step the fork keeps; it goes live at the step after
-  string note = 3;               // why; not empty. Recorded on the fork as a steer.note, which is the event that says which device made it
+  string note = 3;               // why. Without rerun: not empty, recorded on the fork as a steer.note, which is the event that says which device made it. With rerun: for the agent, which reads it at the step after; may be empty, and is refused for a run that was not steerable
   string device_id = 4;
   int64 issued_at_unix = 5;
   bytes nonce = 6;
-  bytes signature = 7;           // over SignedBytes("fork", ...)
+  bytes signature = 7;           // over SignedBytes("fork", ...); with rerun, over SignedBytes("fork_rerun", ...)
+  bool rerun = 8;                // from 0.5.0
+  string task = 9;               // only with rerun: the task the parent was launched with, given again as TETHER_TASK. Checked against the SHA-256 in the parent's trace; another task is refused. Empty starts the program with none
 }
 
 // Start a run of an agent the project's tether.toml names. The command
