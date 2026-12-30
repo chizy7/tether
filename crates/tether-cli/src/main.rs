@@ -256,6 +256,24 @@ enum Cmd {
         /// `--policy` file are started.
         #[arg(long)]
         trust_recorded_servers: bool,
+        /// Run the agent's program again on each task, answered from the
+        /// task's recording as `tether rerun` answers it, and check the
+        /// new trace. Give the program after `--`. It is told which task it
+        /// is on in `TETHER_EVAL_TASK`, the name of the task's trace file,
+        /// and what it prints goes to `<task>.log` beside the new trace.
+        /// For recordings whose tools Tether ran: a task that is not is
+        /// failed with the reason and its program is not started.
+        #[arg(long, conflicts_with_all = ["system", "model"])]
+        rerun: bool,
+        /// With `--rerun`: carry a task that leaves its recording on
+        /// against the live model and tools, so its assertions are checked
+        /// on a whole run. Without this such a task is stopped there and
+        /// reported as `diverged`, neither passed nor failed.
+        #[arg(long, requires = "rerun")]
+        live_after_divergence: bool,
+        /// With `--rerun`: the agent's program and its arguments.
+        #[arg(last = true, value_name = "COMMAND")]
+        command: Vec<String>,
     },
     /// Look at a trace in the browser: steps down the side, the events of
     /// each, and any stored message or result on a click. Policy refusals,
@@ -816,6 +834,8 @@ async fn main() -> anyhow::Result<()> {
                 dir,
                 command,
                 fork: None,
+                env: Vec::new(),
+                output: None,
             };
             match rerun::rerun(options).await {
                 Ok(rerun::Outcome::Ran(status)) => std::process::exit(status),
@@ -889,6 +909,8 @@ async fn main() -> anyhow::Result<()> {
                     dir,
                     command,
                     fork: Some(rerun::Fork { at, note }),
+                    env: Vec::new(),
+                    output: None,
                 };
                 match rerun::rerun(options).await {
                     Ok(rerun::Outcome::Ran(status)) => std::process::exit(status),
@@ -934,7 +956,27 @@ async fn main() -> anyhow::Result<()> {
             out,
             scripts,
             trust_recorded_servers,
+            rerun,
+            live_after_divergence,
+            command,
         } => {
+            match (rerun, command.is_empty()) {
+                (true, true) => {
+                    eprintln!(
+                        "Error: --rerun runs the agent's program on each task: give its \
+                         command after --, as in: tether eval suite --rerun -- python agent.py"
+                    );
+                    std::process::exit(2)
+                }
+                (false, false) => {
+                    eprintln!(
+                        "Error: a command after -- is the agent's program, for --rerun: add \
+                         --rerun, or leave the command out to replay the suite"
+                    );
+                    std::process::exit(2)
+                }
+                _ => {}
+            }
             let options = eval::Options {
                 suite,
                 json,
@@ -944,6 +986,10 @@ async fn main() -> anyhow::Result<()> {
                 out,
                 scripts,
                 trust_recorded_servers,
+                rerun: rerun.then_some(eval::Rerun {
+                    command,
+                    live: live_after_divergence,
+                }),
             };
             match eval::eval(options).await {
                 Ok(true) => Ok(()),
