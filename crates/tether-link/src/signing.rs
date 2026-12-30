@@ -146,6 +146,32 @@ pub fn fork_bytes(fork: &Fork) -> Vec<u8> {
         .0
 }
 
+/// `SignedBytes("fork_rerun", ...)`: `run_id`, `step` as a 64-bit integer,
+/// `note`, `task`, `device_id`, `issued_at_unix`, `nonce`. What a `Fork`
+/// with `rerun` is signed as: a kind of its own, so that the signature of a
+/// plain fork is never one for starting a program, and with the task in
+/// it, as a launch has.
+pub fn fork_rerun_bytes(fork: &Fork) -> Vec<u8> {
+    Writer::new("fork_rerun")
+        .string(&fork.run_id)
+        .u64(u64::from(fork.step))
+        .string(&fork.note)
+        .string(&fork.task)
+        .string(&fork.device_id)
+        .i64(fork.issued_at_unix)
+        .bytes(&fork.nonce)
+        .0
+}
+
+/// What a `Fork` is signed over: by its `rerun`, one kind or the other.
+pub fn fork_signed_bytes(fork: &Fork) -> Vec<u8> {
+    if fork.rerun {
+        fork_rerun_bytes(fork)
+    } else {
+        fork_bytes(fork)
+    }
+}
+
 /// `SignedBytes("launch", ...)`: `project_id`, `name`, `task`, `device_id`,
 /// `issued_at_unix`, `nonce`.
 pub fn launch_bytes(launch: &Launch) -> Vec<u8> {
@@ -197,7 +223,7 @@ macro_rules! timed {
 
 timed!(Steer, "steer", steer_bytes);
 timed!(AmendBudget, "amend", amend_bytes);
-timed!(Fork, "fork", fork_bytes);
+timed!(Fork, "fork", fork_signed_bytes);
 timed!(Launch, "launch", launch_bytes);
 
 /// Checks the signature on a `Steer`, an `AmendBudget`, a `Fork` or a

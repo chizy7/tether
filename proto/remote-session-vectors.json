@@ -1,6 +1,6 @@
 {
-  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.4.0, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing', 'Push encryption' and 'Unknown values'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
-  "protocol_version": "0.4.0",
+  "about": "Test vectors for a session between a phone and the link in proto/remote.proto 0.5.0, written by scripts/remote_session_vectors.py. The specification is docs/REMOTE.md, 'Sessions', 'Pairing', 'Push encryption' and 'Unknown values'. Every value that is bytes is lowercase hex. The signatures are in remote-vectors.json.",
+  "protocol_version": "0.5.0",
   "keys": {
     "about": "Test keys only, all X25519: private_key is the 32 bytes handed to the X25519 function, which clamps them; public_key is 32 bytes. A real handshake and a real push use a new random ephemeral key each time; these are fixed so the bytes can be compared.",
     "phone_static": {
@@ -359,6 +359,24 @@
           "signature": "3043021f6bcce6c5e5908e85ea6cae65dec778141823a7bf7a4d776a7c1a333b2f561102204bd30059968c15b01562831ca47e86eb960542756b0bd7c9080235dd9e015ae1"
         },
         "protobuf": "b201b4010a1035663263396430613162336534663637120566697865721a2d46697820746865206275696c643b20646f6e277420746f75636820226d61696e222e0a5468656e2073746f702e220b746573742d64657669636528b488bcd9063210b0b1b2b3b4b5b6b7b8b9babbbcbdbebf3a453043021f6bcce6c5e5908e85ea6cae65dec778141823a7bf7a4d776a7c1a333b2f561102204bd30059968c15b01562831ca47e86eb960542756b0bd7c9080235dd9e015ae1"
+      },
+      {
+        "name": "request_fork_rerun",
+        "message": "remote.Request",
+        "about": "A Fork with rerun set and a task, fields 8 and 9, which remote.proto 0.5.0 added to the message. It is signed as the kind 'fork_rerun', which has the task in it, and not as 'fork'. A link from 0.3 or 0.4 does not have the two fields: it reads a plain Fork, checks the signature as 'fork', finds it does not hold and answers UNAUTHORIZED, so it never makes a plain fork where a rerun was asked for. The phone can tell beforehand: such a link sets RunSummary.rerunnable on no run. fields is the message, the vector 'fork_rerun' of remote-vectors.json with its ECDSA_P256_SHA256 signature and with rerun, which the kind stands for and the signed bytes do not repeat.",
+        "request_field": 20,
+        "fields": {
+          "run_id": "run_1796515200000_0",
+          "step": 3,
+          "note": "run the tests first this time",
+          "task": "Fix the failing test in parser.",
+          "device_id": "test-device",
+          "issued_at_unix": 1798243350,
+          "nonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+          "signature": "3045022100c968cd25718b19d1cc10168e33923b78f8a20746765d736dd68abf662985029402204ceb8cef3019017ce26da95e626153bbd79802dd064dc9640cb5975a6aa6891b",
+          "rerun": true
+        },
+        "protobuf": "a201c7010a1372756e5f313739363531353230303030305f3010031a1d72756e2074686520746573747320666972737420746869732074696d65220b746573742d646576696365289688bcd9063210c0c1c2c3c4c5c6c7c8c9cacbcccdcecf3a473045022100c968cd25718b19d1cc10168e33923b78f8a20746765d736dd68abf662985029402204ceb8cef3019017ce26da95e626153bbd79802dd064dc9640cb5975a6aa6891b40014a1f46697820746865206661696c696e67207465737420696e207061727365722e"
       }
     ]
   }

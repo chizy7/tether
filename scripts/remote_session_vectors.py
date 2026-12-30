@@ -33,7 +33,7 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 
 out = Path(__file__).resolve().parent.parent / "proto" / "remote-session-vectors.json"
 
-PROTOCOL_VERSION = "0.4.0"
+PROTOCOL_VERSION = "0.5.0"
 # What the phone of the recorded sessions says in its Hello. It is a 0.2.1
 # phone and stays one: a 0.3 link serves it, and the sealed bytes of every
 # session here are the ones the file has had since 0.2.1.
@@ -655,8 +655,23 @@ STEERING = {
         22,
         ["project_id", "name", "task", "device_id", "issued_at_unix", "nonce", "signature"],
     ),
+    # A Fork with `rerun` and `task`, which 0.5.0 added to the message.
+    "fork_rerun": (
+        20,
+        [
+            "run_id",
+            "step",
+            "note",
+            "device_id",
+            "issued_at_unix",
+            "nonce",
+            "signature",
+            "rerun",
+            "task",
+        ],
+    ),
 }
-STEERING_VECTORS = ("steer", "amend_max_usd", "fork", "launch")
+STEERING_VECTORS = ("steer", "amend_max_usd", "fork", "launch", "fork_rerun")
 
 
 def steering_request(kind, fields):
@@ -688,19 +703,35 @@ def steering_vectors():
         kind = case["kind"]
         fields = {**case["fields"], "signature": case["signatures"]["ECDSA_P256_SHA256"]}
         arm, _ = STEERING[kind]
+        about = (
+            f"A Request whose kind is field {arm}, which remote.proto 0.3.0 "
+            "added. A link from before 0.3 finds no kind set and answers "
+            "UNSUPPORTED, and the phone says to update tether-link; it does "
+            "not retry and does not take the request to have been done. "
+            "fields is the message in that field, the vector "
+            f"'{name}' of remote-vectors.json with its ECDSA_P256_SHA256 "
+            "signature."
+        )
+        if kind == "fork_rerun":
+            fields["rerun"] = True
+            about = (
+                "A Fork with rerun set and a task, fields 8 and 9, which "
+                "remote.proto 0.5.0 added to the message. It is signed as the "
+                "kind 'fork_rerun', which has the task in it, and not as 'fork'. "
+                "A link from 0.3 or 0.4 does not have the two fields: it reads a "
+                "plain Fork, checks the signature as 'fork', finds it does not "
+                "hold and answers UNAUTHORIZED, so it never makes a plain fork "
+                "where a rerun was asked for. The phone can tell beforehand: "
+                "such a link sets RunSummary.rerunnable on no run. fields is the "
+                f"message, the vector '{name}' of remote-vectors.json with its "
+                "ECDSA_P256_SHA256 signature and with rerun, which the kind "
+                "stands for and the signed bytes do not repeat."
+            )
         vectors.append(
             {
                 "name": f"request_{kind}",
                 "message": "remote.Request",
-                "about": (
-                    f"A Request whose kind is field {arm}, which remote.proto 0.3.0 "
-                    "added. A link from before 0.3 finds no kind set and answers "
-                    "UNSUPPORTED, and the phone says to update tether-link; it does "
-                    "not retry and does not take the request to have been done. "
-                    "fields is the message in that field, the vector "
-                    f"'{name}' of remote-vectors.json with its ECDSA_P256_SHA256 "
-                    "signature."
-                ),
+                "about": about,
                 "request_field": arm,
                 "fields": fields,
                 "protobuf": steering_request(kind, fields).hex(),

@@ -179,6 +179,26 @@ fn from_daemon(failure: Failure) -> response::Kind {
     })
 }
 
+/// The `data` of a run's `run.created`: from its events once they are
+/// read, and until then from the first line of its trace.
+fn created(run: &Run) -> serde_json::Value {
+    let first = match run.events.first() {
+        Some(first) => Some(first.clone()),
+        None => {
+            use std::io::BufRead as _;
+            let mut line = String::new();
+            std::fs::File::open(&run.summary.trace_path)
+                .ok()
+                .and_then(|file| std::io::BufReader::new(file).read_line(&mut line).ok())
+                .and_then(|_| serde_json::from_str::<Event>(&line).ok())
+        }
+    };
+    match first.map(|event| event.body) {
+        Some(EventType::RunCreated(data)) => data,
+        _ => serde_json::Value::Null,
+    }
+}
+
 fn text_of(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -554,7 +574,21 @@ impl Engine {
             // Until the trace is read: a run with a step and without the
             // one thing the daemon's list says rules a fork out.
             forkable: !summary.model_only && summary.steps > 0,
+            rerunnable: false,
+            rerun: false,
         };
+        // Both are in `run.created`. Only a launched run and a run with a
+        // parent are looked at for them.
+        if summary.rerunnable || !summary.parent_run_id.is_empty() {
+            let created = created(run);
+            out.rerun = created["parent"]["mode"] == tether_types::RERUN;
+            // The daemon says nothing refuses a rerun of the trace. The
+            // program to start is in the project's file, if it still is.
+            out.rerunnable = summary.rerunnable
+                && created["launched_from"]["agent"]
+                    .as_str()
+                    .is_some_and(|table| project.agents().iter().any(|agent| agent.name == table));
+        }
         if run.events.is_empty() {
             return out;
         }
@@ -1513,14 +1547,74 @@ impl Engine {
         }
     }
 
+    /// Whether a `Fork` of `run_id` with `rerun` has a program to start,
+    /// or why not.
+    ///
+    /// The daemon's word that nothing refuses a rerun of the run comes
+    /// first, and is asked for again if the list this link holds does not
+    /// have it yet. A daemon from before 0.9 never gives it. That daemon
+    /// does not know `rerun` either and would make a plain fork of the
+    /// request, so nothing is sent to it.
+    async fn rerunnable(&mut self, project: usize, run_id: &str) -> Result<(), String> {
+        let run = &self.runs[run_id];
+        let from = created(run)["launched_from"]["agent"]
+            .as_str()
+            .map(str::to_owned);
+        let Some(table) = from else {
+            return Err(format!(
+                "{run_id} was not launched from an [[agent]] table, so there is no program to \
+                 start again for it. It can be forked this way at the terminal, where its \
+                 command is"
+            ));
+        };
+        let state = &self.projects[project];
+        if !state.project.agents().iter().any(|a| a.name == table) {
+            return Err(format!(
+                "{run_id} was launched from [[agent]] {table:?}, and the project's tether.toml \
+                 has no table of that name now"
+            ));
+        }
+        if run.summary.rerunnable {
+            return Ok(());
+        }
+        let listed = self.projects[project].daemon.list_runs().await;
+        let now = listed
+            .ok()
+            .and_then(|runs| runs.into_iter().find(|listed| listed.run_id == run_id));
+        match now {
+            Some(summary) if summary.rerunnable => {
+                if let Some(run) = self.runs.get_mut(run_id) {
+                    run.summary.rerunnable = true;
+                }
+                Ok(())
+            }
+            _ => Err(format!(
+                "{run_id} cannot be forked by running its program again: its agent ran tools \
+                 of its own, or it has asked the model nothing yet, or the project's daemon \
+                 is from before 0.9"
+            )),
+        }
+    }
+
     async fn fork(&mut self, device: &Device, fork: remote::Fork) -> response::Kind {
         let project = match self.steering(device, &fork, &fork.run_id) {
             Ok(project) => project,
             Err(refused) => return *refused,
         };
-        // The note is the one event of a fork that says who made it, so a
-        // fork from a phone is never made without one.
-        if fork.note.trim().is_empty() {
+        if fork.rerun {
+            if let Err(why) = self.rerunnable(project, &fork.run_id).await {
+                return failure(error::Code::FailedPrecondition, why);
+            }
+        } else if !fork.task.is_empty() {
+            // A plain fork's signature does not have the task in it.
+            return failure(
+                error::Code::FailedPrecondition,
+                "a task is for a fork that runs the agent's program again: set rerun with it",
+            );
+        } else if fork.note.trim().is_empty() {
+            // The note is the one event of a plain fork that says who made
+            // it, so one from a phone is never made without it. A rerun
+            // says who in `launched_from`, and its note is for the agent.
             return failure(
                 error::Code::FailedPrecondition,
                 "a fork from a phone says why: the note is what records the device that made it",
@@ -1536,8 +1630,15 @@ impl Engine {
             device: device.device_id.clone(),
             signature: fork.signature,
             signature_alg: device.signing_alg.clone(),
-            // The daemon's own loop carries the fork on, not the program.
-            ..proto::ForkRequest::default()
+            // With rerun the program of the parent's table drives the
+            // fork; without, the daemon's own loop carries it on. The
+            // table is in the project's file and nowhere a phone names.
+            rerun: fork.rerun,
+            task: fork.task,
+            config_path: match fork.rerun {
+                true => text_of(&self.projects[project].project.config()),
+                false => String::new(),
+            },
         };
         match self.projects[project].daemon.fork(request).await {
             Ok(summary) => {

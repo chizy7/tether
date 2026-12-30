@@ -230,7 +230,8 @@ the file, or the run was never launched, it is refused and says which; a
 run started with the SDK or `tether run` is forked with `--rerun` only
 where its command is, by giving it. On the daemon this is `Fork` with
 `rerun`, and `RunSummary.rerunnable` says which runs have a program to
-start. From the phone it comes with `remote.proto` 0.5.0, later in 0.9.
+start. A paired phone asks for the same with `Fork.rerun`, from
+`remote.proto` 0.5.0.
 
 ## A launch
 
@@ -292,8 +293,9 @@ again, and `tether diff --decisions` names the ones it would have refused.
 ## From a phone
 
 `tether-link` serves all four to a paired phone from `remote.proto` 0.3.0
-on (`Steer`, `AmendBudget`, `Fork`, `Launch`), and 0.4.0 lists what a
-project can launch. Each request is signed on the phone with the key made
+on (`Steer`, `AmendBudget`, `Fork`, `Launch`), 0.4.0 lists what a
+project can launch, and 0.5.0 lets a `Fork` be the agent's program run
+again. Each request is signed on the phone with the key made
 at pairing, checked by the link before it reaches the daemon, and recorded
 with the device: `by` is `link:<device>` where the terminal's is
 `operator`, and the event carries the device's id, its signature and the
@@ -315,6 +317,13 @@ A phone can do less than the terminal, on purpose:
 - **It cannot steer a run that does not read notes, or fork one that ran
   its own tools.** The app is told which runs take which
   (`RunSummary.steerable` and `forkable`), so it can grey the control.
+- **It can have a program run again only for a launched run.** A `Fork`
+  with `rerun` starts the command of the `[[agent]]` table the run was
+  launched from, in the project's own `tether.toml`, and nothing else
+  (`RunSummary.rerunnable`). A run started at a terminal is forked that
+  way only at a terminal, where its command is. The request is signed as
+  a kind of its own with the task in it, so a plain fork's signature never
+  starts a program.
 
 The phone app and the hosted relay are built in a separate, closed
 repository and are not released. What is in this repository, and tested end

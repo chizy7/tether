@@ -512,8 +512,29 @@ impl Phone {
             issued_at_unix,
             nonce: random_nonce(),
             signature: vec![],
+            rerun: false,
+            task: String::new(),
         };
         fork.signature = Self::sign(&tether_link::signing::fork_bytes(&fork));
+        fork
+    }
+
+    /// A `Fork` that has the agent's program run again, signed as its own
+    /// kind.
+    pub fn fork_rerun(
+        &self,
+        run_id: &str,
+        step: u32,
+        note: &str,
+        task: &str,
+        issued_at_unix: i64,
+    ) -> Fork {
+        let mut fork = Fork {
+            rerun: true,
+            task: task.to_owned(),
+            ..self.fork(run_id, step, note, issued_at_unix)
+        };
+        fork.signature = Self::sign(&tether_link::signing::fork_rerun_bytes(&fork));
         fork
     }
 

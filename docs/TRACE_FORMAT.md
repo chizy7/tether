@@ -522,7 +522,9 @@ fork, and `task_sha256` of the task given this time, which is the parent's
 or the hash of nothing. The launch's three events are where the recording
 has them, under the recorded id and time, with the decision made again by
 the policy the run starts under, before the program is started. With
-`device`, `signature` is the device's signature over the fork request.
+`device`, `signature` is the device's signature over
+`SignedBytes("fork_rerun", ...)` of `remote.proto`, which covers the
+parent, the step, the note and the task.
 
 **Where the recording ends,** which is when every recorded response and
 result has been given and the program asks for more, the run goes on live.
