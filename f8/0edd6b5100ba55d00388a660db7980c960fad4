@@ -1,0 +1,139 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_b0fde097119217 9
+docs/PLAN.md
+  s_830eda70c48de9::t_b0fde097119217 146
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "f80edd6b5100ba55d00388a660db7980c960fad4",
+  "prompts": {},
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:58f4d6dc83c87784732791297b305fbf58d77e6990efab826cf7a1529e89b9a2",
+      "stats": {
+        "total_additions": 792,
+        "total_deletions": 58,
+        "accepted_lines": 2,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 2,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/lib.rs": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/serve.rs": {
+            "total_additions": 109,
+            "total_deletions": 8,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/signing.rs": {
+            "total_additions": 27,
+            "total_deletions": 1,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/summarize.rs": {
+            "total_additions": 19,
+            "total_deletions": 3,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 273,
+            "total_deletions": 5,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/phone_stub.rs": {
+            "total_additions": 21,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/session_vectors.rs": {
+            "total_additions": 40,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/vectors.rs": {
+            "total_additions": 43,
+            "total_deletions": 4,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 2,
+            "total_deletions": 2,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 64,
+            "total_deletions": 8,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/TRACE_FORMAT.md": {
+            "total_additions": 3,
+            "total_deletions": 1,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/steering.md": {
+            "total_additions": 12,
+            "total_deletions": 3,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "proto/remote-session-vectors.json": {
+            "total_additions": 20,
+            "total_deletions": 2,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "proto/remote-vectors.json": {
+            "total_additions": 49,
+            "total_deletions": 2,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "proto/remote.proto": {
+            "total_additions": 14,
+            "total_deletions": 3,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "scripts/remote_session_vectors.py": {
+            "total_additions": 42,
+            "total_deletions": 11,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "scripts/remote_vectors.py": {
+            "total_additions": 51,
+            "total_deletions": 3,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"f80edd6b5100ba55d00388a660db7980c960fad4","tree":"6e53726158917564631971131a71c5e28e1bf74e","files":{"CHANGELOG.md":"b8885853ed5f71f5c9c99351da9d5456bea43e8f","docs/PLAN.md":"23205f8ae8d4d845338a23b992d105ce04a69cae"},"digest":"7eea601cde94c44c2d4ba911ecd708051dc7e46d489cbb67310ddcd5ba4432ed"}
+}
