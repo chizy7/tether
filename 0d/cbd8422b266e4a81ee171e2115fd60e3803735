@@ -1,0 +1,188 @@
+CHANGELOG.md
+  s_830eda70c48de9::t_94b0ddc52f91af 7-10,13-14,16-18
+CLAUDE.md
+  s_830eda70c48de9::t_94b0ddc52f91af 90-106
+Cargo.toml
+  s_830eda70c48de9::t_94b0ddc52f91af 17
+README.md
+  s_830eda70c48de9::t_94b0ddc52f91af 276
+docs/PLAN.md
+  s_830eda70c48de9::t_94b0ddc52f91af 67,92-122,129-131
+sdks/python/pyproject.toml
+  s_830eda70c48de9::t_94b0ddc52f91af 3
+sdks/typescript/package.json
+  s_830eda70c48de9::t_94b0ddc52f91af 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "autter_version": "3.16.0",
+  "base_commit_sha": "0dcbd8422b266e4a81ee171e2115fd60e3803735",
+  "branch": "release-0.9.0",
+  "prompts": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:06490b2e3731d4181d1bbd90591bbd7a79cae46b3118d1036c21eed55e20e26d",
+      "total_additions": 65,
+      "total_deletions": 93,
+      "accepted_lines": 65,
+      "overriden_lines": 0
+    }
+  },
+  "sessions": {
+    "s_830eda70c48de9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "05812b56-e62e-422a-9c2b-3a89de92faae",
+        "model": "claude-fable-5-2"
+      },
+      "human_author": "Chizy <chizy7@gmail.com>",
+      "messages_url": "cas:06490b2e3731d4181d1bbd90591bbd7a79cae46b3118d1036c21eed55e20e26d",
+      "stats": {
+        "total_additions": 65,
+        "total_deletions": 93,
+        "accepted_lines": 65,
+        "overriden_lines": 0,
+        "files": {
+          "CHANGELOG.md": {
+            "total_additions": 9,
+            "total_deletions": 5,
+            "accepted_lines": 9,
+            "overriden_lines": 0
+          },
+          "CLAUDE.md": {
+            "total_additions": 17,
+            "total_deletions": 15,
+            "accepted_lines": 17,
+            "overriden_lines": 0
+          },
+          "Cargo.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "README.md": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/lib.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/serve.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/signing.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/src/summarize.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/end_to_end.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/phone_stub.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/session_vectors.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "crates/tether-link/tests/vectors.rs": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/PLAN.md": {
+            "total_additions": 35,
+            "total_deletions": 69,
+            "accepted_lines": 35,
+            "overriden_lines": 0
+          },
+          "docs/REMOTE.md": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "docs/TRACE_FORMAT.md": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "proto/remote-session-vectors.json": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "proto/remote-vectors.json": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "proto/remote.proto": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "scripts/remote_session_vectors.py": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "scripts/remote_vectors.py": {
+            "total_additions": 0,
+            "total_deletions": 0,
+            "accepted_lines": 0,
+            "overriden_lines": 0
+          },
+          "sdks/python/pyproject.toml": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          },
+          "sdks/typescript/package.json": {
+            "total_additions": 1,
+            "total_deletions": 1,
+            "accepted_lines": 1,
+            "overriden_lines": 0
+          }
+        }
+      }
+    }
+  },
+  "integrity": {"v":1,"commit":"0dcbd8422b266e4a81ee171e2115fd60e3803735","tree":"3c1ee5bfc0a8ba9b0f63b39b81fa4c70eb0f25dc","files":{"CHANGELOG.md":"19157569a947c7b291d1fe58804ba5615a0d2452","CLAUDE.md":"fefb9b99b2ddbb9bcc4e3a097e9663d8dbcd8cb1","Cargo.toml":"cc147078938ed5bdaa6a1f9e36091e8dd14353ef","README.md":"e57b2ba75942f58e5b00a10cf1d63f0dd728746f","docs/PLAN.md":"02a7594b02396b50778e2085f96c65f38cf6e59b","sdks/python/pyproject.toml":"8ba0d58cb0764fdc42a5066a96445813025ba650","sdks/typescript/package.json":"006136cec4afe3305294adc3d73764abd1ba6a89"},"digest":"332dcc09717db186a25e722f175d60b0235ec376c921fdc8416ad6f416960d78"}
+}
