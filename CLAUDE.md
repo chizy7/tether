@@ -87,18 +87,20 @@ Dependencies point down only. Leaf crates never import each other or
 
 ## Current phase
 
-**v0.9 "it reruns"** is next. v0.8 "it steers" shipped 2026-12-27 as
-v0.8.0: `budget.amend`, `steer.note` and `steer.read` as events, fork as
-resume at a chosen step, `Steer`, `AmendBudget`, `Fork` and `Launch` on the
-daemon and the phone, and `[[agent]]` launch specs. v0.9 adds `tether
-rerun`: the agent's own program started again and answered from a recording
-until it asks something new, `fork --rerun` so a fork's live half is the
-agent and takes notes, `eval --rerun` for agent-code regressions, and
-`Fork.rerun` on the phone (`remote.proto` 0.5.0). It reuses `ReplayModel`,
-`ReplayParts`, `Launch` with `TETHER_ATTACH` and `fork_point`; it is for
-runs whose tools Tether ran, and refuses `--endpoint` and `model_only`
-runs. The ordered checklist with a verifiable "done when" per PR is in
-`docs/PLAN.md`; work it top to bottom, one PR per item. No new event type:
-PR 1 adds `mode` inside the existing `run.created.data.parent` object and
-updates `TRACE_FORMAT.md` in the same PR. The trace envelope stays frozen.
-v1.0 follows; its checklist is written when v0.9 ships.
+**v1.0 "it isolates"** is next. v0.9 "it reruns" shipped 2026-12-30 as
+v0.9.0: `tether rerun`, the agent's own program started again and answered
+from a recording until it asks something new; `fork --rerun`, a fork whose
+live half is the agent and takes notes; `eval --rerun` for agent-code
+regressions; and `Fork.rerun` on the phone (`remote.proto` 0.5.0, signed
+as its own kind, `fork_rerun`). No event type was added: a rerun's
+`run.created.data.parent` has `mode: "rerun"`. The guide is "Re-running the
+agent" in `docs/REPLAY.md`. Known limits: a rerun is for runs whose tools
+Tether ran, and refuses `--endpoint`, `model_only`, plain-fork and resumed
+runs; the SDKs have no clock or random source to read from the run; an
+`ask` rule on a `tether.*` call refuses it (`ask_unsupported`); the phone
+app and the hosted relay are in a separate private repo and not released.
+v1.0 is Firecracker and the stability promise (trace schema, `tether.toml`,
+CLI, SDK surface, `v1` proto package). `docs/PLAN.md` has no checklist for
+it yet: write one, in dependency order and one PR per item, before
+starting. `sandbox.restore` (#40) needs sign-off before any code. The trace
+envelope stays frozen.
